@@ -264,6 +264,13 @@ EOF
 
 # ── iOS app ───────────────────────────────────────────────────────────────────
 # Automatic signing with the App Store Connect key; no Developer ID involved.
+# Run a command, streaming its output and keeping a copy in dist/logs/NAME.log.
+# pipefail (set above) keeps the command's failure status.
+run_logged() {
+  local name="$1"; shift
+  "$@" 2>&1 | tee "$DIST/logs/$name.log"
+}
+
 build_ios() {
   if ! load_api_key; then
     echo ""
@@ -280,7 +287,8 @@ build_ios() {
 
   step "Archiving the iOS app $VERSION ($BUILD)"
   rm -rf "$archive"
-  xcodebuild archive \
+  mkdir -p "$DIST/logs"
+  run_logged ios-archive xcodebuild archive \
     -project "$IOS_PROJECT" \
     -scheme DJukeboxiOS \
     -archivePath "$archive" \
@@ -310,7 +318,7 @@ build_ios() {
 </plist>
 EOF
   step "Uploading to TestFlight"
-  xcodebuild -exportArchive \
+  run_logged ios-export xcodebuild -exportArchive \
     -archivePath "$archive" \
     -exportPath "$WORK/ios-export" \
     -exportOptionsPlist "$options" \
