@@ -252,6 +252,14 @@ jobs:
           APPLE_API_ISSUER_ID:     ${{ secrets.APPLE_API_ISSUER_ID }}
         run: ./release_darwin.sh --ios
 
+      - name: Upload iOS build logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-logs
+          path: dist/logs/
+          if-no-files-found: warn
+
   # ── Publish draft GitHub Release with all artifacts ───────────────────────
   # Only for a pushed tag: a workflow_dispatch run never publishes.
   release-publish:
