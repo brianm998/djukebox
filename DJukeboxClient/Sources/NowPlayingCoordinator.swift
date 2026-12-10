@@ -2,6 +2,7 @@
 import AVFoundation
 import Foundation
 import MediaPlayer
+import os
 import DJukeboxCommon
 
 // Connects playback to the iOS system: the lock screen / Control Center "Now
@@ -36,6 +37,11 @@ public final class NowPlayingCoordinator {
     private var interruptionTask: Task<Void, Never>?
     private var routeChangeTask: Task<Void, Never>?
 
+    // Whether there is a player and a current track to act on, kept by refresh()
+    // so a command handler (which MediaPlayer may call off the main actor) can
+    // answer .commandFailed at once instead of claiming success for nothing.
+    private let canHandleCommands = OSAllocatedUnfairLock(initialState: false)
+
     init(trackFetcher: TrackFetcher) {
         self.trackFetcher = trackFetcher
         Self.current = self
@@ -67,11 +73,13 @@ public final class NowPlayingCoordinator {
         let nextTrackCommand = MPRemoteCommandCenter.shared().nextTrackCommand
 
         guard let trackFetcher, let track = trackFetcher.currentTrack else {
+            canHandleCommands.withLock { $0 = false }
             nextTrackCommand.isEnabled = false
             center.nowPlayingInfo = nil
             center.playbackState = .stopped
             return
         }
+        canHandleCommands.withLock { $0 = trackFetcher.audioPlayer.player != nil }
         nextTrackCommand.isEnabled = true
 
         let paused = isActiveQueuePaused
@@ -121,14 +129,51 @@ public final class NowPlayingCoordinator {
         register(center.pauseCommand, as: .pause)
         register(center.togglePlayPauseCommand, as: .togglePlayPause)
         register(center.nextTrackCommand, as: .nextTrack)
-        center.previousTrackCommand.isEnabled = false
+        // no previous track or seeking: the queues can't do either
+        for unsupported in [center.previousTrackCommand,
+                            center.seekBackwardCommand,
+                            center.seekForwardCommand,
+                            center.skipBackwardCommand,
+                            center.skipForwardCommand,
+                            center.changePlaybackPositionCommand] as [MPRemoteCommand]
+        {
+            unsupported.removeTarget(nil)
+            unsupported.isEnabled = false
+        }
+    }
+
+    // Called when the owning Client is retired (ServerBrowser shuts the old client
+    // down before building its replacement): drop this coordinator's command
+    // targets and Now Playing info, so a stale handler never lingers and the
+    // replacement registers the only set. A coordinator that is no longer the
+    // current one leaves the newer one's registration alone.
+    func retire() {
+        interruptionTask?.cancel()
+        routeChangeTask?.cancel()
+        canHandleCommands.withLock { $0 = false }
+        guard Self.current === self else { return }
+        Self.current = nil
+        let center = MPRemoteCommandCenter.shared()
+        for command in [center.playCommand,
+                        center.pauseCommand,
+                        center.togglePlayPauseCommand,
+                        center.nextTrackCommand] as [MPRemoteCommand]
+        {
+            command.removeTarget(nil)
+            command.isEnabled = false
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        MPNowPlayingInfoCenter.default().playbackState = .stopped
     }
 
     private func register(_ remoteCommand: MPRemoteCommand, as command: Command) {
         remoteCommand.removeTarget(nil) // drop any previous coordinator's handler
         remoteCommand.isEnabled = true
         // @Sendable: MediaPlayer does not promise to call this on the main actor
-        remoteCommand.addTarget { @Sendable [weak self] _ in
+        remoteCommand.addTarget { @Sendable [weak self, canHandle = self.canHandleCommands] _ in
+            guard self != nil, canHandle.withLock({ $0 }) else {
+                return .commandFailed
+            }
             Task { @MainActor in
                 await self?.perform(command)
             }
