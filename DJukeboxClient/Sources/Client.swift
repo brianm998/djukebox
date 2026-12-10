@@ -61,6 +61,7 @@ public class Client {
         setStream(connected: false)
         trackFetcher.stopLocalPlayback()
 #if os(iOS)
+        nowPlaying?.retire()   // unregister its remote-command targets
         nowPlaying = nil   // stop reacting to interruptions and remote commands
 #endif
     }
