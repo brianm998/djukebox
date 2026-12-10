@@ -90,11 +90,43 @@ public class TrackFetcher: ObservableObject {
     // Save runtimeState, unless a restore is pending: the player is still empty
     // then, and saving would overwrite the only copy of the saved queue.
     func persistRuntimeState() {
+        persistRuntimeState(to: stateFileURL)
+    }
+
+    // `url` is for tests; nil means the real state file. Only the on-device queue
+    // is ours to keep: a remote session's queue belongs to the server, and
+    // writing it would replace the last offline queue.
+    func persistRuntimeState(to url: URL?) {
         guard !isAwaitingSavedState else {
             Log.d("saved state not yet restored; not saving")
             return
         }
-        runtimeState.save()
+        guard queueType == .local else { return }
+        lastPersistedShape = currentShape
+        if let url {
+            runtimeState.save(to: url)
+        } else {
+            runtimeState.save()
+        }
+    }
+
+    // what changes when the queue or pause state does, but not the position
+    private var currentShape: [String] {
+        let paused = (audioPlayer.player?.isPaused ?? false) ? "paused" : "playing"
+        return [paused, currentTrack?.SHA1 ?? ""] + pendingTracks.map { $0.SHA1 }
+    }
+    private var lastPersistedShape: [String] = []
+
+    // save right away when the queue or pause state changed, so a kill just
+    // after a track change isn't lost; the periodic save covers the position
+    // Off until the owning Client turns it on, so a bare TrackFetcher (previews,
+    // tests) never writes the real state file.
+    var persistsOnQueueChange = false
+    var stateFileURL: URL?
+
+    fileprivate func persistIfQueueChanged() {
+        guard persistsOnQueueChange, queueType == .local, currentShape != lastPersistedShape else { return }
+        persistRuntimeState()
     }
 
     // this is called after we get the track list from the server to put the client in the same place as before
@@ -113,7 +145,12 @@ public class TrackFetcher: ObservableObject {
     // saved hashes can outlive their tracks (evicted from the cache, removed from
     // the server), so drop the ones the catalog no longer knows
     private func playable(_ state: RuntimeState) -> RuntimeState {
-        func isKnown(_ hash: String) -> Bool { catalog.audioTrack(forHash: hash) != nil }
+        func isKnown(_ hash: String) -> Bool {
+            // track(forHash:) also requires a playable URL (a local file, or a server)
+            if catalog.track(forHash: hash) != nil { return true }
+            Log.i("saved track \(hash) can't be played any more; skipping it")
+            return false
+        }
         let playingTrack = state.playingTrack.flatMap { isKnown($0) ? $0 : nil }
         // a saved position belongs to the saved track; don't seek another one to it
         let lostPlayingTrack = state.playingTrack != nil && playingTrack == nil
@@ -409,6 +446,7 @@ public class TrackFetcher: ObservableObject {
         self.totalDuration = totalDuration
         self.completionTime = Date(timeIntervalSinceNow: totalDuration)
         self.refreshNowPlaying()
+        self.persistIfQueueChanged()
     }
     
     public func refreshQueue() {
