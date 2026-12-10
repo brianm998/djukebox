@@ -30,6 +30,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     // Set false to fall back to the classic single fixed-layout ContentView.
     private let useDockablePanels = true
     private var panelController: PanelWindowController?
+    // Held so applicationWillTerminate can persist its runtime state.
+    private var browser: ServerBrowser?
 
     func applicationDidFinishLaunching(_ aNotification: Notification) {
 
