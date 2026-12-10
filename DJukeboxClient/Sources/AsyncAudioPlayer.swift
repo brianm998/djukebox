@@ -124,21 +124,18 @@ public class AsyncAudioPlayer: AsyncAudioPlayerType {
 
     public func playRandomTrack() async throws -> AudioTrack {
         let allTracks = fetcher?.allTracks ?? []
-        guard allTracks.count > 0 else {
+        guard let track = allTracks.shuffled().first(where: { isPlayable($0) }) else {
             throw AudioPlayerError.noTrackAvailable
         }
-        let random = Int.random(in: 0..<allTracks.count)
-        let track = allTracks[random]
         player.play(sha1Hash: track.SHA1)
         return track
     }
 
     public func playRandomTrack(forArtist artist: String) async throws -> AudioTrack {
         let tracks = fetcher?.tracks(forArtist: artist) ?? []
-        guard tracks.count > 0 else {
+        guard let track = tracks.shuffled().first(where: { isPlayable($0) }) else {
             throw AudioPlayerError.noTrackAvailable
         }
-        let track = tracks[Int.random(in: 0..<tracks.count)]
         player.play(sha1Hash: track.SHA1)
         return track
     }
@@ -158,7 +155,8 @@ public class AsyncAudioPlayer: AsyncAudioPlayerType {
             let track = allTracks[random]
             if !(await history.hasPlay(for: track.SHA1)),
                !(await history.hasSkip(for: track.SHA1)),
-               !isInQueue(track.SHA1)
+               !isInQueue(track.SHA1),
+               isPlayable(track)
             {
                 randomTrack = track
             }
@@ -168,6 +166,15 @@ public class AsyncAudioPlayer: AsyncAudioPlayerType {
         }
         player.play(sha1Hash: randomTrack.SHA1)
         return randomTrack
+    }
+
+    // Whether the catalog can resolve this track to a URL. Offline, a catalog row
+    // can outlive its file (reconcile drops evicted/junk downloads in the
+    // background), and queueing such a hash leaves nothing to play when it comes
+    // up. Checked per candidate, not over the whole library: a local lookup
+    // sniffs the file's first bytes.
+    fileprivate func isPlayable(_ track: AudioTrack) -> Bool {
+        return fetcher?.catalog.track(forHash: track.SHA1) != nil
     }
 
     fileprivate func isInQueue(_ hash: String) -> Bool {
@@ -198,7 +205,8 @@ public class AsyncAudioPlayer: AsyncAudioPlayerType {
             let track = tracksForThisArtist[Int.random(in: 0..<tracksForThisArtist.count)]
             if !(await history.hasPlay(for: track.SHA1)),
                !(await history.hasSkip(for: track.SHA1)),
-               !isInQueue(track.SHA1)
+               !isInQueue(track.SHA1),
+               isPlayable(track)
             {
                 randomTrack = track
             }
@@ -271,7 +279,8 @@ public class AsyncAudioPlayer: AsyncAudioPlayerType {
             if let duration = track.timeInterval,
                duration > 0,
                duration <= timeToFill,
-               !isInQueue(track.SHA1)
+               !isInQueue(track.SHA1),
+               isPlayable(track)
             {
                 player.play(sha1Hash: track.SHA1)
                 timeToFill -= duration

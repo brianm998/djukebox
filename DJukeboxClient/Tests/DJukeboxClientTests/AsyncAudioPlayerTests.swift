@@ -6,8 +6,14 @@ import Testing
 struct AsyncAudioPlayerTests {
     // AsyncAudioPlayer and HistoryFetcher hold the fetcher weakly, so each test
     // has to keep it alive until it is done
-    private func makePlayer(tracks: [AudioTrack]) -> (AsyncAudioPlayer, FakeAudioPlayer, TrackFetcher) {
+    // Tracks are playable (resolve to a downloaded file) unless listed in `unplayable`.
+    private func makePlayer(tracks: [AudioTrack],
+                            unplayable: Set<String> = []) -> (AsyncAudioPlayer, FakeAudioPlayer, TrackFetcher) {
         let fetcher = makeFetcher(tracks: tracks)
+        let files = tracks.filter { !unplayable.contains($0.SHA1) }.map {
+            ($0.SHA1, URL(fileURLWithPath: "/tmp/\($0.SHA1).mp3"))
+        }
+        fetcher.catalog.setLocalTracks(FakeLocalTracks(Dictionary(uniqueKeysWithValues: files)))
         let fake = FakeAudioPlayer()
         fake.retainedFetcher = fetcher
         let history = HistoryFetcher(withServer: OfflineServer(), trackFetcher: fetcher)
@@ -78,6 +84,27 @@ struct AsyncAudioPlayerTests {
         #expect(Set(added).count == 2)
         #expect(Set(added).isSubset(of: ["x", "y", "z"]))
         #expect(queue.tracks.map { $0.SHA1 } == ["playing", "queued"] + added)
+        withExtendedLifetime(fetcher) {}
+    }
+
+    @Test func playUntilSkipsTracksTheCatalogCannotResolve() async throws {
+        let tracks = ["a", "b", "c"].map { makeTrack($0) }
+        let (player, fake, fetcher) = makePlayer(tracks: tracks, unplayable: ["a", "c"])
+
+        _ = try await player.playUntil(date: Date(timeIntervalSinceNow: 1000))
+
+        #expect(fake.trackQueue == ["b"])
+        withExtendedLifetime(fetcher) {}
+    }
+
+    @Test func randomTrackIsOnlyPickedFromPlayableTracks() async throws {
+        let tracks = ["a", "b", "c"].map { makeTrack($0) }
+        let (player, fake, fetcher) = makePlayer(tracks: tracks, unplayable: ["a", "c"])
+
+        let track = try await player.playRandomTrack()
+
+        #expect(track.SHA1 == "b")
+        #expect(fake.trackQueue == ["b"])
         withExtendedLifetime(fetcher) {}
     }
 

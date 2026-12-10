@@ -221,7 +221,16 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         Log.d("should stop playing \(sha1Hash) trackQueue.count \(trackQueue.count)");
 
         if index == -1 {
-            if playingTrack?.SHA1 == sha1Hash {
+            if player.items().isEmpty {
+                // Nothing is loaded, so the UI's "playing" track is really the
+                // head of trackQueue (stranded after a failed advance). Drop it
+                // and load the next one, so Stop always moves on.
+                if trackQueue.first == sha1Hash {
+                    trackQueue.removeFirst()
+                }
+                seekTime = nil
+                serviceQueue()   // starts the new item unless paused
+            } else if playingTrack?.SHA1 == sha1Hash {
                 self.skip()
             }
         } else if index >= 0,
@@ -254,24 +263,32 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
     }
 
     public func play(sha1Hash: String, alwaysAdd: Bool = false) {
-        if let (_, url) = self.trackFinder.track(forHash: sha1Hash) {
-            if !alwaysAdd,
-               let _ = self.playingTrack
-            {
-                trackQueue.append(sha1Hash)
-            } else {
-                let asset = AVURLAsset(url: url)
-                let item = AVPlayerItem(asset: asset)
-                trackMap[item] = sha1Hash
-                observeStatus(of: item)   // before insert, which starts the load
-                player.insert(item, after: nil)
-                let gain = PlaybackGain(levelMeter: levelMeter)   // fresh => unity until the saved value arrives
-                setGain(gain, for: item)
-                attachGain(to: item, asset: asset, gain: gain)
-                applySavedGain(gain, forHash: sha1Hash)
-                if !isPaused { startPlayer() }
-            }
+        _ = enqueue(sha1Hash: sha1Hash, alwaysAdd: alwaysAdd)
+    }
+
+    // play(), reporting whether it inserted an item into the player (false when
+    // it only queued the hash, or the hash doesn't resolve to a URL).
+    private func enqueue(sha1Hash: String, alwaysAdd: Bool) -> Bool {
+        guard let (_, url) = self.trackFinder.track(forHash: sha1Hash) else {
+            return false
         }
+        if !alwaysAdd,
+           let _ = self.playingTrack
+        {
+            trackQueue.append(sha1Hash)
+            return false
+        }
+        let asset = AVURLAsset(url: url)
+        let item = AVPlayerItem(asset: asset)
+        trackMap[item] = sha1Hash
+        observeStatus(of: item)   // before insert, which starts the load
+        player.insert(item, after: nil)
+        let gain = PlaybackGain(levelMeter: levelMeter)   // fresh => unity until the saved value arrives
+        setGain(gain, for: item)
+        attachGain(to: item, asset: asset, gain: gain)
+        applySavedGain(gain, forHash: sha1Hash)
+        if !isPaused { startPlayer() }
+        return true
     }
 
     private func observeStatus(of item: AVPlayerItem) {
@@ -357,6 +374,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
     
     public func pause() {
         if isPaused {
+            loadStrandedQueue()
             isPaused = false
             self.startPlayer()
         } else {
@@ -370,19 +388,30 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
     // handles pausing) so it's safe to call after enqueuing a user-tapped track to
     // ensure playback actually starts even when the player was restored paused.
     public func resume() {
+        loadStrandedQueue()
         if isPaused {
             isPaused = false
             self.startPlayer()
         }
     }
 
+    // With nothing loaded but tracks still queued (an advance that found nothing
+    // playable at the time), load the next playable one so Play recovers. The
+    // item starts here if not paused; otherwise un-pausing starts it.
+    private func loadStrandedQueue() {
+        if player.items().isEmpty && !trackQueue.isEmpty {
+            seekTime = nil
+            serviceQueue()
+        }
+    }
+
     // Hand the player the next queued track, dropping any hash that no longer
     // resolves to a URL: stopping at one would leave the doghouse empty for good.
-    fileprivate func  serviceQueue() {
-        let itemCount = player.items().count
-        while !trackQueue.isEmpty && player.items().count == itemCount {
+    fileprivate func serviceQueue() {
+        while !trackQueue.isEmpty {
             let nextTrack = trackQueue.removeFirst()
-            self.play(sha1Hash: nextTrack, alwaysAdd: true)
+            if enqueue(sha1Hash: nextTrack, alwaysAdd: true) { return }
+            Log.w("skipping queued track \(nextTrack): it no longer resolves to a playable URL")
         }
     }
     
