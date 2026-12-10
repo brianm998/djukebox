@@ -54,6 +54,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let browser = ServerBrowser(initialQueueType: .local,
                                     autoFallbackToLocal: true,
                                     tryLoopbackFirst: true)
+        self.browser = browser
         browser.start()
 
         if useDockablePanels {
@@ -116,7 +117,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     }
 
     func applicationWillTerminate(_ aNotification: Notification) {
-        // Insert code here to tear down your application
+        browser?.saveRuntimeState()
     }
 
     // MARK: - Panel factory

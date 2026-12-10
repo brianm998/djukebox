@@ -118,6 +118,12 @@ public class ServerBrowser: ObservableObject {
         }
     }
 
+    // Save the on-device playback state now (app going to the background or
+    // quitting). A no-op while a remote queue is shown or a restore is pending.
+    public func saveRuntimeState() {
+        currentClient?.trackFetcher.persistRuntimeState()
+    }
+
     // Stop searching and run from locally-cached tracks only (offline mode).
     public func goOffline() {
         cancelAll()

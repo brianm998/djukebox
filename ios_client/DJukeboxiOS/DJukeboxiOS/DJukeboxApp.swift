@@ -28,11 +28,17 @@ struct DJukeboxApp: App {
     // into local-only mode rather than showing a failure screen.
     @StateObject private var browser = ServerBrowser(autoFallbackToLocal: true)
 
+    @Environment(\.scenePhase) private var scenePhase
+
     var body: some Scene {
         WindowGroup {
             ContentView(browser)
                 .task {
                     browser.start()
+                }
+                .onChange(of: scenePhase) { phase in
+                    // a kill while backgrounded is the common way to lose state
+                    if phase != .active { browser.saveRuntimeState() }
                 }
         }
     }

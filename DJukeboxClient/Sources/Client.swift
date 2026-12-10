@@ -108,6 +108,7 @@ public class Client {
         // an observable view object for showing lots of track based info
         let fetcher = TrackFetcher(withServer: serverConnection)
         self.trackFetcher = fetcher
+        fetcher.persistsOnQueueChange = true
 
         // this allows clients to keep some tracks locally (i.e. offline).
         // Wired up before initialize(): setting useLocalContentOnly there fires

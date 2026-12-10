@@ -80,6 +80,21 @@ public class RuntimeState: LocalCache, Encodable, Decodable {
         return ret
     }
 
+    // the last bytes written per file, so an unchanged snapshot isn't rewritten
+    private static let lastWritten = NSLock()
+    nonisolated(unsafe) private static var lastWrittenData: [URL: Data] = [:]
+
+    private static func shouldWrite(_ data: Data, to url: URL) -> Bool {
+        lastWritten.lock(); defer { lastWritten.unlock() }
+        // the file may have been removed (e.g. as undecodable) since
+        return lastWrittenData[url] != data || !FileManager.default.fileExists(atPath: url.path)
+    }
+
+    private static func recordWrite(_ data: Data, to url: URL) {
+        lastWritten.lock(); defer { lastWritten.unlock() }
+        lastWrittenData[url] = data
+    }
+
     func save() {
         save(to: RuntimeState.url)
     }
@@ -91,7 +106,9 @@ public class RuntimeState: LocalCache, Encodable, Decodable {
             do {
                 let jsonData = try self.encoded()
                 Log.d(String(data: jsonData, encoding: .utf8))
-                try jsonData.write(to: url)
+                guard RuntimeState.shouldWrite(jsonData, to: url) else { return }
+                try jsonData.write(to: url, options: .atomic)
+                RuntimeState.recordWrite(jsonData, to: url)
             } catch {
                 Log.i(self)
                 Log.e("error:", error)
