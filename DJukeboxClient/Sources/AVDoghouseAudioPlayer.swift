@@ -3,6 +3,9 @@ import AVFoundation
 import Dispatch
 import os
 import DJukeboxCommon
+#if os(iOS)
+import UIKit
+#endif
 
 // this class uses AVQueuePlayer to play remote audio urls locally, keeping it in a doghouse.
 
@@ -120,6 +123,13 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
     private var failedItemTask: Task<Void, Never>?
     private var statusObservations: [AVPlayerItem: NSKeyValueObservation] = [:]
 
+    // iOS audio-session observers (interruptions such as Siri/calls/nav prompts, and
+    // route changes such as CarPlay or headphones disconnecting).
+    private var interruptionTask: Task<Void, Never>?
+    private var routeChangeTask: Task<Void, Never>?
+    // Whether we were playing when the current interruption began. Main thread only.
+    private var wasPlayingBeforeInterruption = false
+
     // Shared VU-meter sink handed to every item's gain tap, so the tap that's
     // currently rendering publishes per-channel output levels. Injected by Client
     // so the same meter feeds the AudioLevelMonitor driving the tubes.
@@ -168,6 +178,29 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
             }
         }
 
+        #if os(iOS)
+        let interruptions = NotificationCenter.default.notifications(named: AVAudioSession.interruptionNotification)
+        self.interruptionTask = Task { [weak self] in
+            for await note in interruptions {
+                guard let self else { return }
+                let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+                let optionsRaw = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+                let type = raw.flatMap { AVAudioSession.InterruptionType(rawValue: $0) }
+                let shouldResume = AVAudioSession.InterruptionOptions(rawValue: optionsRaw).contains(.shouldResume)
+                await MainActor.run { self.handleInterruption(type: type, shouldResume: shouldResume) }
+            }
+        }
+        let routeChanges = NotificationCenter.default.notifications(named: AVAudioSession.routeChangeNotification)
+        self.routeChangeTask = Task { [weak self] in
+            for await note in routeChanges {
+                guard let self else { return }
+                let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+                let reason = raw.flatMap { AVAudioSession.RouteChangeReason(rawValue: $0) }
+                await MainActor.run { self.handleRouteChange(reason: reason) }
+            }
+        }
+        #endif
+
         /*
         // XXX testing
         let timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
@@ -191,7 +224,42 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
     deinit {
         endOfItemTask?.cancel()
         failedItemTask?.cancel()
+        interruptionTask?.cancel()
+        routeChangeTask?.cancel()
     }
+
+    #if os(iOS)
+    // Main thread only.
+    private func handleInterruption(type: AVAudioSession.InterruptionType?, shouldResume: Bool) {
+        switch type {
+        case .began:
+            // leave isPaused alone: the system paused the player, but we want to
+            // resume if the interruption ends with .shouldResume
+            wasPlayingBeforeInterruption = !isPaused
+            Log.i("audio interruption began, wasPlaying \(wasPlayingBeforeInterruption)")
+        case .ended:
+            let wasPlaying = wasPlayingBeforeInterruption
+            wasPlayingBeforeInterruption = false
+            if shouldResume && wasPlaying {
+                Log.i("audio interruption ended, resuming")
+                startPlayer()
+            } else {
+                Log.i("audio interruption ended without resume")
+                isPaused = true   // so the UI shows Play
+            }
+        default:
+            break
+        }
+    }
+
+    // Main thread only.
+    private func handleRouteChange(reason: AVAudioSession.RouteChangeReason?) {
+        if reason == .oldDeviceUnavailable {
+            Log.i("output route lost, pausing")
+            isPaused = true
+        }
+    }
+    #endif
     
     public func clearQueue() {
         player.removeAllItems()
@@ -423,6 +491,21 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         let finishedBox = UncheckedSendableBox(note.object as? AVPlayerItem)
         await MainActor.run {
             Log.d("playerDidFinishPlaying")
+
+            // Keep the app alive until the next track is inserted and playing:
+            // once audio stops, iOS may suspend a background app.
+            #if os(iOS)
+            var backgroundTask = UIBackgroundTaskIdentifier.invalid
+            backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "DJukeboxAdvanceTrack") {
+                UIApplication.shared.endBackgroundTask(backgroundTask)
+                backgroundTask = .invalid
+            }
+            defer {
+                if backgroundTask != .invalid {
+                    UIApplication.shared.endBackgroundTask(backgroundTask)
+                }
+            }
+            #endif
 
             // resolve the played track from the finished item itself (we drop it
             // from trackMap just below, and playingTrack can't be trusted here).
