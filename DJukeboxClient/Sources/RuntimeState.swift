@@ -81,7 +81,13 @@ public class RuntimeState: LocalCache, Encodable, Decodable {
     }
 
     func save() {
-        if let url = RuntimeState.url {
+        save(to: RuntimeState.url)
+    }
+
+    // `url` is a parameter so tests can use a temporary directory instead of
+    // the real ~/Library/State.
+    func save(to url: URL?) {
+        if let url {
             do {
                 let jsonData = try self.encoded()
                 Log.d(String(data: jsonData, encoding: .utf8))
@@ -96,15 +102,19 @@ public class RuntimeState: LocalCache, Encodable, Decodable {
     }
 
     static func saved(defaultPlayingQueue: PlayingQueueType = .local) -> RuntimeState {
-        if let url = RuntimeState.url {
+        return saved(defaultPlayingQueue: defaultPlayingQueue, from: RuntimeState.url)
+    }
+
+    // Loads the state saved at `url`, or the defaults when there is no file or
+    // it can't be decoded. A file that can't be decoded is removed.
+    static func saved(defaultPlayingQueue: PlayingQueueType, from url: URL?) -> RuntimeState {
+        if let url, let data = try? Data(contentsOf: url) {
             do {
-                if let ret = try? RuntimeState.decoded(from: try Data(contentsOf: url)) {
-                    return ret
-                }
+                return try RuntimeState.decoded(from: data)
             } catch {
                 Log.i("error: \(error)")
                 // remove any badly written file here
-                try? FileManager.default.removeItem(atPath: url.path)
+                try? FileManager.default.removeItem(at: url)
             }
         }
 
