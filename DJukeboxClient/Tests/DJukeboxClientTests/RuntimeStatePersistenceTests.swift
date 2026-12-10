@@ -15,7 +15,8 @@ struct RuntimeStatePersistenceTests {
     @Test func periodicSaveDoesNotOverwriteAnUnrestoredSnapshot() throws {
         let url = tempURL()
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
-        let saved = RuntimeState(isOffline: true, playingQueue: .local, playingTrack: "a",
+        // not offline: going offline loads the catalog at once and would restore
+        let saved = RuntimeState(isOffline: false, playingQueue: .local, playingTrack: "a",
                                  playingTrackPosition: 5, pendingTracks: ["b"])
         saved.save(to: url)
         let before = try Data(contentsOf: url)
