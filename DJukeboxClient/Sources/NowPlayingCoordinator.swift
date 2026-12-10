@@ -79,7 +79,8 @@ public final class NowPlayingCoordinator {
             center.playbackState = .stopped
             return
         }
-        canHandleCommands.withLock { $0 = trackFetcher.audioPlayer.player != nil }
+        let hasPlayer = trackFetcher.audioPlayer.player != nil
+        canHandleCommands.withLock { $0 = hasPlayer }
         nextTrackCommand.isEnabled = true
 
         let paused = isActiveQueuePaused
