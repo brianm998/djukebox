@@ -75,13 +75,29 @@ struct AVDoghouseAudioPlayerQueueTests {
         #expect(player.trackQueue == ["a", "c"])
     }
 
-    @Test(arguments: [("gone", 0), ("a", -1), ("a", -2)])
+    @Test(arguments: [("gone", 0), ("a", -2)])
     func stopLeavesTheQueueAlone(hash: String, index: Int) {
         let player = makeDoghouse(queue: ["a", "b"])
 
         player.stopPlaying(sha1Hash: hash, atIndex: index)
 
         #expect(player.trackQueue == ["a", "b"])
+    }
+
+    // With nothing loaded, the shown track is the queue head: Stop drops it and
+    // loads the next playable track, skipping ones that don't resolve.
+    @Test func stopWithNothingLoadedAdvances() {
+        let catalog = TrackCatalog(serverURL: "", authHeaderValue: "local")
+        catalog.setLocalTracks(FakeLocalTracks(["c": URL(fileURLWithPath: "/tmp/c.mp3")]))
+        let player = AVDoghouseAudioPlayer(trackFinder: catalog,
+                                           historyWriter: FakeHistoryWriter())
+        player.isPaused = true
+        player.trackQueue = ["a", "b", "c", "d"]
+
+        player.stopPlaying(sha1Hash: "a", atIndex: -1)
+
+        #expect(player.trackQueue == ["d"])
+        #expect(player.player.items().count == 1)
     }
 
     @Test func moveAndStopWithAnEmptyAVQueuePlayerActOnTheShownTrack() async throws {
