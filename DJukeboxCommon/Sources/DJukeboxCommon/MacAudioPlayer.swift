@@ -266,6 +266,9 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
             self.isPlaying = false
             self.playingTrack = nil
             self.audioFile = nil
+            // go on to the next queued track, or it would sit there until
+            // something else called play()
+            dispatchQueue.async { [weak self] in self?.serviceQueue() }
         }
     }
 
