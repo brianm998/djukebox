@@ -264,11 +264,15 @@ public class TrackFetcher: ObservableObject {
 #if os(iOS)
     // lock-screen / remote-command integration; owned by Client
     weak var nowPlaying: NowPlayingCoordinator?
+    // second observer (owned by AppPlayback, outlives the client); re-attached
+    // to each new client's fetcher by the coordinator
+    weak var liveActivityObserver: LiveActivityObserver?
 #endif
 
     private func refreshNowPlaying() {
 #if os(iOS)
         nowPlaying?.refresh()
+        liveActivityObserver?.trackFetcherDidChange(self)
 #endif
     }
 

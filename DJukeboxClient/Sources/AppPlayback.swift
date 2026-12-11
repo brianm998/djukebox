@@ -1,0 +1,47 @@
+#if os(iOS)
+import Foundation
+import DJukeboxCommon
+
+// Process-wide owner of the server connection. An App Intent can launch the
+// app in the background without any scene, so the browser can't live in a view.
+@MainActor
+public final class AppPlayback: ObservableObject {
+    public static let shared = AppPlayback()
+
+    public let browser = ServerBrowser(autoFallbackToLocal: true)
+#if canImport(ActivityKit)
+    public private(set) var liveActivity: LiveActivityCoordinator?
+#endif
+    private var started = false
+
+    private init() {
+#if canImport(ActivityKit)
+        liveActivity = LiveActivityCoordinator(browser: browser)
+#endif
+    }
+
+    public func ensureStarted() {
+        guard !started else { return }
+        started = true
+        browser.start()
+    }
+
+    public func appBecameActive() {
+#if canImport(ActivityKit)
+        liveActivity?.appBecameActive()
+#endif
+    }
+
+    // Waits until a client is connected, or nil after `timeout` seconds.
+    public func connectedClient(timeout: TimeInterval) async -> Client? {
+        ensureStarted()
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if case .connected(let client) = browser.state { return client }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        if case .connected(let client) = browser.state { return client }
+        return nil
+    }
+}
+#endif

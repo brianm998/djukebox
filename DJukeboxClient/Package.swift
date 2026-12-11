@@ -31,7 +31,7 @@ let package = Package(
             path: "LiveActivityShared"),
         .target(
             name: "DJukeboxClient",
-            dependencies: ["DJukeboxCommon", "CSQLite"],
+            dependencies: ["DJukeboxCommon", "CSQLite", "DJukeboxLiveActivityShared"],
             path: "Sources"),
         .testTarget(
             name: "DJukeboxClientTests",
