@@ -9,6 +9,7 @@
 import UIKit
 import AVFoundation
 import DJukeboxCommon
+import DJukeboxClient
 
 // The app's entry point is now DJukeboxApp (SwiftUI App lifecycle). This
 // AppDelegate survives only as an @UIApplicationDelegateAdaptor target (see
@@ -46,6 +47,12 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         }
 
         configureBarAppearance()
+
+        // Registers the live-activity action handler and starts the connection,
+        // so a lock-screen tap that launches the app in the background works.
+        MainActor.assumeIsolated {
+            AppPlayback.shared.ensureStarted()
+        }
 
         return true
     }
