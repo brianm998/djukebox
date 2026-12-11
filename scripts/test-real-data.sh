@@ -1,0 +1,153 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+#
+# The slow, real-data suite: real audio files, the real server and the real
+# client together. Not part of any test-step suite and not in the landing tier;
+# it runs on a schedule against develop. Needs macOS (say, afconvert, afinfo and
+# an audio stack for AVAudioEngine).
+#
+# What it does:
+#   1. makes three short spoken m4a files and a truncated (corrupt) one in a
+#      temporary directory, with JSON sidecars written the way mp3.pl does
+#   2. builds and starts the real server on a free localhost port, with its
+#      database, music and history paths inside that directory
+#   3. runs RealData/ (swift-testing) against it
+# Prints `test <name> ... ok|FAILED` lines and exits non-zero on any failure.
+# The server is stopped and the directory removed on exit, even on failure.
+
+set -u
+cd "$(dirname "$0")/.." || exit 2
+REPO=$(pwd)
+
+TMP_ROOT=$(cd "${TMPDIR:-/tmp}" && pwd -P)
+WORK=$(mktemp -d "$TMP_ROOT/djukebox-real-data.XXXXXX") || exit 2
+SERVER_PID=""
+failed=0
+
+cleanup() {
+    if [ -n "$SERVER_PID" ] && kill -0 "$SERVER_PID" 2>/dev/null; then
+        kill "$SERVER_PID" 2>/dev/null
+        for _ in $(seq 1 50); do
+            kill -0 "$SERVER_PID" 2>/dev/null || break
+            sleep 0.1
+        done
+        kill -9 "$SERVER_PID" 2>/dev/null
+    fi
+    # only ever remove what this run created under the temp root
+    case "$WORK" in
+        "$TMP_ROOT"/djukebox-real-data.*) rm -rf "$WORK" ;;
+    esac
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+fail() {
+    echo "test $1 ... FAILED"
+    echo "$2" >&2
+    exit 1
+}
+
+for tool in say afconvert afinfo curl swift; do
+    command -v "$tool" >/dev/null 2>&1 || fail "setup" "missing tool: $tool"
+done
+
+MUSIC="$WORK/music"
+HISTORY="$WORK/history"
+mkdir -p "$MUSIC" "$HISTORY" || fail "setup" "cannot create $WORK"
+
+HASH_A=$(printf 'a%.0s' $(seq 1 40))
+HASH_B=$(printf 'b%.0s' $(seq 1 40))
+HASH_C=$(printf 'c%.0s' $(seq 1 40))
+HASH_BAD=$(printf 'd%.0s' $(seq 1 40))
+
+# make_fixture <name> <hash> <text>: speech -> aiff -> AAC m4a, plus its sidecar
+make_fixture() {
+    local name=$1 hash=$2 text=$3
+    say -o "$WORK/$name.aiff" "$text" || fail "fixture-$name" "say failed"
+    afconvert -f m4af -d aac "$WORK/$name.aiff" "$MUSIC/$name.m4a" \
+        || fail "fixture-$name" "afconvert failed"
+    local secs
+    secs=$(afinfo "$MUSIC/$name.m4a" | awk '/estimated duration/ {print $3}')
+    [ -n "$secs" ] || fail "fixture-$name" "afinfo gave no duration"
+    awk -v s="$secs" 'BEGIN { exit !(s >= 4) }' \
+        || fail "fixture-$name" "fixture is only $secs s long"
+    eval "DUR_$name=$secs"
+    local clock
+    clock=$(awk -v s="$secs" 'BEGIN { s = int(s); printf "%d:%02d:%02d", s/3600, (s%3600)/60, s%60 }')
+    printf '{"Artist":"RealData","Band":"RealData","Title":"%s","Filename":"%s.m4a","SHA1":"%s","Duration":"%s"}\n' \
+        "$name" "$name" "$hash" "$clock" > "$MUSIC/$name.json"
+}
+
+TEXT="This is a short test recording for the real data suite. It is spoken by the computer so that it has a known length, and it goes on long enough to be played."
+make_fixture A "$HASH_A" "$TEXT One."
+make_fixture B "$HASH_B" "$TEXT Two."
+make_fixture C "$HASH_C" "$TEXT Three."
+
+# a truncated copy: the container is cut off before its index, so it cannot be opened
+head -c 2000 "$MUSIC/A.m4a" > "$MUSIC/BAD.m4a"
+printf '{"Artist":"RealData","Band":"RealData","Title":"BAD","Filename":"BAD.m4a","SHA1":"%s","Duration":"0:00:05"}\n' \
+    "$HASH_BAD" > "$MUSIC/BAD.json"
+
+echo "building the server..." >&2
+swift build --package-path djukebox_server --product Run >&2 || fail "build-server" "swift build failed"
+BIN_DIR=$(swift build --package-path djukebox_server --show-bin-path) || fail "build-server" "no bin path"
+
+# a free port on localhost
+PORT=""
+for _ in $(seq 1 50); do
+    candidate=$((20000 + RANDOM % 30000))
+    if ! curl -s -o /dev/null --max-time 1 "http://127.0.0.1:$candidate/version"; then
+        PORT=$candidate
+        break
+    fi
+done
+[ -n "$PORT" ] || fail "start-server" "no free port"
+
+DJUKEBOX_DB_PATH="$WORK/db.sqlite" \
+DJUKEBOX_MUSIC_DIR="$MUSIC" \
+DJUKEBOX_HISTORY_DIR="$HISTORY" \
+    "$BIN_DIR/Run" serve --hostname 127.0.0.1 --port "$PORT" > "$WORK/server.log" 2>&1 &
+SERVER_PID=$!
+
+up=0
+for _ in $(seq 1 300); do
+    kill -0 "$SERVER_PID" 2>/dev/null || break
+    if curl -s -f -o /dev/null --max-time 2 "http://127.0.0.1:$PORT/version"; then
+        up=1
+        break
+    fi
+    sleep 0.5
+done
+if [ "$up" != 1 ]; then
+    tail -n 30 "$WORK/server.log" >&2
+    fail "start-server" "the server did not come up"
+fi
+echo "test start-server ... ok"
+
+export RD_URL="http://127.0.0.1:$PORT"
+export RD_HASH_A="$HASH_A" RD_HASH_B="$HASH_B" RD_HASH_C="$HASH_C" RD_HASH_BAD="$HASH_BAD"
+export RD_DUR_A="$DUR_A" RD_DUR_B="$DUR_B" RD_DUR_C="$DUR_C"
+
+swift test --package-path RealData > "$WORK/swift-test.log" 2>&1
+status=$?
+
+# swift-testing prints "✔ Test name() passed after ..." / "✘ Test name() failed after ..."
+seen=$(sed -nE 's/^[^T]*Test "?([A-Za-z0-9_]+)(\(\))?"? (passed|failed) after .*/\1 \3/p' "$WORK/swift-test.log")
+while read -r name result; do
+    [ -n "$name" ] || continue
+    if [ "$result" = passed ]; then
+        echo "test $name ... ok"
+    else
+        echo "test $name ... FAILED"
+        failed=1
+    fi
+done <<< "$seen"
+
+if [ "$status" -ne 0 ]; then
+    failed=1
+    [ -n "$seen" ] || echo "test real-data-build ... FAILED"
+    grep -E "error|Issue|failed" "$WORK/swift-test.log" | head -40 >&2
+    echo "--- server log tail ---" >&2
+    tail -n 30 "$WORK/server.log" >&2
+fi
+exit "$failed"

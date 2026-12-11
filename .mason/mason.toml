@@ -48,6 +48,9 @@ on_red = "develop"
 "**/*.md" = []
 # No suite reads the exit scripts, and nearly every task adds one.
 "scripts/exit/**" = []
+# The real-data suite runs on a schedule, not in the test step.
+"RealData/**" = []
+"scripts/test-real-data.sh" = []
 
 [suite.swift-common]
 command = "swift test --package-path DJukeboxCommon 2>&1"
@@ -65,6 +68,15 @@ min_tests = 1
 [suite.swift-client]
 command = '''swift test --package-path DJukeboxClient 2>&1 && (cd mac_client/DJukeboxMac && xcodebuild build -project DJukeboxMac.xcodeproj -scheme DJukebox -destination 'platform=macOS' -derivedDataPath "${TMPDIR:-/tmp}/djukebox-mac-dd" CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO -quiet 2>&1) && (cd ios_client/DJukeboxiOS && xcodebuild build -project DJukeboxiOS.xcodeproj -scheme DJukeboxiOS -destination 'generic/platform=iOS Simulator' -derivedDataPath "${TMPDIR:-/tmp}/djukebox-ios-dd" CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO -quiet 2>&1)'''
 parser = "swift-testing"
+min_tests = 1
+
+# The slow real-data suite (real audio, the real server and client together). Listed in no
+# step's `suites` and not in landing.toml: a schedule runs it (see docs/stages/s2401.md).
+[suite.swift-real-data]
+command = "bash scripts/test-real-data.sh 2>&1"
+parser = "regex"
+pass_regex = "^test (.+) \\.\\.\\. ok$"
+fail_regex = "^test (.+) \\.\\.\\. FAILED$"
 min_tests = 1
 
 # MASON files a ticket when the CI workflow (.github/workflows/ci.yml) goes red on develop, and a
