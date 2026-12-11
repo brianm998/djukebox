@@ -24,11 +24,9 @@ public struct OfflineScanButton: View {
             }
         } else {
             Button(action: {
-                // remember the play-local choice first so a later scan can restore it
+                // ServerBrowser.switchToLocal remembers the play-local choice,
+                // forces the local queue and goes offline
                 self.onGoOffline()
-                // offline mode always plays local, so force the queue too
-                try? self.trackFetcher.watch(queue: .local)
-                self.trackFetcher.useLocalContentOnly = true
             }) {
                 Text("Local").underline().foregroundStyle(DJTheme.neonCyan)
             }

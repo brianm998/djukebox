@@ -11,6 +11,20 @@ public enum ServerConnectionState {
     case failed(String)             // gave up; the string is a human readable reason
 }
 
+// Whether a server is reachable, separate from which mode the client is in.
+public enum ServerAvailability: Equatable, Sendable {
+    case unknown        // haven't looked yet
+    case searching      // a scan / verify is running
+    case available      // a server was found and connected to (it may still be there if we went local)
+    case unavailable    // discovery failed
+}
+
+// Which queue the client is driving: a server's, or offline on-device playback.
+public enum PlaybackMode: Sendable {
+    case server
+    case local
+}
+
 /*
  Discovers a DJukebox server and connects to it.
 
@@ -40,6 +54,31 @@ public enum ServerConnectionState {
 public class ServerBrowser: ObservableObject {
 
     @Published public private(set) var state: ServerConnectionState = .searching
+
+    // whether a server is reachable, independent of `playbackMode`
+    @Published public private(set) var serverAvailability: ServerAvailability = .unknown
+
+    // .local when the current client is in offline mode (cached tracks, queue .local)
+    public var playbackMode: PlaybackMode {
+        (currentClient?.trackFetcher.useLocalContentOnly ?? false) ? .local : .server
+    }
+
+    // the last server that connected (kept in memory only), so switching back
+    // from local can skip Bonjour
+    public private(set) var lastServerURL: String?
+    public private(set) var lastServerToken: String?
+
+    // Checks that a remembered server still answers with this token. Replaceable
+    // so tests can exercise switchToServer without sockets.
+    var serverProbe: @MainActor (_ urlString: String, _ token: String) async -> Bool = { urlString, token in
+        guard let url = URL(string: "\(urlString)/queue") else { return false }
+        var request = URLRequest(url: url)
+        request.setValue(token, forHTTPHeaderField: "Authorization")
+        request.timeoutInterval = 4.0
+        guard let (_, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse else { return false }
+        return (200..<300).contains(http.statusCode)
+    }
 
     // the live client once connected, handy for non-SwiftUI callers (e.g. key handlers)
     public private(set) var currentClient: Client?
@@ -97,6 +136,7 @@ public class ServerBrowser: ObservableObject {
         let gen = generation
         hasResolved = false
         state = .searching
+        serverAvailability = .searching
 
         if tryLoopbackFirst {
             probeLoopback(gen: gen)
@@ -122,6 +162,70 @@ public class ServerBrowser: ObservableObject {
     // quitting). A no-op while a remote queue is shown or a restore is pending.
     public func saveRuntimeState() {
         currentClient?.trackFetcher.persistRuntimeState()
+    }
+
+    // Go offline by choice (the iOS "Local" button): remember the play-local
+    // choice, pause the server queue if it is playing (not cleared), and play
+    // from the on-device cache. The server is still there, so availability is
+    // left alone. No-op if already local.
+    public func switchToLocal() {
+        guard let client = currentClient, playbackMode == .server else { return }
+        let fetcher = client.trackFetcher
+        if fetcher.queueType == .remote,
+           let queue = fetcher.playingQueue, !queue.tracks.isEmpty, !queue.isPaused,
+           let server = fetcher.queues[.remote]
+        {
+            Task { _ = try? await server.pausePlaying() }
+        }
+        rememberCurrentPlayLocal()
+        fetcher.useLocalContentOnly = true
+        // offline mode always plays local, so force the queue too
+        try? fetcher.watch(queue: .local)
+    }
+
+    // Go back to a server and wait for the outcome. No-op if already in server
+    // mode. Pauses local playback, tries the remembered server directly, and on
+    // failure falls back to a full scan; if nothing answers the client ends up
+    // local with serverAvailability == .unavailable (when autoFallbackToLocal).
+    @discardableResult
+    public func switchToServer() async -> PlaybackMode {
+        guard playbackMode == .local else { return playbackMode }
+        if let local = currentClient?.trackFetcher.queues[.local] as? AsyncAudioPlayer,
+           local.player.playingTrack != nil, !local.isPaused
+        {
+            _ = try? await local.pausePlaying()
+        }
+        cancelAll()
+        generation += 1
+        let gen = generation
+        serverAvailability = .searching
+        if let url = lastServerURL, let token = lastServerToken {
+            state = .connecting
+            let ok = await serverProbe(url, token)
+            guard gen == generation else { return playbackMode }
+            if ok {
+                connect(toURL: url, token: token, gen: gen)
+                return playbackMode
+            }
+            Log.i("remembered server \(url) didn't answer; scanning")
+        }
+        start()
+        return await awaitSettled(timeout: 25)
+    }
+
+    // Wait until the state leaves .searching/.connecting (or the timeout passes),
+    // then report the mode. Pairing counts as settled: the user has to act.
+    @discardableResult
+    public func awaitSettled(timeout: TimeInterval) async -> PlaybackMode {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            switch state {
+            case .searching, .connecting: break
+            default: return playbackMode
+            }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        return playbackMode
     }
 
     // Stop searching and run from locally-cached tracks only (offline mode).
@@ -384,8 +488,11 @@ public class ServerBrowser: ObservableObject {
         pairing.start()
     }
 
-    private func connect(toURL urlString: String, token: String, gen: Int) {
+    func connect(toURL urlString: String, token: String, gen: Int) {
         guard gen == self.generation else { return }
+        lastServerURL = urlString
+        lastServerToken = token
+        serverAvailability = .available
         // were we offline (i.e. is this a scan/reconnect) before this connection?
         let reconnectingFromOffline = currentClient?.trackFetcher.useLocalContentOnly ?? false
         cancelAll()
@@ -412,6 +519,7 @@ public class ServerBrowser: ObservableObject {
     private func fail(_ reason: String, gen: Int) {
         guard gen == self.generation else { return }
         cancelAll()
+        serverAvailability = .unavailable
         if autoFallbackToLocal {
             Log.i("server discovery failed (\(reason)); falling back to local")
             makeLocalClient(gen: gen)
