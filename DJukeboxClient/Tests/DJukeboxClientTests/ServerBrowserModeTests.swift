@@ -75,10 +75,18 @@ struct ServerBrowserModeTests {
     @Test func rememberedServerFailingFallsBackToScanThenLocal() async {
         let browser = connectedBrowser()
         browser.switchToLocal()
-        browser.serverProbe = { _, _ in false }
-        let mode = await browser.switchToServer()
-        // no real server on the test network: the scan times out into local
-        #expect(mode == .local)
-        #expect(browser.serverAvailability == .unavailable)
+        var probed: [String] = []
+        browser.serverProbe = { url, _ in probed.append(url); return false }
+        let task = Task { await browser.switchToServer() }
+        // wait for the remembered probe to fail and the full scan to begin
+        for _ in 0..<50 where browser.serverAvailability != .searching || probed.isEmpty {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        // The scan's outcome depends on whether a real server is on the test
+        // network, so only the fallback itself is asserted.
+        #expect(probed == ["http://127.0.0.1:1"])
+        #expect(browser.serverAvailability != .available)
+        browser.goOffline()
+        task.cancel()
     }
 }
