@@ -1,6 +1,7 @@
 #if os(iOS)
 import Foundation
 import DJukeboxCommon
+import DJukeboxLiveActivityShared
 
 // Process-wide owner of the server connection. An App Intent can launch the
 // app in the background without any scene, so the browser can't live in a view.
@@ -18,6 +19,18 @@ public final class AppPlayback: ObservableObject {
 #if canImport(ActivityKit)
         liveActivity = LiveActivityCoordinator(browser: browser)
 #endif
+        // So a lock-screen button tap that cold-launches the app in the
+        // background finds a handler (the extension process never sets this).
+        LiveActivityActionRegistry.handler = LiveActivityActions(
+            browser: browser,
+            fetcherProvider: { [unowned self] in
+                await self.connectedClient(timeout: 20)?.trackFetcher
+            },
+            didAct: { [unowned self] in
+#if canImport(ActivityKit)
+                self.liveActivity?.refreshNow()
+#endif
+            })
     }
 
     public func ensureStarted() {

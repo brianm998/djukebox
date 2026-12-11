@@ -101,6 +101,9 @@ public final class LiveActivityCoordinator: LiveActivityObserver {
         return end.addingTimeInterval(5)
     }
 
+    // Push the current state now (after a lock-screen button tap).
+    func refreshNow() { refresh() }
+
     private func refresh() {
         guard let activity else { return }
         let state = currentState()
