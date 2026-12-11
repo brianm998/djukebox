@@ -52,8 +52,9 @@ public final class LiveActivityCoordinator: LiveActivityObserver {
         let existing = Activity<DJukeboxActivityAttributes>.activities
         if let first = existing.first {
             activity = first
-            for extra in existing.dropFirst() {
-                Task { await extra.end(nil, dismissalPolicy: .immediate) }
+            let extraIDs = existing.dropFirst().map(\.id)
+            if !extraIDs.isEmpty {
+                Task { await Self.end(ids: extraIDs) }
             }
         } else if activity == nil || activity?.activityState != .active {
             let state = currentState()
@@ -106,7 +107,23 @@ public final class LiveActivityCoordinator: LiveActivityObserver {
         guard LiveActivityMapping.shouldUpdate(from: lastState, to: state) else { return }
         lastState = state
         let content = ActivityContent(state: state, staleDate: staleDate(for: state))
-        pending = Task { await activity.update(content) }
+        let id = activity.id
+        pending = Task { await Self.push(id: id, content: content) }
+    }
+
+    // Nonisolated so the (non-Sendable) Activity values never cross actors.
+    private nonisolated static func end(ids: [String]) async {
+        for a in Activity<DJukeboxActivityAttributes>.activities where ids.contains(a.id) {
+            await a.end(nil, dismissalPolicy: .immediate)
+        }
+    }
+
+    private nonisolated static func push(
+        id: String, content: ActivityContent<DJukeboxActivityAttributes.ContentState>
+    ) async {
+        for a in Activity<DJukeboxActivityAttributes>.activities where a.id == id {
+            await a.update(content)
+        }
     }
 }
 #endif
