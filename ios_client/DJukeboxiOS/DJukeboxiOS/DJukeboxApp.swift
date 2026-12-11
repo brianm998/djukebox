@@ -26,7 +26,8 @@ struct DJukeboxApp: App {
     // Owned here (the App is now the top-level owner) instead of being handed
     // in from a SceneDelegate. On iOS, if no server turns up we quietly drop
     // into local-only mode rather than showing a failure screen.
-    @StateObject private var browser = ServerBrowser(autoFallbackToLocal: true)
+    // The browser itself is owned process-wide by AppPlayback.
+    private var browser: ServerBrowser { AppPlayback.shared.browser }
 
     @Environment(\.scenePhase) private var scenePhase
 
@@ -34,11 +35,14 @@ struct DJukeboxApp: App {
         WindowGroup {
             ContentView(browser)
                 .task {
-                    browser.start()
+                    AppPlayback.shared.ensureStarted()
+                    // onChange doesn't fire for the initial phase
+                    AppPlayback.shared.appBecameActive()
                 }
                 .onChange(of: scenePhase) { phase in
                     // a kill while backgrounded is the common way to lose state
                     if phase != .active { browser.saveRuntimeState() }
+                    if phase == .active { AppPlayback.shared.appBecameActive() }
                 }
         }
     }
