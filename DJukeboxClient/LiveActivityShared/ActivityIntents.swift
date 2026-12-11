@@ -17,7 +17,7 @@ public enum LiveActivityActionRegistry {
     }
 }
 
-#if canImport(ActivityKit)
+#if os(iOS)
 import AppIntents
 
 public struct PlayPauseIntent: LiveActivityIntent {

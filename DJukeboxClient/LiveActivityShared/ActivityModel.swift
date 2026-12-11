@@ -1,5 +1,5 @@
 import Foundation
-#if canImport(ActivityKit)
+#if os(iOS)
 import ActivityKit
 #endif
 
@@ -50,7 +50,7 @@ public struct DJukeboxActivityContentState: Codable, Hashable, Sendable {
     }
 }
 
-#if canImport(ActivityKit)
+#if os(iOS)
 public struct DJukeboxActivityAttributes: ActivityAttributes {
     public typealias ContentState = DJukeboxActivityContentState
     public init() {}
