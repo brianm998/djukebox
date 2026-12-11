@@ -25,7 +25,13 @@ private final class RecordingPlayer: AsyncAudioPlayerType {
     func movePlayingTrack(withHash hash: String, fromIndex: Int, toIndex: Int) async throws -> PlayingQueue {
         queueAfterPlayUntil
     }
-    func listPlayingQueue() async throws -> PlayingQueue { queueAfterPlayUntil }
+    // what the queue read-back reports; nil means the canned queueAfterPlayUntil
+    var listedTracks: [AudioTrack]?
+    func listPlayingQueue() async throws -> PlayingQueue {
+        guard let listedTracks else { return queueAfterPlayUntil }
+        return PlayingQueue(isPaused: isPaused, tracks: listedTracks,
+                            playingTrackDuration: nil, playingTrackPosition: nil)
+    }
     func update(with runtimeState: RuntimeState) {}
     func playRandomTrack() async throws -> AudioTrack { throw AudioPlayerError.noTrackAvailable }
     func playRandomTrack(forArtist artist: String) async throws -> AudioTrack { throw AudioPlayerError.noTrackAvailable }
@@ -83,6 +89,7 @@ struct LiveActivityActionsTests {
         let fetcher = makeFetcher(tracks: [makeTrack("a")])
         let player = RecordingPlayer()
         player.isPaused = paused
+        if let current { player.listedTracks = [current] }
         fetcher.queues[.local] = player
         fetcher.queueType = .local
         fetcher.currentTrack = current
