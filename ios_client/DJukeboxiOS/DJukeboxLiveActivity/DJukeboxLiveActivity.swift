@@ -1,0 +1,145 @@
+import ActivityKit
+import DJukeboxLiveActivityShared
+import SwiftUI
+import WidgetKit
+
+/// Colours copied from the client's DJTheme (the extension doesn't link the client).
+enum LAColor {
+    static let background = Color(hex: 0x0B0620)
+    static let neonMagenta = Color(hex: 0xEF0FFD)
+    static let neonCyan = Color(hex: 0x12DBFF)
+    static let textPrimary = Color(hex: 0xF3E9FF)
+    static let textSecondary = Color(hex: 0xB9A8E0)
+    static let good = Color(hex: 0x2BFF88)
+    static let warn = Color(hex: 0xFFD54A)
+}
+
+extension Color {
+    init(hex: UInt32) {
+        self.init(
+            red: Double((hex >> 16) & 0xFF) / 255,
+            green: Double((hex >> 8) & 0xFF) / 255,
+            blue: Double(hex & 0xFF) / 255)
+    }
+}
+
+struct DJukeboxLiveActivity: Widget {
+    var body: some WidgetConfiguration {
+        ActivityConfiguration(for: DJukeboxActivityAttributes.self) { context in
+            LockScreenView(state: context.state, isStale: context.isStale)
+                .activityBackgroundTint(LAColor.background)
+                .activitySystemActionForegroundColor(LAColor.neonCyan)
+        } dynamicIsland: { context in
+            DynamicIsland {
+                DynamicIslandExpandedRegion(.center) {
+                    LockScreenView(state: context.state, isStale: context.isStale, condensed: true)
+                }
+            } compactLeading: {
+                Image(systemName: context.state.mode == .local ? "iphone" : "server.rack")
+                    .foregroundStyle(LAColor.neonCyan)
+            } compactTrailing: {
+                Image(systemName: context.state.isPlaying ? "play.fill" : "pause.fill")
+                    .foregroundStyle(LAColor.neonMagenta)
+            } minimal: {
+                Image(systemName: "music.note")
+                    .foregroundStyle(LAColor.neonMagenta)
+            }
+            .keylineTint(LAColor.neonMagenta)
+        }
+    }
+}
+
+struct LockScreenView: View {
+    let state: DJukeboxActivityContentState
+    var isStale = false
+    var condensed = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: condensed ? 6 : 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(state.hasTrack ? (state.title ?? "Unknown") : "Nothing playing")
+                    .font(.headline)
+                    .foregroundStyle(LAColor.textPrimary)
+                    .lineLimit(1)
+                if state.hasTrack {
+                    if let artist = state.artist {
+                        Text(artist).font(.subheadline)
+                            .foregroundStyle(LAColor.textSecondary).lineLimit(1)
+                    }
+                    if !condensed, let album = state.album {
+                        Text(album).font(.caption)
+                            .foregroundStyle(LAColor.textSecondary).lineLimit(1)
+                    }
+                }
+            }
+            if state.isPlaying, let start = state.trackStart, let end = state.trackEnd, end > start {
+                ProgressView(timerInterval: start...end, countsDown: false) {
+                    EmptyView()
+                } currentValueLabel: {
+                    EmptyView()
+                }
+                .tint(LAColor.neonCyan)
+            }
+            HStack(spacing: 16) {
+                Button(intent: PlayPauseIntent()) {
+                    Image(systemName: state.isPlaying ? "pause.fill" : "play.fill")
+                }
+                Button(intent: StopIntent()) {
+                    Image(systemName: "stop.fill")
+                }
+                Spacer()
+                ModeToggle(mode: state.mode, server: state.server)
+            }
+            .font(.title3)
+            .buttonStyle(.plain)
+            .foregroundStyle(LAColor.neonCyan)
+            if isStale {
+                Text("Open DJukebox to refresh")
+                    .font(.caption2)
+                    .foregroundStyle(LAColor.warn)
+            }
+        }
+        .padding(condensed ? 0 : 16)
+        .opacity(isStale ? 0.5 : 1)
+    }
+}
+
+struct ModeToggle: View {
+    let mode: DJukeboxActivityMode
+    let server: DJukeboxActivityServerStatus
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Button(intent: ToggleModeIntent(toLocal: false)) {
+                HStack(spacing: 4) {
+                    Text("Server")
+                    if mode == .server, let color = dotColor {
+                        Circle().fill(color).frame(width: 8, height: 8)
+                    }
+                }
+                .modeChip(selected: mode == .server)
+            }
+            Button(intent: ToggleModeIntent(toLocal: true)) {
+                Text("Local").modeChip(selected: mode == .local)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var dotColor: Color? {
+        switch server {
+        case .available: return LAColor.good
+        case .searching: return LAColor.warn
+        case .unavailable, .unknown: return nil
+        }
+    }
+}
+
+private extension View {
+    func modeChip(selected: Bool) -> some View {
+        self.font(.caption.weight(.semibold))
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .foregroundStyle(selected ? LAColor.background : LAColor.textSecondary)
+            .background(Capsule().fill(selected ? LAColor.neonCyan : Color.white.opacity(0.1)))
+    }
+}

@@ -19,6 +19,10 @@
 		D3FD29EE24648928009C41A2 /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = D3FD29EC24648928009C41A2 /* LaunchScreen.storyboard */; };
 		E5F611AA22BB33CCA1B2C3D4 /* DJukeboxCommon in Frameworks */ = {isa = PBXBuildFile; productRef = C3D4E5F611AA22BB33CCA1B2 /* DJukeboxCommon */; };
 		F611AA22BB33CCA1B2C3D4E5 /* DJukeboxClient in Frameworks */ = {isa = PBXBuildFile; productRef = D4E5F611AA22BB33CCA1B2C3 /* DJukeboxClient */; };
+		A0000001000000000000A001 /* DJukeboxLiveActivityBundle.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000001000000000000F001 /* DJukeboxLiveActivityBundle.swift */; };
+		A0000001000000000000A002 /* DJukeboxLiveActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000001000000000000F002 /* DJukeboxLiveActivity.swift */; };
+		A0000001000000000000A003 /* DJukeboxLiveActivityShared in Frameworks */ = {isa = PBXBuildFile; productRef = A0000001000000000000D001 /* DJukeboxLiveActivityShared */; };
+		A0000001000000000000A004 /* DJukeboxLiveActivity.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = A0000001000000000000F000 /* DJukeboxLiveActivity.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -34,7 +38,35 @@
 		D3FD29EA24648928009C41A2 /* Preview Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = "Preview Assets.xcassets"; sourceTree = "<group>"; };
 		D3FD29ED24648928009C41A2 /* Base */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; name = Base; path = Base.lproj/LaunchScreen.storyboard; sourceTree = "<group>"; };
 		D3FD29EF24648928009C41A2 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		A0000001000000000000F000 /* DJukeboxLiveActivity.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = DJukeboxLiveActivity.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		A0000001000000000000F001 /* DJukeboxLiveActivityBundle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DJukeboxLiveActivityBundle.swift; sourceTree = "<group>"; };
+		A0000001000000000000F002 /* DJukeboxLiveActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DJukeboxLiveActivity.swift; sourceTree = "<group>"; };
+		A0000001000000000000F003 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 /* End PBXFileReference section */
+
+/* Begin PBXContainerItemProxy section */
+		A0000001000000000000C001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = D3FD29D624648927009C41A2 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A0000001000000000000E001;
+			remoteInfo = DJukeboxLiveActivity;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		A0000001000000000000B004 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				A0000001000000000000A004 /* DJukeboxLiveActivity.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFrameworksBuildPhase section */
 		D3FD29DB24648927009C41A2 /* Frameworks */ = {
@@ -46,6 +78,14 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A0000001000000000000B002 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A0000001000000000000A003 /* DJukeboxLiveActivityShared in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -53,6 +93,7 @@
 			isa = PBXGroup;
 			children = (
 				D3FD29E024648927009C41A2 /* DJukeboxiOS */,
+				A0000001000000000000F010 /* DJukeboxLiveActivity */,
 				D3FD29DF24648927009C41A2 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -61,6 +102,7 @@
 			isa = PBXGroup;
 			children = (
 				D3FD29DE24648927009C41A2 /* DJukebox.app */,
+				A0000001000000000000F000 /* DJukeboxLiveActivity.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -91,6 +133,16 @@
 			path = "Preview Content";
 			sourceTree = "<group>";
 		};
+		A0000001000000000000F010 /* DJukeboxLiveActivity */ = {
+			isa = PBXGroup;
+			children = (
+				A0000001000000000000F001 /* DJukeboxLiveActivityBundle.swift */,
+				A0000001000000000000F002 /* DJukeboxLiveActivity.swift */,
+				A0000001000000000000F003 /* Info.plist */,
+			);
+			path = DJukeboxLiveActivity;
+			sourceTree = "<group>";
+		};
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
@@ -101,10 +153,12 @@
 				D3FD29DA24648927009C41A2 /* Sources */,
 				D3FD29DB24648927009C41A2 /* Frameworks */,
 				D3FD29DC24648927009C41A2 /* Resources */,
+				A0000001000000000000B004 /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				A0000001000000000000C002 /* PBXTargetDependency */,
 			);
 			name = DJukeboxiOS;
 			packageProductDependencies = (
@@ -114,6 +168,26 @@
 			productName = DJukeboxiOS;
 			productReference = D3FD29DE24648927009C41A2 /* DJukebox.app */;
 			productType = "com.apple.product-type.application";
+		};
+		A0000001000000000000E001 /* DJukeboxLiveActivity */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A0000001000000000000A901 /* Build configuration list for PBXNativeTarget "DJukeboxLiveActivity" */;
+			buildPhases = (
+				A0000001000000000000B001 /* Sources */,
+				A0000001000000000000B002 /* Frameworks */,
+				A0000001000000000000B003 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = DJukeboxLiveActivity;
+			packageProductDependencies = (
+				A0000001000000000000D001 /* DJukeboxLiveActivityShared */,
+			);
+			productName = DJukeboxLiveActivity;
+			productReference = A0000001000000000000F000 /* DJukeboxLiveActivity.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
 
@@ -127,6 +201,9 @@
 				TargetAttributes = {
 					D3FD29DD24648927009C41A2 = {
 						CreatedOnToolsVersion = 11.4.1;
+					};
+					A0000001000000000000E001 = {
+						CreatedOnToolsVersion = 15.0;
 					};
 				};
 			};
@@ -148,6 +225,7 @@
 			projectRoot = "";
 			targets = (
 				D3FD29DD24648927009C41A2 /* DJukeboxiOS */,
+				A0000001000000000000E001 /* DJukeboxLiveActivity */,
 			);
 		};
 /* End PBXProject section */
@@ -160,6 +238,13 @@
 				D3FD29EE24648928009C41A2 /* LaunchScreen.storyboard in Resources */,
 				D3FD29EB24648928009C41A2 /* Preview Assets.xcassets in Resources */,
 				D3FD29E824648928009C41A2 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A0000001000000000000B003 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -180,7 +265,24 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A0000001000000000000B001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A0000001000000000000A001 /* DJukeboxLiveActivityBundle.swift in Sources */,
+				A0000001000000000000A002 /* DJukeboxLiveActivity.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		A0000001000000000000C002 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A0000001000000000000E001 /* DJukeboxLiveActivity */;
+			targetProxy = A0000001000000000000C001 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin PBXVariantGroup section */
 		D3FD29EC24648928009C41A2 /* LaunchScreen.storyboard */ = {
@@ -244,7 +346,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -298,7 +400,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				SDKROOT = iphoneos;
@@ -318,7 +420,7 @@
 				DEVELOPMENT_TEAM = G3L75S65V9;
 				ENABLE_PREVIEWS = YES;
 				INFOPLIST_FILE = DJukeboxiOS/Info.plist;
-				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -341,7 +443,7 @@
 				DEVELOPMENT_TEAM = G3L75S65V9;
 				ENABLE_PREVIEWS = YES;
 				INFOPLIST_FILE = DJukeboxiOS/Info.plist;
-				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -351,6 +453,50 @@
 				PRODUCT_NAME = DJukebox;
 				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		A0000001000000000000A801 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = G3L75S65V9;
+				INFOPLIST_FILE = DJukeboxLiveActivity/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.djukebox.ios.client.LiveActivity;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		A0000001000000000000A802 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = G3L75S65V9;
+				INFOPLIST_FILE = DJukeboxLiveActivity/Info.plist;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.djukebox.ios.client.LiveActivity;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 6.0;
+				TARGETED_DEVICE_FAMILY = 1;
 			};
 			name = Release;
 		};
@@ -371,6 +517,15 @@
 			buildConfigurations = (
 				D3FD29F324648928009C41A2 /* Debug */,
 				D3FD29F424648928009C41A2 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A0000001000000000000A901 /* Build configuration list for PBXNativeTarget "DJukeboxLiveActivity" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A0000001000000000000A801 /* Debug */,
+				A0000001000000000000A802 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
@@ -398,6 +553,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = B2C3D4E5F611AA22BB33CCA1 /* XCLocalSwiftPackageReference "../../DJukeboxClient" */;
 			productName = DJukeboxClient;
+		};
+		A0000001000000000000D001 /* DJukeboxLiveActivityShared */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = B2C3D4E5F611AA22BB33CCA1 /* XCLocalSwiftPackageReference "../../DJukeboxClient" */;
+			productName = DJukeboxLiveActivityShared;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
