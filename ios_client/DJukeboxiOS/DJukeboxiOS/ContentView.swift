@@ -113,7 +113,7 @@ struct ContentView: View {
                 Text("tracks")
             }
 
-            PlayingTracksView(client, onScan: startScan, onGoOffline: browser.rememberCurrentPlayLocal)
+            PlayingTracksView(client, onScan: startScan, onGoOffline: browser.switchToLocal)
               .djCard()
               .padding(8)
               .tubeBackdrop(client.levelMonitor)
@@ -144,7 +144,7 @@ struct ContentView: View {
 
     // kick off a fresh search and bring up the full-screen scan window
     private func startScan() {
-        browser.start()
+        Task { await browser.switchToServer() }
         showScan = true
     }
 }
