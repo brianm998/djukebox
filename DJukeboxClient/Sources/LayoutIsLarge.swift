@@ -31,11 +31,11 @@ public func format(duration: TimeInterval) -> String {
     let minutes = (total / 60) % 60
     let hours = total / (60*60)
     if hours > 0 {
-        return "\(hours) hours"
+        return "\(hours) \(hours == 1 ? "hour" : "hours")"
     } else if minutes > 0 {
-        return "\(minutes) minutes"
+        return "\(minutes) \(minutes == 1 ? "minute" : "minutes")"
     } else {
-        return "\(seconds) seconds"
+        return "\(seconds) \(seconds == 1 ? "second" : "seconds")"
     }
 }
 

@@ -54,8 +54,13 @@ struct TrackFetcherTests {
     }
 
     @Test func formatPicksTheLargestUnit() {
+        #expect(format(duration: 0) == "0 seconds")
+        #expect(format(duration: 1) == "1 second")
         #expect(format(duration: 59.9) == "59 seconds")
-        #expect(format(duration: 61) == "1 minutes")
+        #expect(format(duration: 61) == "1 minute")
+        #expect(format(duration: 119) == "1 minute")
+        #expect(format(duration: 3600) == "1 hour")
+        #expect(format(duration: 3661) == "1 hour")
         #expect(format(duration: 7300) == "2 hours")
     }
 
