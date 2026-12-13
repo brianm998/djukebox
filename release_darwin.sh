@@ -2,24 +2,25 @@
 # Builds, signs and notarizes the DJukebox release artifacts on a Mac. The
 # release workflow runs this same script, one target per job.
 #
-# usage: ./release_darwin.sh [--server] [--mac] [--ios] [--dist DIR] [--unsigned]
-#   With no target all three are built. Output goes to DIR (default dist/):
+# usage: ./release_darwin.sh [--server] [--mac] [--ios] [--mac-appstore] [--dist DIR] [--unsigned]
+#   With no target, --server, --mac and --ios are built. Output goes to DIR (default dist/):
 #     --server  djukebox-server-macos-<version>.tar.gz
 #     --mac     DJukebox-<version>.dmg
 #     --ios     DJukeboxiOS-<version>.xcarchive, uploaded to TestFlight
+#     --mac-appstore  DJukeboxMac-AppStore-<version>.xcarchive, uploaded to TestFlight
 #   --unsigned    server only: ad hoc signature, no notarization (not releasable)
 #
 # Environment:
 #   APPLE_API_KEY_ID, APPLE_API_ISSUER_ID and either APPLE_API_KEY_PATH (a .p8
 #       file) or APPLE_API_KEY_P8_BASE64: the App Store Connect API key, used to
-#       notarize and, for iOS, to sign and upload. Without it --ios is skipped.
+#       notarize and to sign and upload App Store builds. Without it --ios is skipped.
 #   APPLE_TEAM_ID  default: DEVELOPMENT_TEAM in the Xcode project
 #   APPLE_CERTIFICATE_P12_BASE64, APPLE_CERTIFICATE_PASSWORD, KEYCHAIN_PASSWORD
 #       optional: a Developer ID Application certificate to import into a
 #       temporary keychain. Without it the login keychains are searched.
 #   VERSION        marketing and artifact version (default: scripts/version.sh)
 #   BUILD_NUMBER   CFBundleVersion (default: the Actions run number.attempt, or 1)
-#   DRY_RUN        true archives the iOS app without uploading to TestFlight
+#   DRY_RUN        true skips TestFlight uploads, exporting the Mac package locally
 #
 # bash 3.2 compatible.
 set -euo pipefail
@@ -28,11 +29,12 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 die() { echo "error: $*" >&2; exit 1; }
 step() { echo ""; echo "==> $*"; }
-usage() { echo "usage: $0 [--server] [--mac] [--ios] [--dist DIR] [--unsigned]"; }
+usage() { echo "usage: $0 [--server] [--mac] [--ios] [--mac-appstore] [--dist DIR] [--unsigned]"; }
 
 DO_SERVER=0
 DO_MAC=0
 DO_IOS=0
+DO_MAC_APPSTORE=0
 UNSIGNED=0
 DIST="$ROOT/dist"
 while [ $# -gt 0 ]; do
@@ -40,13 +42,14 @@ while [ $# -gt 0 ]; do
     --server) DO_SERVER=1; shift;;
     --mac) DO_MAC=1; shift;;
     --ios) DO_IOS=1; shift;;
+    --mac-appstore) DO_MAC_APPSTORE=1; shift;;
     --unsigned) UNSIGNED=1; shift;;
     --dist) [ $# -ge 2 ] || die "--dist needs a directory"; DIST="$2"; shift 2;;
     -h|--help) usage; exit 0;;
     *) usage >&2; die "unknown option: $1";;
   esac
 done
-if [ $((DO_SERVER + DO_MAC + DO_IOS)) -eq 0 ]; then
+if [ $((DO_SERVER + DO_MAC + DO_IOS + DO_MAC_APPSTORE)) -eq 0 ]; then
   DO_SERVER=1; DO_MAC=1; DO_IOS=1
 fi
 
@@ -264,8 +267,7 @@ EOF
   echo "wrote $dmg"
 }
 
-# ── iOS app ───────────────────────────────────────────────────────────────────
-# Automatic signing with the App Store Connect key; no Developer ID involved.
+# ── TestFlight ────────────────────────────────────────────────────────────────
 # Run a command, streaming its output and keeping a copy in dist/logs/NAME.log.
 # pipefail (set above) keeps the command's failure status.
 run_logged() {
@@ -273,28 +275,24 @@ run_logged() {
   "$@" 2>&1 | tee "$DIST/logs/$name.log"
 }
 
-build_ios() {
-  if ! load_api_key; then
-    echo ""
-    echo "SKIP: iOS archive and TestFlight upload: set APPLE_API_KEY_ID, APPLE_API_ISSUER_ID"
-    echo "      and APPLE_API_KEY_PATH or APPLE_API_KEY_P8_BASE64."
-    return 0
-  fi
-  local archive="$DIST/DJukeboxiOS-$VERSION.xcarchive" options="$WORK/IOSExportOptions.plist" team
-  team="$(team_id "$IOS_PROJECT")"
+build_appstore() {
+  local platform="$1" project="$2" scheme="$3" product="$4" log_name="$5"
+  local archive="$DIST/$product-$VERSION.xcarchive" options="$WORK/$log_name-options.plist"
+  local export_dir="$WORK/$log_name-export" destination=upload team
+  team="$(team_id "$project")"
   local auth=(-allowProvisioningUpdates
     -authenticationKeyPath "$API_KEY"
     -authenticationKeyID "$APPLE_API_KEY_ID"
     -authenticationKeyIssuerID "$APPLE_API_ISSUER_ID")
 
-  step "Archiving the iOS app $VERSION ($BUILD)"
+  step "Archiving the $platform app $VERSION ($BUILD) for TestFlight"
   rm -rf "$archive"
   mkdir -p "$DIST/logs"
-  run_logged ios-archive xcodebuild archive \
-    -project "$IOS_PROJECT" \
-    -scheme DJukeboxiOS \
+  run_logged "$log_name-archive" xcodebuild archive \
+    -project "$project" \
+    -scheme "$scheme" \
     -archivePath "$archive" \
-    -destination 'generic/platform=iOS' \
+    -destination "generic/platform=$platform" \
     MARKETING_VERSION="$VERSION" \
     CURRENT_PROJECT_VERSION="$BUILD" \
     CODE_SIGN_STYLE=Automatic \
@@ -302,8 +300,13 @@ build_ios() {
     "${auth[@]}"
 
   if [ "${DRY_RUN:-false}" = true ]; then
-    echo "wrote $archive (TestFlight upload skipped)"
-    return
+    if [ "$platform" = iOS ]; then
+      echo "wrote $archive (TestFlight upload skipped)"
+      return
+    fi
+    destination="export"
+    export_dir="$DIST/$product-$VERSION"
+    rm -rf "$export_dir"
   fi
 
   cat > "$options" <<EOF
@@ -314,7 +317,7 @@ build_ios() {
     <key>method</key>
     <string>app-store-connect</string>
     <key>destination</key>
-    <string>upload</string>
+    <string>$destination</string>
     <key>teamID</key>
     <string>$team</string>
     <key>signingStyle</key>
@@ -324,13 +327,40 @@ build_ios() {
 </dict>
 </plist>
 EOF
-  step "Uploading to TestFlight"
-  run_logged ios-export xcodebuild -exportArchive \
+  step "Exporting the $platform app (destination: $destination)"
+  if ! run_logged "$log_name-export" xcodebuild -exportArchive \
     -archivePath "$archive" \
-    -exportPath "$WORK/ios-export" \
+    -exportPath "$export_dir" \
     -exportOptionsPlist "$options" \
-    "${auth[@]}"
-  echo "wrote $archive and uploaded it"
+    "${auth[@]}"; then
+    if [ "$platform" = macOS ] && grep -Eiq \
+      'Mac (App|Installer) Distribution|3rd Party Mac Developer (Application|Installer)|cloud signing permission|permission.*cloud.managed' \
+      "$DIST/logs/$log_name-export.log"; then
+      echo "error: Automatic Mac App Store signing requires access to Mac App Distribution and Mac Installer Distribution certificates." >&2
+      echo "Use an Admin or App Manager App Store Connect API key with cloud-managed distribution certificate access. Update APPLE_API_KEY_P8_BASE64 (or APPLE_API_KEY_PATH) and APPLE_API_KEY_ID for that key." >&2
+    fi
+    die "$platform App Store export failed; see $DIST/logs/$log_name-export.log"
+  fi
+  if [ "$destination" = export ]; then
+    echo "wrote $archive and exported to $export_dir (TestFlight upload skipped)"
+  else
+    echo "wrote $archive and uploaded it to TestFlight"
+  fi
+}
+
+build_ios() {
+  if ! load_api_key; then
+    echo ""
+    echo "SKIP: iOS archive and TestFlight upload: set APPLE_API_KEY_ID, APPLE_API_ISSUER_ID"
+    echo "      and APPLE_API_KEY_PATH or APPLE_API_KEY_P8_BASE64."
+    return 0
+  fi
+  build_appstore iOS "$IOS_PROJECT" DJukeboxiOS DJukeboxiOS ios
+}
+
+build_mac_appstore() {
+  load_api_key || die "Mac App Store signing needs APPLE_API_KEY_ID, APPLE_API_ISSUER_ID and APPLE_API_KEY_PATH or APPLE_API_KEY_P8_BASE64"
+  build_appstore macOS "$MAC_PROJECT" DJukebox DJukeboxMac-AppStore mac-appstore
 }
 
 # credentials are checked before any long build starts
@@ -341,5 +371,6 @@ fi
 if [ "$DO_SERVER" -eq 1 ]; then build_server; fi
 if [ "$DO_MAC" -eq 1 ]; then build_mac; fi
 if [ "$DO_IOS" -eq 1 ]; then build_ios; fi
+if [ "$DO_MAC_APPSTORE" -eq 1 ]; then build_mac_appstore; fi
 
 step "Done: $DIST"
