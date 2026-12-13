@@ -49,11 +49,13 @@ server_payload_stage() {
 }
 
 # server_payload_sign DIR IDENTITY [codesign options...]
-# Signs the dylibs and bundles in DIR, then Run.
+# Signs the dylibs in DIR, then Run. SwiftPM's resource bundles hold only
+# privacy manifests, with no code and no Info.plist, so codesign rejects them
+# ("bundle format unrecognized"); they are left unsigned.
 server_payload_sign() {
   local dir="$1" identity="$2" f
   shift 2
-  for f in "$dir"/*.dylib "$dir"/*.bundle; do
+  for f in "$dir"/*.dylib; do
     [ -e "$f" ] || continue
     codesign --force --sign "$identity" "$@" "$f" || { echo "error: codesign failed for $f" >&2; return 1; }
   done

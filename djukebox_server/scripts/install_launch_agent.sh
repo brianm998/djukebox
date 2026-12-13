@@ -114,7 +114,7 @@ if [ -n "$DRY_RUN" ]; then
   echo "would: boot out gui/$(id -u)/$LABEL if loaded; stop if port $PORT is in use"
   echo "would: copy Run, *.bundle, $SERVER_PAYLOAD_DYLIB to $BIN_DIR"
   if [ -n "$IDENTITY" ]; then
-    echo "would: codesign them (identity: $IDENTITY)"
+    echo "would: codesign the binary and dylib (identity: $IDENTITY)"
   else
     echo "would: keep the signatures they came with"
   fi
