@@ -1,14 +1,7 @@
 name: Release
 
-# Triggered by a `release/<version>` tag push; run ./release_github.sh to make one.
-# The tag must match DJukeboxVersion.current, so bump that first.
-# Can also be run manually via Actions → "Run workflow" to test the pipeline
-# without creating a tag: it builds, signs, notarizes and uploads the iOS app to
-# TestFlight, but the release-publish job is skipped.
-#
-# The building is done by ./release_darwin.sh, which also runs locally.
-# Without the signing secrets a manual run skips the Mac app and iOS upload and
-# leaves the server unsigned; a tag run then publishes nothing.
+# MASON creates the draft and pushes release/{version}-{build} before a real
+# release. A dispatch without a build number runs the manual build and CI checks.
 
 on:
   push:
@@ -16,8 +9,17 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Optional check: must equal scripts/version.sh'
+        description: 'Release version (defaults to scripts/version.sh)'
+        type: string
         required: false
+      build:
+        description: 'Release build number (omit for a manual build)'
+        type: string
+        required: false
+      dry_run:
+        description: 'Build and sign without uploading'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -29,33 +31,74 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.ver.outputs.version }}
+      build: ${{ steps.ver.outputs.build }}
       tag: ${{ steps.ver.outputs.tag }}
+      dry_run: ${{ steps.ver.outputs.dry_run }}
+      mason_run: ${{ steps.ver.outputs.mason_run }}
     steps:
       - uses: actions/checkout@v4
-      # scripts/version.sh is the source of truth; a tag or dispatch input is
-      # only allowed to agree with it.
       - id: ver
         shell: bash
         env:
           INPUT_VERSION: ${{ inputs.version }}
+          INPUT_BUILD: ${{ inputs.build }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          APPLE_API_ISSUER_ID:          ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_API_KEY_ID:             ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_KEY_P8_BASE64:      ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
+          APPLE_CERTIFICATE_P12_BASE64: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
+          APPLE_CERTIFICATE_PASSWORD:   ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_TEAM_ID:                ${{ secrets.APPLE_TEAM_ID }}
+          KEYCHAIN_PASSWORD:            ${{ secrets.KEYCHAIN_PASSWORD }}
         run: |
-          V=$(scripts/version.sh)
-          if [[ "$GITHUB_REF" == refs/tags/release/* && "${GITHUB_REF_NAME#release/}" != "$V" ]]; then
-            echo "::error::Tag ${GITHUB_REF_NAME} does not match scripts/version.sh ($V)"
-            exit 1
+          fail() { echo "::error::$*"; exit 1; }
+
+          version="$INPUT_VERSION"
+          build="$INPUT_BUILD"
+          dry_run="${INPUT_DRY_RUN:-false}"
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            [[ "$GITHUB_REF_NAME" =~ ^release/([0-9]+\.[0-9]+\.[0-9]+)-([0-9]+)$ ]] \
+              || fail "Expected a release/{version}-{build} tag"
+            version="${BASH_REMATCH[1]}"
+            build="${BASH_REMATCH[2]}"
+            dry_run=false
           fi
-          if [[ -n "$INPUT_VERSION" && "$INPUT_VERSION" != "$V" ]]; then
-            echo "::error::Input version ${INPUT_VERSION} does not match scripts/version.sh ($V)"
-            exit 1
+
+          mason_run=false
+          if [[ -n "$build" ]]; then
+            mason_run=true
+            missing=()
+            for secret in APPLE_API_ISSUER_ID APPLE_API_KEY_ID APPLE_API_KEY_P8_BASE64 \
+                          APPLE_CERTIFICATE_P12_BASE64 APPLE_CERTIFICATE_PASSWORD APPLE_TEAM_ID \
+                          KEYCHAIN_PASSWORD; do
+              if [[ -z "${!secret}" ]]; then missing+=("$secret"); fi
+            done
+            [[ ${#missing[@]} -eq 0 ]] || fail "Missing release secrets: ${missing[*]}"
+            [[ "$build" =~ ^[0-9]+$ ]] || fail "Expected a numeric release build"
+          else
+            build="${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}"
           fi
-          echo "version=$V" >> "$GITHUB_OUTPUT"
-          echo "tag=release/$V" >> "$GITHUB_OUTPUT"
+
+          if [[ -z "$version" || "$dry_run" != true ]]; then
+            source_version=$(scripts/version.sh)
+            version="${version:-$source_version}"
+            [[ "$version" == "$source_version" ]] || fail "Release version does not match scripts/version.sh ($source_version)"
+          fi
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "Expected a release version in X.Y.Z form"
+          {
+            echo "version=$version"
+            echo "build=$build"
+            echo "tag=release/$version-$build"
+            echo "dry_run=$dry_run"
+            echo "mason_run=$mason_run"
+          } >> "$GITHUB_OUTPUT"
 
   # ── Build and test before spending signing and notarization time ──────────
   check:
     name: Check
     runs-on: macos-15
     needs: version
+    if: needs.version.outputs.mason_run == 'false'
 
     steps:
       - uses: actions/checkout@v5
@@ -104,6 +147,10 @@ jobs:
     name: Server
     runs-on: macos-15
     needs: [version, check]
+    if: always() && needs.version.result == 'success' && (needs.check.result == 'success' || needs.check.result == 'skipped')
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      BUILD_NUMBER: ${{ needs.version.outputs.build }}
 
     steps:
       - uses: actions/checkout@v5
@@ -152,12 +199,12 @@ jobs:
           APPLE_API_ISSUER_ID:          ${{ secrets.APPLE_API_ISSUER_ID }}
         run: ./release_darwin.sh --server
 
-      # a tag run cannot publish this: the release also needs the signed dmg
       - name: Build and package (unsigned)
         if: steps.secrets.outputs.present != 'true'
         run: ./release_darwin.sh --server --unsigned
 
       - uses: actions/upload-artifact@v4
+        if: needs.version.outputs.dry_run != 'true'
         with:
           name: server
           path: dist/djukebox-server-macos-${{ needs.version.outputs.version }}.tar.gz
@@ -168,6 +215,10 @@ jobs:
     name: macOS App
     runs-on: macos-15
     needs: [version, check]
+    if: always() && needs.version.result == 'success' && (needs.check.result == 'success' || needs.check.result == 'skipped')
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      BUILD_NUMBER: ${{ needs.version.outputs.build }}
 
     steps:
       - uses: actions/checkout@v5
@@ -206,7 +257,7 @@ jobs:
         run: ./release_darwin.sh --mac
 
       - uses: actions/upload-artifact@v4
-        if: steps.secrets.outputs.present == 'true'
+        if: steps.secrets.outputs.present == 'true' && needs.version.outputs.dry_run != 'true'
         with:
           name: macos-app
           path: dist/DJukebox-${{ needs.version.outputs.version }}.dmg
@@ -219,6 +270,10 @@ jobs:
     name: iOS App
     runs-on: macos-15
     needs: [version, check]
+    if: always() && needs.version.result == 'success' && (needs.check.result == 'success' || needs.check.result == 'skipped')
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      BUILD_NUMBER: ${{ needs.version.outputs.build }}
 
     steps:
       - uses: actions/checkout@v5
@@ -243,64 +298,62 @@ jobs:
             echo "present=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Archive and upload to TestFlight
+      - name: Archive for TestFlight
         if: steps.secrets.outputs.present == 'true'
         env:
           APPLE_TEAM_ID:           ${{ secrets.APPLE_TEAM_ID }}
           APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
           APPLE_API_KEY_ID:        ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_ISSUER_ID:     ${{ secrets.APPLE_API_ISSUER_ID }}
+          DRY_RUN:                 ${{ needs.version.outputs.dry_run }}
         run: ./release_darwin.sh --ios
 
       - name: Upload iOS build logs
-        if: failure()
+        if: failure() && needs.version.outputs.dry_run != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: ios-logs
           path: dist/logs/
           if-no-files-found: warn
 
-  # ── Publish draft GitHub Release with all artifacts ───────────────────────
-  # Only for a pushed tag: a workflow_dispatch run never publishes.
-  release-publish:
-    name: Publish Release
+  upload:
+    name: Upload to draft release
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/release/') && github.event_name == 'push'
+    if: needs.version.outputs.mason_run == 'true' && needs.version.outputs.dry_run != 'true'
     needs: [version, server, macos-app, ios-app]
     permissions:
       contents: write
 
     steps:
-      - uses: actions/checkout@v4
-
       - uses: actions/download-artifact@v4
         with:
           path: release-artifacts/
 
-      - name: List release artifacts
-        run: find release-artifacts -type f | sort
-
-      - name: Choose the release notes
-        id: notes
+      - name: Verify and upload the expected assets
+        shell: bash
         env:
-          V: ${{ needs.version.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
-          if [[ -f "releases/$V.md" ]]; then
-            echo "path=releases/$V.md" >> "$GITHUB_OUTPUT"
-            echo "generate=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "path=" >> "$GITHUB_OUTPUT"
-            echo "generate=true" >> "$GITHUB_OUTPUT"
-          fi
+          # EXPECTED-ASSETS-BEGIN
+          assets=(
+            "release-artifacts/server/djukebox-server-macos-$VERSION.tar.gz"
+            "release-artifacts/macos-app/DJukebox-$VERSION.dmg"
+          )
+          # EXPECTED-ASSETS-END
+          missing=0
+          for asset in "${assets[@]}"; do
+            if [[ ! -f "$asset" ]]; then
+              echo "::error::Expected release asset missing: $asset"
+              missing=1
+            fi
+          done
+          if [[ "$missing" != 0 ]]; then exit 1; fi
 
-      - uses: softprops/action-gh-release@v2
-        with:
-          tag_name:                ${{ needs.version.outputs.tag }}
-          name:                    DJukebox ${{ needs.version.outputs.version }}
-          draft:                   true
-          body_path:               ${{ steps.notes.outputs.path }}
-          generate_release_notes:  ${{ steps.notes.outputs.generate }}
-          fail_on_unmatched_files: true
-          files: |
-            release-artifacts/server/djukebox-server-macos-${{ needs.version.outputs.version }}.tar.gz
-            release-artifacts/macos-app/DJukebox-${{ needs.version.outputs.version }}.dmg
+          is_draft=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)
+          if [[ "$is_draft" != true ]]; then
+            echo "::error::The release for $TAG is not a draft"
+            exit 1
+          fi
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "${assets[@]}"

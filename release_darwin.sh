@@ -17,9 +17,11 @@
 #   APPLE_CERTIFICATE_P12_BASE64, APPLE_CERTIFICATE_PASSWORD, KEYCHAIN_PASSWORD
 #       optional: a Developer ID Application certificate to import into a
 #       temporary keychain. Without it the login keychains are searched.
+#   VERSION        marketing and artifact version (default: scripts/version.sh)
 #   BUILD_NUMBER   CFBundleVersion (default: the Actions run number.attempt, or 1)
+#   DRY_RUN        true archives the iOS app without uploading to TestFlight
 #
-# The version comes from scripts/version.sh. bash 3.2 compatible.
+# bash 3.2 compatible.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -48,7 +50,7 @@ if [ $((DO_SERVER + DO_MAC + DO_IOS)) -eq 0 ]; then
   DO_SERVER=1; DO_MAC=1; DO_IOS=1
 fi
 
-VERSION="$("$ROOT/scripts/version.sh")" || die "cannot read the version"
+VERSION="${VERSION:-$("$ROOT/scripts/version.sh")}" || die "cannot read the version"
 if [ -n "${BUILD_NUMBER:-}" ]; then
   BUILD="$BUILD_NUMBER"
 elif [ -n "${GITHUB_RUN_NUMBER:-}" ]; then
@@ -298,6 +300,11 @@ build_ios() {
     CODE_SIGN_STYLE=Automatic \
     DEVELOPMENT_TEAM="$team" \
     "${auth[@]}"
+
+  if [ "${DRY_RUN:-false}" = true ]; then
+    echo "wrote $archive (TestFlight upload skipped)"
+    return
+  fi
 
   cat > "$options" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>

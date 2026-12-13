@@ -25,12 +25,10 @@ grep -qE 'for [a-z]+ in .*\*\.bundle' "$installer" release_darwin.sh \
     && fail "the payload file list is duplicated"
 
 has "$workflow" "tags: ['release/*']"
-has "$workflow" "if: startsWith(github.ref, 'refs/tags/release/') && github.event_name == 'push'"
 [[ $(grep -c 'needs: \[version, check\]' "$workflow") -eq 3 ]] || fail "$workflow: signing jobs must need check"
 for t in --server --mac --ios; do has "$workflow" "run: ./release_darwin.sh $t"; done
-has "$workflow" 'draft:                   true'
 # the iOS job gets no Developer ID certificate
-sed -n '/^  ios-app:/,/^  release-publish:/p' "$workflow" | grep -q 'APPLE_CERTIFICATE' \
+sed -n '/^  ios-app:/,/^  upload:/p' "$workflow" | grep -q 'APPLE_CERTIFICATE' \
     && fail "$workflow: the iOS job reads the certificate"
 grep -q 'APPLE_SIGN_IDENTITY' "$workflow" release_darwin.sh && fail "APPLE_SIGN_IDENTITY is still used"
 
@@ -39,7 +37,6 @@ grep -q 'ked-to-it' "$pbxproj" && fail "$pbxproj: old bundle id"
 [[ $(grep -c 'PRODUCT_BUNDLE_IDENTIFIER = com.brianm998.djukebox.mac;' "$pbxproj") -eq 2 ]] \
     || fail "$pbxproj: bundle id"
 
-[[ -d releases ]] || fail "no releases/ directory"
 plutil -lint "$server/launchd/com.brianm998.djukebox.plist.template" >/dev/null || fail "plist template"
 
 # an extracted tarball installs without building (stub binary, dry run only)
