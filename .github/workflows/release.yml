@@ -338,18 +338,24 @@ jobs:
       - name: Archive for TestFlight
         env:
           APPLE_TEAM_ID:           ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_API_KEY_P8_BASE64: ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
-          APPLE_API_KEY_ID:        ${{ secrets.APPLE_API_KEY_ID }}
-          APPLE_API_ISSUER_ID:     ${{ secrets.APPLE_API_ISSUER_ID }}
+          APPLE_API_KEY_P8_BASE64: ${{ secrets.MAC_APPSTORE_API_KEY_P8_BASE64 }}
+          APPLE_API_KEY_ID:        ${{ secrets.MAC_APPSTORE_API_KEY_ID }}
+          APPLE_API_ISSUER_ID:     ${{ secrets.MAC_APPSTORE_API_ISSUER_ID }}
         run: |
-          if [[ -z "$APPLE_API_KEY_P8_BASE64" || -z "$APPLE_API_KEY_ID" || -z "$APPLE_API_ISSUER_ID" ]]; then
-            echo "::warning::SKIP: the macOS App Store archive and TestFlight upload (App Store Connect secrets are missing)"
-            exit 0
+          missing=()
+          if [[ -z "${APPLE_TEAM_ID:-}" ]]; then missing+=(APPLE_TEAM_ID); fi
+          for name in API_KEY_P8_BASE64 API_KEY_ID API_ISSUER_ID; do
+            variable="APPLE_$name"
+            if [[ -z "${!variable:-}" ]]; then missing+=("MAC_APPSTORE_$name"); fi
+          done
+          if [[ ${#missing[@]} -ne 0 ]]; then
+            echo "::error::Missing macOS App Store secrets: ${missing[*]}"
+            exit 1
           fi
           ./release_darwin.sh --mac-appstore
 
       - name: Upload macOS App Store build logs
-        if: failure() && needs.version.outputs.dry_run != 'true'
+        if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: macos-appstore-logs
