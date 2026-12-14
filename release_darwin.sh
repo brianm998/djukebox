@@ -145,7 +145,7 @@ need_developer_id() {
   TEAM="$(team_id "$MAC_PROJECT")"
   import_certificate
   local found
-  found="$(security find-identity -v -p codesign ${KEYCHAIN:+"$KEYCHAIN"} \
+  found="$(security find-identity -v -p codesigning ${KEYCHAIN:+"$KEYCHAIN"} \
     | grep "\"Developer ID Application: .*($TEAM)\"" | head -1)" || true
   [ -n "$found" ] || die "no 'Developer ID Application: … ($TEAM)' identity in the keychain"
   IDENTITY="$(echo "$found" | awk '{print $2}')"
