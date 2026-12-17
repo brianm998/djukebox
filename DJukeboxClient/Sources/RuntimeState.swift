@@ -59,6 +59,23 @@ public class RuntimeState: LocalCache, Encodable, Decodable {
         
     }
     
+    // True when launch should go straight into offline mode and resume
+    // playing: saved as offline, on the local queue, with something to play.
+    var resumesOfflineOnLaunch: Bool {
+        return isOffline && playingQueue == .local
+            && (playingTrack != nil || !pendingTracks.isEmpty)
+    }
+
+    // A copy that will start playing (not paused) when restored.
+    func resumingPlaying() -> RuntimeState {
+        return RuntimeState(isPaused: false,
+                            isOffline: isOffline,
+                            playingQueue: playingQueue,
+                            playingTrack: playingTrack,
+                            playingTrackPosition: playingTrackPosition,
+                            pendingTracks: pendingTracks)
+    }
+
     private static var url: URL? {
         return LocalCache.urlForLibrary(appending: ["State"])?
           .appendingPathComponent("RuntimeState")

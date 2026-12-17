@@ -101,7 +101,7 @@ public class Client {
     
 
     @MainActor
-    public init(serverURL: String, token: String, initialQueueType initialQueue: PlayingQueueType = .local) {
+    public init(serverURL: String, token: String, initialQueueType initialQueue: PlayingQueueType = .local, restoring state: RuntimeState? = nil) {
         // the server connection for tracks and history
         self.serverConnection = ServerConnection(toUrl: serverURL, withToken: token)
 
@@ -236,7 +236,7 @@ public class Client {
         self.nowPlaying = coordinator
 #endif
 
-        let runtimeState = RuntimeState.saved(defaultPlayingQueue: initialQueue)
+        let runtimeState = state ?? RuntimeState.saved(defaultPlayingQueue: initialQueue)
 
         trackFetcher.initialize(with: runtimeState)
 
