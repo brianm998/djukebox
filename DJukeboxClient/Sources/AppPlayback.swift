@@ -9,7 +9,7 @@ import DJukeboxLiveActivityShared
 public final class AppPlayback: ObservableObject {
     public static let shared = AppPlayback()
 
-    public let browser = ServerBrowser(autoFallbackToLocal: true)
+    public let browser = ServerBrowser(autoFallbackToLocal: true, autoResumeOffline: true)
 #if canImport(ActivityKit)
     public private(set) var liveActivity: LiveActivityCoordinator?
 #endif
@@ -36,7 +36,7 @@ public final class AppPlayback: ObservableObject {
     public func ensureStarted() {
         guard !started else { return }
         started = true
-        browser.start()
+        browser.startAtLaunch(savedState: RuntimeState.saved(defaultPlayingQueue: .local))
     }
 
     public func appBecameActive() {

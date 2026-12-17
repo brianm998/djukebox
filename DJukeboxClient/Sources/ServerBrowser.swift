@@ -93,6 +93,7 @@ public class ServerBrowser: ObservableObject {
     // when true, giving up on discovery drops into offline mode (local cache only)
     // instead of showing the failure screen. The iOS client opts in; the mac client doesn't.
     private let autoFallbackToLocal: Bool
+    private let autoResumeOffline: Bool
     // when true, probe a same-machine daemon at 127.0.0.1 before browsing the WiFi
     // (the mac client). Loopback is trusted by the server without pairing.
     private let tryLoopbackFirst: Bool
@@ -117,6 +118,7 @@ public class ServerBrowser: ObservableObject {
     public init(serviceType: String = "_djukebox._tcp",
                 initialQueueType: PlayingQueueType = .local,
                 autoFallbackToLocal: Bool = false,
+                autoResumeOffline: Bool = false,
                 tryLoopbackFirst: Bool = false,
                 loopbackPort: Int = 8080,
                 searchTimeout: TimeInterval = 12.0)
@@ -124,6 +126,7 @@ public class ServerBrowser: ObservableObject {
         self.serviceType = serviceType
         self.initialQueueType = initialQueueType
         self.autoFallbackToLocal = autoFallbackToLocal
+        self.autoResumeOffline = autoResumeOffline
         self.tryLoopbackFirst = tryLoopbackFirst
         self.loopbackPort = loopbackPort
         self.searchTimeout = searchTimeout
@@ -142,6 +145,18 @@ public class ServerBrowser: ObservableObject {
             probeLoopback(gen: gen)
         } else {
             startBonjour(gen: gen)
+        }
+    }
+
+    // Launch entry point: with a saved offline playlist, skip the server search
+    // and resume it offline (playing); otherwise search as start() does.
+    public func startAtLaunch(savedState: RuntimeState) {
+        if autoResumeOffline, savedState.resumesOfflineOnLaunch {
+            cancelAll()
+            generation += 1
+            makeLocalClient(gen: generation, restoring: savedState.resumingPlaying())
+        } else {
+            start()
         }
     }
 
@@ -236,12 +251,13 @@ public class ServerBrowser: ObservableObject {
     }
 
     // Build a client with no server, backed only by the local track cache.
-    private func makeLocalClient(gen: Int) {
+    private func makeLocalClient(gen: Int, restoring: RuntimeState? = nil) {
         guard gen == self.generation else { return }
         currentClient?.shutdown()   // before the new client restores the saved state
         // An empty server URL means the (unused) server calls just fail quietly;
         // everything the client shows comes from the on-device cache instead.
-        let client = Client(serverURL: "", token: Self.loopbackToken, initialQueueType: .local)
+        let client = Client(serverURL: "", token: Self.loopbackToken, initialQueueType: .local,
+                            restoring: restoring)
         try? client.trackFetcher.watch(queue: .local)  // offline always plays local
         client.trackFetcher.useLocalContentOnly = true
         self.currentClient = client
