@@ -24,10 +24,12 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         var items = player.items()
         if items.count > 0 {
             let first = items.removeFirst()
-            if let hash = trackMap[first],
-               let (track, _) = self.trackFinder.track(forHash: hash)
-            {
-                return track
+            if let hash = trackMap[first] {
+                if let (track, _) = self.trackFinder.track(forHash: hash) {
+                    return track
+                }
+                // the URL may not resolve right now, but the head is still known
+                return trackFinder.audioTrack(forHash: hash)
             }
         }
         return nil
@@ -340,9 +342,9 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         guard let (_, url) = self.trackFinder.track(forHash: sha1Hash) else {
             return false
         }
-        if !alwaysAdd,
-           let _ = self.playingTrack
-        {
+        // Decide by what the player holds, not by whether the head resolves to a
+        // track: a transient lookup failure must not let a second item in.
+        if !alwaysAdd, !player.items().isEmpty {
             trackQueue.append(sha1Hash)
             return false
         }
@@ -536,6 +538,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
             // the right thing and a second insert would break the one-item
             // invariant for good).
             if self.player.items().isEmpty {
+                self.seekTime = nil   // it was meant for the track that just ended
                 self.serviceQueue()
                 // A track just played to its end, so keep playing the next one.
                 // serviceQueue() enqueues it, but play()'s `if !isPaused` gate can
