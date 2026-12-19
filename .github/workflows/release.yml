@@ -382,7 +382,9 @@ jobs:
   upload:
     name: Upload to draft release
     runs-on: ubuntu-latest
-    if: needs.version.outputs.mason_run == 'true' && needs.version.outputs.dry_run != 'true' && needs.version.outputs.duplicate != 'true'
+    # always(): on a MASON run the Check job is skipped, and a skipped ancestor
+    # would otherwise skip this job too, even though every build succeeded.
+    if: always() && needs.version.outputs.mason_run == 'true' && needs.version.outputs.dry_run != 'true' && needs.version.outputs.duplicate != 'true' && needs.version.result == 'success' && needs.server.result == 'success' && needs.macos-app.result == 'success' && needs.ios-app.result == 'success' && needs.macos-appstore.result == 'success'
     needs: [version, server, macos-app, ios-app, macos-appstore]
     permissions:
       contents: write
