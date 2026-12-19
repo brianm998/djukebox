@@ -15,6 +15,9 @@ secrets = [
   { name = "APPLE_CERTIFICATE_PASSWORD", scope = "repo" },
   { name = "APPLE_TEAM_ID", scope = "repo" },
   { name = "KEYCHAIN_PASSWORD", scope = "repo" },
+  { name = "MAC_APPSTORE_API_ISSUER_ID", scope = "repo" },
+  { name = "MAC_APPSTORE_API_KEY_ID", scope = "repo" },
+  { name = "MAC_APPSTORE_API_KEY_P8_BASE64", scope = "repo" },
 ]
 
 [train.scope]
