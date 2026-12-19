@@ -288,16 +288,34 @@ build_appstore() {
   step "Archiving the $platform app $VERSION ($BUILD) for TestFlight"
   rm -rf "$archive"
   mkdir -p "$DIST/logs"
-  run_logged "$log_name-archive" xcodebuild archive \
-    -project "$project" \
-    -scheme "$scheme" \
-    -archivePath "$archive" \
-    -destination "generic/platform=$platform" \
-    MARKETING_VERSION="$VERSION" \
-    CURRENT_PROJECT_VERSION="$BUILD" \
-    CODE_SIGN_STYLE=Automatic \
-    DEVELOPMENT_TEAM="$team" \
-    "${auth[@]}"
+  if [ "$platform" = iOS ]; then
+    # Archive unsigned. Signing the archive makes Xcode create an Apple
+    # Development certificate on every fresh runner until the account hits its
+    # certificate limit. The export below signs with the cloud-managed
+    # distribution certificate instead.
+    run_logged "$log_name-archive" xcodebuild archive \
+      -project "$project" \
+      -scheme "$scheme" \
+      -archivePath "$archive" \
+      -destination "generic/platform=$platform" \
+      MARKETING_VERSION="$VERSION" \
+      CURRENT_PROJECT_VERSION="$BUILD" \
+      CODE_SIGN_IDENTITY="" \
+      CODE_SIGNING_REQUIRED=NO \
+      CODE_SIGNING_ALLOWED=NO \
+      DEVELOPMENT_TEAM="$team"
+  else
+    run_logged "$log_name-archive" xcodebuild archive \
+      -project "$project" \
+      -scheme "$scheme" \
+      -archivePath "$archive" \
+      -destination "generic/platform=$platform" \
+      MARKETING_VERSION="$VERSION" \
+      CURRENT_PROJECT_VERSION="$BUILD" \
+      CODE_SIGN_STYLE=Automatic \
+      DEVELOPMENT_TEAM="$team" \
+      "${auth[@]}"
+  fi
 
   if [ "${DRY_RUN:-false}" = true ]; then
     if [ "$platform" = iOS ]; then
