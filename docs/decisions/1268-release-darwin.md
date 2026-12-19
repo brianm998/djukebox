@@ -30,7 +30,7 @@ Used: `APPLE_CERTIFICATE_P12_BASE64` (Developer ID Application),
 
 No new secret is added. iOS relies on the API key being allowed to sign for
 distribution (cloud signing needs the Admin role) and on an App Store Connect
-app record for `com.djukebox.ios.client`. If the key cannot create a
+app record for `com.brianm998.djukebox.mac (shared with the macOS app)`. If the key cannot create a
 distribution certificate, an Apple Distribution P12 secret and an import step
 for the iOS job would be needed. Automatic signing on a fresh runner may also
 create a new development certificate per run; revoke old ones if the account
