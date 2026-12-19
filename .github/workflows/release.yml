@@ -29,7 +29,11 @@ jobs:
   version:
     name: Resolve version
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     outputs:
+      duplicate: ${{ steps.ver.outputs.duplicate }}
       version: ${{ steps.ver.outputs.version }}
       build: ${{ steps.ver.outputs.build }}
       tag: ${{ steps.ver.outputs.tag }}
@@ -43,6 +47,7 @@ jobs:
           INPUT_VERSION: ${{ inputs.version }}
           INPUT_BUILD: ${{ inputs.build }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          GH_TOKEN: ${{ github.token }}
           APPLE_API_ISSUER_ID:          ${{ secrets.APPLE_API_ISSUER_ID }}
           APPLE_API_KEY_ID:             ${{ secrets.APPLE_API_KEY_ID }}
           APPLE_API_KEY_P8_BASE64:      ${{ secrets.APPLE_API_KEY_P8_BASE64 }}
@@ -62,6 +67,18 @@ jobs:
             version="${BASH_REMATCH[1]}"
             build="${BASH_REMATCH[2]}"
             dry_run=false
+
+            # MASON pushes this tag and also dispatches the workflow for it. Two
+            # runs would sign and upload the same build at once (one hits the
+            # certificate limit, the other a duplicate bundle version), so the
+            # dispatched run wins and this tag-push run stands down.
+            sleep 20
+            dispatched=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs?event=workflow_dispatch&branch=$GITHUB_REF_NAME" \
+              --jq '.total_count' 2>/dev/null || echo 0)
+            if [[ "$dispatched" -gt 0 ]]; then
+              echo "::notice::A workflow_dispatch run exists for $GITHUB_REF_NAME; skipping this tag-push run"
+              echo "duplicate=true" >> "$GITHUB_OUTPUT"
+            fi
           fi
 
           mason_run=false
@@ -98,7 +115,7 @@ jobs:
     name: Check
     runs-on: macos-15
     needs: version
-    if: needs.version.outputs.mason_run == 'false'
+    if: needs.version.outputs.mason_run == 'false' && needs.version.outputs.duplicate != 'true'
 
     steps:
       - uses: actions/checkout@v5
@@ -147,7 +164,7 @@ jobs:
     name: Server
     runs-on: macos-15
     needs: [version, check]
-    if: always() && needs.version.result == 'success' && (needs.check.result == 'success' || needs.check.result == 'skipped')
+    if: always() && needs.version.result == 'success' && needs.version.outputs.duplicate != 'true' && (needs.check.result == 'success' || needs.check.result == 'skipped')
     env:
       VERSION: ${{ needs.version.outputs.version }}
       BUILD_NUMBER: ${{ needs.version.outputs.build }}
@@ -215,7 +232,7 @@ jobs:
     name: macOS App
     runs-on: macos-15
     needs: [version, check]
-    if: always() && needs.version.result == 'success' && (needs.check.result == 'success' || needs.check.result == 'skipped')
+    if: always() && needs.version.result == 'success' && needs.version.outputs.duplicate != 'true' && (needs.check.result == 'success' || needs.check.result == 'skipped')
     env:
       VERSION: ${{ needs.version.outputs.version }}
       BUILD_NUMBER: ${{ needs.version.outputs.build }}
@@ -270,7 +287,7 @@ jobs:
     name: iOS App
     runs-on: macos-15
     needs: [version, check]
-    if: always() && needs.version.result == 'success' && (needs.check.result == 'success' || needs.check.result == 'skipped')
+    if: always() && needs.version.result == 'success' && needs.version.outputs.duplicate != 'true' && (needs.check.result == 'success' || needs.check.result == 'skipped')
     env:
       VERSION: ${{ needs.version.outputs.version }}
       BUILD_NUMBER: ${{ needs.version.outputs.build }}
@@ -321,7 +338,7 @@ jobs:
     name: macOS App Store
     runs-on: macos-15
     needs: [version, check]
-    if: always() && needs.version.result == 'success' && (needs.check.result == 'success' || needs.check.result == 'skipped')
+    if: always() && needs.version.result == 'success' && needs.version.outputs.duplicate != 'true' && (needs.check.result == 'success' || needs.check.result == 'skipped')
     env:
       VERSION: ${{ needs.version.outputs.version }}
       BUILD_NUMBER: ${{ needs.version.outputs.build }}
@@ -365,7 +382,7 @@ jobs:
   upload:
     name: Upload to draft release
     runs-on: ubuntu-latest
-    if: needs.version.outputs.mason_run == 'true' && needs.version.outputs.dry_run != 'true'
+    if: needs.version.outputs.mason_run == 'true' && needs.version.outputs.dry_run != 'true' && needs.version.outputs.duplicate != 'true'
     needs: [version, server, macos-app, ios-app, macos-appstore]
     permissions:
       contents: write
