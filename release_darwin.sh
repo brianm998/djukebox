@@ -351,11 +351,14 @@ EOF
     -exportPath "$export_dir" \
     -exportOptionsPlist "$options" \
     "${auth[@]}"; then
-    if [ "$platform" = macOS ] && grep -Eiq \
-      'Mac (App|Installer) Distribution|3rd Party Mac Developer (Application|Installer)|cloud signing permission|permission.*cloud.managed' \
+    if grep -Eiq \
+      'Mac (App|Installer) Distribution|3rd Party Mac Developer (Application|Installer)|cloud signing permission|permission.*cloud.managed|No profiles for' \
       "$DIST/logs/$log_name-export.log"; then
       echo "error: Automatic Mac App Store signing requires access to Mac App Distribution and Mac Installer Distribution certificates." >&2
       echo "Use an Admin or App Manager App Store Connect API key with cloud-managed distribution certificate access. Update APPLE_API_KEY_P8_BASE64 (or APPLE_API_KEY_PATH) and APPLE_API_KEY_ID for that key." >&2
+      if [ "$platform" = iOS ]; then
+        echo "The iOS app uses the bundle ID com.brianm998.djukebox.mac and its extension com.brianm998.djukebox.mac.LiveActivity; both need App IDs that support iOS in the Apple Developer portal." >&2
+      fi
     fi
     die "$platform App Store export failed; see $DIST/logs/$log_name-export.log"
   fi
