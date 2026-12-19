@@ -20,6 +20,14 @@ secrets = [
   { name = "MAC_APPSTORE_API_KEY_P8_BASE64", scope = "repo" },
 ]
 
+# Nightly build, staggered after the other projects' trains so they don't share GitHub runners.
+# Also builds once the queue drains, at most every 12 h. MASON skips a night when nothing
+# changed since the last build.
+[train.schedule]
+at           = "02:00"
+when_drained = true
+min_gap      = "12h"
+
 [train.scope]
 paths = ["**"]
 exclude = [
