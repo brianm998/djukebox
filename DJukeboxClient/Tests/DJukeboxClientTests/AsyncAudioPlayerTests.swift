@@ -108,6 +108,20 @@ struct AsyncAudioPlayerTests {
         withExtendedLifetime(fetcher) {}
     }
 
+    @Test func localOnlyRejectsStreamURLsForRandomAndTimedPlayback() async throws {
+        let (player, fake, fetcher) = makePlayer(tracks: [makeTrack("a")])
+        fetcher.localTracks = FakeLocalTracks(["a": URL(string: "https://example.invalid/stream/a")!])
+        fetcher.useLocalContentOnly = true
+        await #expect(throws: AudioPlayerError.noTrackAvailable) {
+            _ = try await player.playRandomTrack()
+        }
+        await #expect(throws: AudioPlayerError.noTrackAvailable) {
+            _ = try await player.playNewRandomTrack()
+        }
+        _ = try await player.playUntil(date: Date(timeIntervalSinceNow: 600))
+        #expect(fake.trackQueue.isEmpty)
+    }
+
     @Test func playUntilThePastAddsNothing() async throws {
         let (player, fake, fetcher) = makePlayer(tracks: [makeTrack("a")])
 

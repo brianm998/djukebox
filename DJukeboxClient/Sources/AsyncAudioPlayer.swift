@@ -174,7 +174,9 @@ public class AsyncAudioPlayer: AsyncAudioPlayerType {
     // up. Checked per candidate, not over the whole library: a local lookup
     // sniffs the file's first bytes.
     fileprivate func isPlayable(_ track: AudioTrack) -> Bool {
-        return fetcher?.catalog.track(forHash: track.SHA1) != nil
+        guard let fetcher, let (_, url) = fetcher.catalog.track(forHash: track.SHA1) else { return false }
+        // A paired client's catalog can fall back to a stream even in offline mode.
+        return !fetcher.useLocalContentOnly || url.isFileURL
     }
 
     fileprivate func isInQueue(_ hash: String) -> Bool {
