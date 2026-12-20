@@ -3,7 +3,7 @@
 //  DJukeboxiOS
 //
 //  Thin adapter from CarPlayContentModel (platform-neutral, unit-tested) to
-//  CarPlay list templates: a tab bar with Queue and Library.
+//  CarPlay list templates: a tab bar with Queue, Library and Actions.
 //
 
 import UIKit
@@ -17,6 +17,7 @@ final class CarPlayTemplates {
     private let model: CarPlayContentModel
     private let queueTemplate: CPListTemplate
     private let libraryTemplate: CPListTemplate
+    private let actionsTemplate: CPListTemplate
     let root: CPTabBarTemplate
     private var observer: AnyCancellable?
 
@@ -31,7 +32,10 @@ final class CarPlayTemplates {
         libraryTemplate = CPListTemplate(title: "Library", sections: [])
         libraryTemplate.tabTitle = "Library"
         libraryTemplate.tabImage = UIImage(systemName: "music.note.house") ?? UIImage()
-        root = CPTabBarTemplate(templates: [queueTemplate, libraryTemplate])
+        actionsTemplate = CPListTemplate(title: "Actions", sections: [])
+        actionsTemplate.tabTitle = "Actions"
+        actionsTemplate.tabImage = UIImage(systemName: "play.circle") ?? UIImage()
+        root = CPTabBarTemplate(templates: [queueTemplate, libraryTemplate, actionsTemplate])
         refresh()
     }
 
@@ -51,6 +55,7 @@ final class CarPlayTemplates {
     }
 
     private func refresh() {
+        apply(model.screen(for: .actions), to: actionsTemplate)
         apply(model.queueScreen(), to: queueTemplate)
         apply(model.screen(for: .letters), to: libraryTemplate)
     }
@@ -72,6 +77,11 @@ final class CarPlayTemplates {
         switch row.action {
         case .none:
             item.handler = { _, completion in completion() }
+        case .requestClearQueue:
+            item.handler = { [weak self] _, completion in
+                MainActor.assumeIsolated { self?.confirmClearQueue() }
+                completion()
+            }
         case .open(let destination):
             item.accessoryType = .disclosureIndicator
             item.handler = { [weak self] _, completion in
@@ -87,6 +97,22 @@ final class CarPlayTemplates {
             }
         }
         return item
+    }
+
+    private func confirmClearQueue() {
+        let cancel = CPAlertAction(title: "Cancel", style: .cancel) { [weak self] _ in
+            Task { @MainActor in
+                self?.interfaceController.dismissTemplate(animated: true, completion: nil)
+            }
+        }
+        let clear = CPAlertAction(title: "Clear Queue", style: .destructive) { [weak self] _ in
+            Task { @MainActor in
+                self?.interfaceController.dismissTemplate(animated: true, completion: nil)
+                await self?.model.perform(.confirmedClearQueue)
+            }
+        }
+        let alert = CPAlertTemplate(titleVariants: ["Clear Queue?"], actions: [cancel, clear])
+        interfaceController.presentTemplate(alert, animated: true, completion: nil)
     }
 
     private func push(_ destination: CarPlayDestination) {

@@ -7,6 +7,7 @@ import DJukeboxCommon
 // car the server is out of reach.
 
 public enum CarPlayDestination: Equatable, Sendable {
+    case actions, playFor, playUntil
     case letters                                  // letter index of artists
     case artists(letter: String)
     case albums(artist: String)
@@ -18,6 +19,10 @@ public enum CarPlayAction: Equatable, Sendable {
     case playTrack(sha1: String)                  // add to the queue
     case playAlbum(artist: String, album: String?)   // clear queue, then queue the album
     case queueAlbum(artist: String, album: String?)  // append the album
+    case playRandom, playNewRandom, shuffle
+    case playFor(TimeInterval)
+    case playUntil(Date)
+    case requestClearQueue, confirmedClearQueue
     case none
 }
 
@@ -59,13 +64,54 @@ public final class CarPlayContentModel {
 
     // MARK: - Screens
 
-    public func screen(for destination: CarPlayDestination) -> CarPlayScreen {
+    public func screen(for destination: CarPlayDestination, now: Date = Date(), calendar: Calendar = .current) -> CarPlayScreen {
         switch destination {
+        case .actions: return actionsScreen()
+        case .playFor:
+            let rows = [30, 60, 120, 180].map { minutes in
+                CarPlayRow(title: minutes == 30 ? "30m" : "\(minutes / 60)h", subtitle: nil,
+                           action: .playFor(TimeInterval(minutes * 60)))
+            }
+            return screen(title: "Play For", rows: rows, emptyMessage: nil)
+        case .playUntil:
+            let formatter = DateFormatter()
+            formatter.timeZone = calendar.timeZone
+            formatter.timeStyle = .short
+            var rows: [CarPlayRow] = []
+            var cursor = now
+            for _ in 0..<4 {
+                guard let date = calendar.nextDate(after: cursor, matching: DateComponents(minute: 0, second: 0),
+                                                   matchingPolicy: .strict) else { break }
+                rows.append(CarPlayRow(title: formatter.string(from: date), subtitle: nil, action: .playUntil(date)))
+                cursor = date
+            }
+            return screen(title: "Play Until", rows: rows, emptyMessage: nil)
         case .letters: return lettersScreen()
         case .artists(let letter): return artistsScreen(letter: letter)
         case .albums(let artist): return albumsScreen(artist: artist)
         case .tracks(let artist, let album): return tracksScreen(artist: artist, album: album)
         }
+    }
+
+    private func canPickTracks(_ fetcher: TrackFetcher) -> Bool {
+        !fetcher.cachedTrackSHA1s.isEmpty || (!fetcher.useLocalContentOnly && fetcher.server.hasServer)
+    }
+
+    private func actionsScreen() -> CarPlayScreen {
+        guard let fetcher = trackFetcher else { return placeholder("Actions", Self.connectingMessage) }
+        var rows: [CarPlayRow] = []
+        let canPick = canPickTracks(fetcher)
+        if canPick {
+            rows.append(CarPlayRow(title: "Play Random", subtitle: nil, action: .playRandom))
+            rows.append(CarPlayRow(title: "Play New Random", subtitle: nil, action: .playNewRandom))
+        }
+        rows.append(CarPlayRow(title: "Shuffle Queue", subtitle: nil, action: .shuffle))
+        if canPick {
+            rows.append(CarPlayRow(title: "Play For…", subtitle: nil, action: .open(.playFor)))
+            rows.append(CarPlayRow(title: "Play Until…", subtitle: nil, action: .open(.playUntil)))
+        }
+        rows.append(CarPlayRow(title: "Clear Queue", subtitle: nil, action: .requestClearQueue))
+        return screen(title: "Actions", rows: rows, emptyMessage: nil)
     }
 
     public func queueScreen() -> CarPlayScreen {
@@ -194,8 +240,8 @@ public final class CarPlayContentModel {
 
     // Performs a non-navigation action. Returns false if nothing was done.
     @discardableResult
-    public func perform(_ action: CarPlayAction) async -> Bool {
-        guard let player = trackFetcher?.audioPlayer.player else { return false }
+    public func perform(_ action: CarPlayAction, now: Date = Date()) async -> Bool {
+        guard let fetcher = trackFetcher, let player = fetcher.audioPlayer.player else { return false }
         do {
             switch action {
             case .playTrack(let sha1):
@@ -209,7 +255,23 @@ public final class CarPlayContentModel {
                 let tracks = albumTracks(artist: artist, album: album)
                 guard !tracks.isEmpty else { return false }
                 _ = try await player.playTracks(tracks)
-            case .open, .none:
+            case .playRandom:
+                guard canPickTracks(fetcher) else { return false }
+                fetcher.playRandomTrack()
+            case .playNewRandom:
+                guard canPickTracks(fetcher) else { return false }
+                fetcher.playNewRandomTrack()
+            case .shuffle:
+                fetcher.shuffleQueue()
+            case .playFor(let duration):
+                guard canPickTracks(fetcher) else { return false }
+                fetcher.playUntil(date: now.addingTimeInterval(duration))
+            case .playUntil(let date):
+                guard canPickTracks(fetcher), date > now else { return false }
+                fetcher.playUntil(date: date)
+            case .confirmedClearQueue:
+                fetcher.clearPlayingQueue()
+            case .requestClearQueue, .open, .none:
                 return false
             }
             return true
