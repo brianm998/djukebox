@@ -61,9 +61,11 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         self.interfaceController = nil
     }
 
-    func nowPlayingTemplateUpNextButtonTapped(_ nowPlayingTemplate: CPNowPlayingTemplate) {
-        guard mode == .parked else { return }
-        templates?.pushQueue()
+    nonisolated func nowPlayingTemplateUpNextButtonTapped(_ nowPlayingTemplate: CPNowPlayingTemplate) {
+        Task { @MainActor [weak self] in
+            guard let self, self.mode == .parked else { return }
+            self.templates?.pushQueue()
+        }
     }
 
     func sessionConfiguration(_ sessionConfiguration: CPSessionConfiguration,
