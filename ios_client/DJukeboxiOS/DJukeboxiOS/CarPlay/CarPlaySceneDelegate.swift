@@ -2,12 +2,13 @@
 //  CarPlaySceneDelegate.swift
 //  DJukeboxiOS
 //
-//  CarPlay scene: puts the app on the CarPlay home screen and shows the
-//  system Now Playing template. Later tasks replace the root template.
+//  CarPlay scene: puts the app on the CarPlay home screen and shows a
+//  Queue / Library tab bar (see CarPlayTemplates).
 //
 
 import UIKit
 import CarPlay
+import Combine
 import DJukeboxClient
 
 @MainActor
@@ -16,6 +17,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     private(set) var interfaceController: CPInterfaceController?
     private(set) var client: Client?
     private var clientTask: Task<Void, Never>?
+    private var templates: CarPlayTemplates?
 
     func templateApplicationScene(_ templateApplicationScene: CPTemplateApplicationScene,
                                   didConnect interfaceController: CPInterfaceController) {
@@ -23,11 +25,14 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         // CarPlay can cold-launch the app with no phone scene, so don't rely
         // on ContentView having started playback.
         AppPlayback.shared.ensureStarted()
-        interfaceController.setRootTemplate(CPNowPlayingTemplate.shared, animated: false, completion: nil)
+        let templates = CarPlayTemplates(interfaceController: interfaceController)
+        self.templates = templates
+        interfaceController.setRootTemplate(templates.root, animated: false, completion: nil)
         clientTask = Task { [weak self] in
             let client = await AppPlayback.shared.connectedClient(timeout: 20)
             guard let self, !Task.isCancelled else { return }
             self.client = client
+            self.templates?.attach(trackFetcher: client?.trackFetcher)
         }
     }
 
@@ -36,6 +41,8 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         clientTask?.cancel()
         clientTask = nil
         client = nil
+        templates?.detach()
+        templates = nil
         self.interfaceController = nil
     }
 }
