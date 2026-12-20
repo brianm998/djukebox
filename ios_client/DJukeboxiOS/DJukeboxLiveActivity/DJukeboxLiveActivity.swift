@@ -33,7 +33,7 @@ extension WidgetConfiguration {
     /// iOS 18+ also offers the compact `.small` layout used by the CarPlay dashboard
     /// and Apple Watch; older systems keep the lock screen layout only. A plain
     /// function (not a result builder) so the `#available` branch can pick the type.
-    func smallActivityFamilyIfAvailable() -> some WidgetConfiguration {
+    @MainActor func smallActivityFamilyIfAvailable() -> some WidgetConfiguration {
         if #available(iOS 18.0, *) {
             return supplementalActivityFamilies([.small])
         } else {
@@ -42,7 +42,7 @@ extension WidgetConfiguration {
     }
 }
 
-private func djukeboxActivityConfiguration() -> some WidgetConfiguration {
+@MainActor private func djukeboxActivityConfiguration() -> some WidgetConfiguration {
     ActivityConfiguration(for: DJukeboxActivityAttributes.self) { context in
         FamilyAwareView(state: context.state, isStale: context.isStale)
             .activityBackgroundTint(LAColor.background)
