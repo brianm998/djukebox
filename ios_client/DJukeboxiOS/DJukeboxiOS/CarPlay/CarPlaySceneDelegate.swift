@@ -12,7 +12,7 @@ import Combine
 import DJukeboxClient
 
 @MainActor
-final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate {
+final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate, CPNowPlayingTemplateObserver {
 
     private(set) var interfaceController: CPInterfaceController?
     private(set) var client: Client?
@@ -28,6 +28,8 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         let templates = CarPlayTemplates(interfaceController: interfaceController)
         self.templates = templates
         interfaceController.setRootTemplate(templates.root, animated: false, completion: nil)
+        CPNowPlayingTemplate.shared.add(self)
+        CPNowPlayingTemplate.shared.isUpNextButtonEnabled = true
         AppPlayback.shared.carPlayConnected()
         clientTask = Task { [weak self] in
             let client = await AppPlayback.shared.connectedClient(timeout: 20)
@@ -39,6 +41,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
 
     func templateApplicationScene(_ templateApplicationScene: CPTemplateApplicationScene,
                                   didDisconnectInterfaceController interfaceController: CPInterfaceController) {
+        CPNowPlayingTemplate.shared.remove(self)
         AppPlayback.shared.carPlayDisconnected()
         clientTask?.cancel()
         clientTask = nil
@@ -46,5 +49,9 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         templates?.detach()
         templates = nil
         self.interfaceController = nil
+    }
+
+    func nowPlayingTemplateUpNextButtonTapped(_ nowPlayingTemplate: CPNowPlayingTemplate) {
+        templates?.pushQueue()
     }
 }

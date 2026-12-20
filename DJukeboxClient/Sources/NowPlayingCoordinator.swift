@@ -2,6 +2,7 @@
 import AVFoundation
 import Foundation
 import MediaPlayer
+import UIKit
 import os
 import DJukeboxCommon
 
@@ -58,6 +59,12 @@ public final class NowPlayingCoordinator {
 
     // MARK: - Now Playing info
 
+    // SplashIcon is the app icon bundled as a regular image in the iOS app.
+    private static let placeholderArtwork: MPMediaItemArtwork? = {
+        guard let image = UIImage(named: "SplashIcon") else { return nil }
+        return MPMediaItemArtwork(boundsSize: image.size) { @Sendable _ in image }
+    }()
+
     func refresh() {
         // something else resumed local playback, so there is nothing left for the
         // end of the interruption to do (and a later user pause must stick)
@@ -92,6 +99,12 @@ public final class NowPlayingCoordinator {
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
         ]
+        // Prefer embedded artwork from downloaded tracks here when available.
+        info[MPMediaItemPropertyArtwork] = Self.placeholderArtwork
+        if let queue = trackFetcher.playingQueue?.nowPlayingPosition {
+            info[MPNowPlayingInfoPropertyPlaybackQueueIndex] = queue.index
+            info[MPNowPlayingInfoPropertyPlaybackQueueCount] = queue.count
+        }
         if let album = track.Album {
             info[MPMediaItemPropertyAlbumTitle] = album
         }
@@ -295,3 +308,11 @@ public final class NowPlayingCoordinator {
     }
 }
 #endif
+
+extension PlayingQueue {
+    // Played tracks leave the queue. Its first entry is always the current
+    // track, even when the same song is queued again later.
+    var nowPlayingPosition: (index: Int, count: Int)? {
+        tracks.isEmpty ? nil : (0, tracks.count)
+    }
+}
