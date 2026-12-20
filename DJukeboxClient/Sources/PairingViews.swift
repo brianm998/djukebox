@@ -146,11 +146,24 @@ public struct PairingApprovalHost<Content: View>: View {
 
     public var body: some View {
         content
-          .sheet(isPresented: shouldPresent) {
-              PairingApprovalView(monitor: monitor)
-          }
+          .pairingApprovalSheet(monitor: monitor)
           .onAppear { monitor.start() }
           .onDisappear { monitor.stop() }
+    }
+}
+
+/// Presents `PairingApprovalView` while `monitor` has a request or code to show.
+/// Used by `PairingApprovalHost` (which owns its monitor) and by the macOS panel
+/// workspace (whose controller owns one shared monitor).
+public struct PairingApprovalSheet: ViewModifier {
+    @ObservedObject var monitor: PairingMonitor
+
+    public init(monitor: PairingMonitor) { self.monitor = monitor }
+
+    public func body(content: Content) -> some View {
+        content.sheet(isPresented: shouldPresent) {
+            PairingApprovalView(monitor: monitor)
+        }
     }
 
     private var shouldPresent: Binding<Bool> {
@@ -158,6 +171,12 @@ public struct PairingApprovalHost<Content: View>: View {
           get: { monitor.activeCode != nil || !monitor.pending.isEmpty },
           set: { presented in if !presented { monitor.clearCode() } }
         )
+    }
+}
+
+public extension View {
+    func pairingApprovalSheet(monitor: PairingMonitor) -> some View {
+        modifier(PairingApprovalSheet(monitor: monitor))
     }
 }
 

@@ -15,7 +15,7 @@ import AppKit
 struct PanelWindowRoot: View {
     @ObservedObject var model: PanelWindowModel
     @ObservedObject var browser: ServerBrowser
-    let controller: PanelWindowController
+    @ObservedObject var controller: PanelWindowController
     let makeView: @MainActor (Panel, Client) -> AnyView
 
     @State private var browseClient: Client?
@@ -59,6 +59,12 @@ struct PanelWindowRoot: View {
         .tint(DJTheme.accent)
         .djScreenBackground()
         .preferredColorScheme(.dark)
+        .background {
+            // Only the primary window presents pair requests (one sheet total).
+            if controller.primaryWindowID == model.id, let monitor = controller.pairingMonitor {
+                Color.clear.pairingApprovalSheet(monitor: monitor)
+            }
+        }
         .environment(\.panelController, controller)
         .environmentObject(controller.dragSession)
         // Rebuild this window's browse client if the connected client is replaced,
