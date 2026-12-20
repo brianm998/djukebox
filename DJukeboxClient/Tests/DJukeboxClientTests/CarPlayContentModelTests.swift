@@ -62,6 +62,7 @@ private func rig(cached: Set<String>, maxItems: Int = 100, maxSections: Int = 20
     let player = FakePlayer()
     fetcher.queues[.local] = player
     fetcher.queueType = .local
+    fetcher.audioPlayer.player = player
     return (CarPlayContentModel(trackFetcher: fetcher, maxItems: maxItems, maxSections: maxSections),
             fetcher, player)
 }
