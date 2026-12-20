@@ -106,7 +106,7 @@ final class SiriMediaHandler: NSObject, INPlayMediaIntentHandling {
                                    name: search?.mediaType == .song ? nil : search?.mediaName)
         Task { @MainActor in
             guard let client = await AppPlayback.shared.connectedClient(timeout: 20),
-                  let player = client.trackFetcher.queues[client.trackFetcher.queueType] else {
+                  let player = client.trackFetcher.audioPlayer.player else {
                 completion(INPlayMediaIntentResponse(code: .failure, userActivity: nil))
                 return
             }
