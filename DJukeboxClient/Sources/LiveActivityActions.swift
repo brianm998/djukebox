@@ -48,10 +48,11 @@ public final class LiveActivityActions: LiveActivityActionHandling {
             return
         }
         guard let player = activePlayer(of: fetcher) else { return }
+        let live = await freshQueue(fetcher, player)
         do {
-            if fetcher.currentTrack != nil {
+            if live.map({ !$0.tracks.isEmpty }) ?? (fetcher.currentTrack != nil) {
                 // guarded: pausing the local player twice would resume it
-                if isPaused(fetcher) {
+                if isPaused(fetcher, live) {
                     _ = try await player.resumePlaying()
                 } else {
                     _ = try await player.pausePlaying()
@@ -80,12 +81,13 @@ public final class LiveActivityActions: LiveActivityActionHandling {
             return
         }
         guard let player = activePlayer(of: fetcher) else { return }
-        let playing = fetcher.currentTrack
+        let live = await freshQueue(fetcher, player)
+        let playingHash = live != nil ? live?.tracks.first?.SHA1 : fetcher.currentTrack?.SHA1
         do {
             _ = try await player.clearPlayingQueue()
-            if let playing {
+            if let playingHash {
                 // index -1 means "the playing track", which skips it on both queues
-                _ = try await player.stopPlayingTrack(withHash: playing.SHA1, atIndex: -1)
+                _ = try await player.stopPlayingTrack(withHash: playingHash, atIndex: -1)
             }
         } catch {
             Log.e("live activity stop failed: \(error)")
@@ -112,11 +114,24 @@ public final class LiveActivityActions: LiveActivityActionHandling {
         fetcher.queues[fetcher.queueType]
     }
 
-    private func isPaused(_ fetcher: TrackFetcher) -> Bool {
+    // The fetcher's state can be empty (fresh connection) or stale (missed
+    // stream frames), so read the queue first. nil if that fails.
+    private func freshQueue(_ fetcher: TrackFetcher, _ player: AsyncAudioPlayerType) async -> PlayingQueue? {
+        do {
+            let queue = try await player.listPlayingQueue()
+            fetcher.update(playingQueue: queue)
+            return queue
+        } catch {
+            Log.w("live activity: could not read the queue, using cached state: \(error)")
+            return nil
+        }
+    }
+
+    private func isPaused(_ fetcher: TrackFetcher, _ live: PlayingQueue?) -> Bool {
         switch fetcher.queueType {
         case .local: return fetcher.queues[.local]?.isPaused ?? true
         // ServerAudioPlayer.isPaused is a cache; the queue carries the truth
-        case .remote: return fetcher.playingQueue?.isPaused ?? true
+        case .remote: return (live ?? fetcher.playingQueue)?.isPaused ?? true
         }
     }
 

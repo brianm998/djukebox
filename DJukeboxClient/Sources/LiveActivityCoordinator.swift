@@ -33,6 +33,24 @@ public final class LiveActivityCoordinator: LiveActivityObserver {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.refresh() }
             .store(in: &cancellables)
+        adoptExistingActivity()
+    }
+
+    // Picks up an activity that outlives the app process (a background launch
+    // has no scene, so appBecameActive() never runs). Ends any extras.
+    @discardableResult
+    private func adoptExistingActivity() -> Bool {
+        let existing = Activity<DJukeboxActivityAttributes>.activities
+        guard let first = existing.first else { return false }
+        if activity?.id != first.id {
+            activity = first
+            lastState = nil
+        }
+        let extraIDs = existing.dropFirst().map(\.id)
+        if !extraIDs.isEmpty {
+            Task { await Self.end(ids: extraIDs) }
+        }
+        return true
     }
 
     private func attach(to fetcher: TrackFetcher) {
@@ -49,13 +67,7 @@ public final class LiveActivityCoordinator: LiveActivityObserver {
     // Called when the scene becomes active.
     public func appBecameActive() {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
-        let existing = Activity<DJukeboxActivityAttributes>.activities
-        if let first = existing.first {
-            activity = first
-            let extraIDs = existing.dropFirst().map(\.id)
-            if !extraIDs.isEmpty {
-                Task { await Self.end(ids: extraIDs) }
-            }
+        if adoptExistingActivity() {
         } else if activity == nil || activity?.activityState != .active {
             let state = currentState()
             do {
@@ -105,6 +117,7 @@ public final class LiveActivityCoordinator: LiveActivityObserver {
     func refreshNow() { refresh() }
 
     private func refresh() {
+        if activity == nil { adoptExistingActivity() }
         guard let activity else { return }
         let state = currentState()
         guard LiveActivityMapping.shouldUpdate(from: lastState, to: state) else { return }

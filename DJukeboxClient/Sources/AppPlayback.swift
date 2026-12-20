@@ -75,11 +75,17 @@ public final class AppPlayback: ObservableObject {
     // Waits until a client is connected, or nil after `timeout` seconds.
     public func connectedClient(timeout: TimeInterval) async -> Client? {
         ensureStarted()
-        let deadline = Date().addingTimeInterval(timeout)
+        let start = Date()
+        let deadline = start.addingTimeInterval(timeout)
+        func noteWait() {
+            let waited = Date().timeIntervalSince(start)
+            if waited > 5 { Log.w("waited \(Int(waited))s for a connected client") }
+        }
         while Date() < deadline {
-            if case .connected(let client) = browser.state { return client }
+            if case .connected(let client) = browser.state { noteWait(); return client }
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
+        noteWait()
         if case .connected(let client) = browser.state { return client }
         return nil
     }

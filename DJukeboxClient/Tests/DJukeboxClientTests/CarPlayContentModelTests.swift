@@ -3,6 +3,17 @@ import Testing
 @testable import DJukeboxClient
 
 @MainActor
+private final class RecordingFetcher: TrackFetcher {
+    var calls: [String] = []
+    var deadlines: [Date] = []
+    override func playRandomTrack() { calls.append("random") }
+    override func playNewRandomTrack() { calls.append("new") }
+    override func shuffleQueue() { calls.append("shuffle") }
+    override func playUntil(date: Date) { deadlines.append(date) }
+    override func clearPlayingQueue() { calls.append("clear") }
+}
+
+@MainActor
 private final class FakePlayer: AsyncAudioPlayerType {
     var isPaused = false
     var playingTrackPosition: TimeInterval { 0 }
@@ -87,6 +98,61 @@ struct CarPlayContentModelTests {
         let model = CarPlayContentModel(trackFetcher: nil)
         #expect(model.screen(for: .letters).emptyMessage == "Connecting…")
         #expect(model.queueScreen().emptyMessage == "Connecting…")
+        #expect(model.screen(for: .actions).emptyMessage == "Connecting…")
+    }
+
+    @Test func actionsDispatchAndClearRequiresConfirmation() async {
+        let fetcher = RecordingFetcher(withServer: OfflineServer())
+        fetcher.audioPlayer.player = FakePlayer()
+        fetcher.cachedTrackSHA1s = ["a1"]
+        let model = CarPlayContentModel(trackFetcher: fetcher)
+        let screen = model.screen(for: .actions)
+        #expect(titles(screen) == ["Play Random", "Play New Random", "Shuffle Queue",
+                                   "Play For…", "Play Until…", "Clear Queue"])
+        let actions = screen.sections.flatMap { $0.rows.map(\.action) }
+        #expect(actions == [.playRandom, .playNewRandom, .shuffle, .open(.playFor),
+                            .open(.playUntil), .requestClearQueue])
+        for action in actions { await model.perform(action) }
+        #expect(fetcher.calls == ["random", "new", "shuffle"])
+        #expect(fetcher.deadlines.isEmpty)
+        await model.perform(.confirmedClearQueue)
+        #expect(fetcher.calls == ["random", "new", "shuffle", "clear"])
+    }
+
+    @Test func offlineWithoutDownloadsBlocksStalePicks() async {
+        let fetcher = RecordingFetcher(withServer: OfflineServer())
+        fetcher.audioPlayer.player = FakePlayer()
+        let model = CarPlayContentModel(trackFetcher: fetcher)
+        #expect(titles(model.screen(for: .actions)) == ["Shuffle Queue", "Clear Queue"])
+        await model.perform(.playRandom)
+        await model.perform(.playNewRandom)
+        await model.perform(.playFor(1800))
+        await model.perform(.playUntil(.distantFuture))
+        #expect(fetcher.calls.isEmpty)
+        #expect(fetcher.deadlines.isEmpty)
+    }
+
+    @Test func presetsUseTapTimeAndNextWholeHours() async {
+        let fetcher = RecordingFetcher(withServer: OfflineServer())
+        fetcher.audioPlayer.player = FakePlayer()
+        fetcher.cachedTrackSHA1s = ["a1"]
+        let model = CarPlayContentModel(trackFetcher: fetcher)
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let midnight = Date(timeIntervalSince1970: 86400)
+        let now = midnight.addingTimeInterval(-900)
+        let tap = now.addingTimeInterval(45)
+        let durations = model.screen(for: .playFor, now: now)
+        #expect(titles(durations) == ["30m", "1h", "2h", "3h"])
+        for row in durations.sections.flatMap(\.rows) { await model.perform(row.action, now: tap) }
+        #expect(fetcher.deadlines == [1800, 3600, 7200, 10800].map { tap.addingTimeInterval($0) })
+
+        fetcher.deadlines = []
+        let until = model.screen(for: .playUntil, now: now, calendar: calendar)
+        for row in until.sections.flatMap(\.rows) { await model.perform(row.action, now: tap) }
+        #expect(fetcher.deadlines == [0, 3600, 7200, 10800].map { midnight.addingTimeInterval($0) })
+        let onHour = model.screen(for: .playUntil, now: midnight, calendar: calendar)
+        #expect(onHour.sections.first?.rows.first?.action == .playUntil(midnight.addingTimeInterval(3600)))
     }
 
     @Test func emptyCacheShowsNoDownloads() {
