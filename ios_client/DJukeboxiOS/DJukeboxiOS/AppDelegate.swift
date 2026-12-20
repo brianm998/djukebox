@@ -104,10 +104,13 @@ final class SiriMediaHandler: NSObject, INPlayMediaIntentHandling {
                                    album: search?.albumName,
                                    title: search?.mediaName.flatMap { search?.mediaType == .song ? $0 : nil },
                                    name: search?.mediaType == .song ? nil : search?.mediaName)
+        // The completion handler isn't Sendable; box it so the main-actor task
+        // can call it without a region-isolation error.
+        let reply = SiriReply(completion)
         Task { @MainActor in
             guard let client = await AppPlayback.shared.connectedClient(timeout: 20),
                   let player = client.trackFetcher.audioPlayer.player else {
-                completion(INPlayMediaIntentResponse(code: .failure, userActivity: nil))
+                reply.send(.failure)
                 return
             }
             let downloaded = client.trackFetcher.downloadedTracks
@@ -115,14 +118,28 @@ final class SiriMediaHandler: NSObject, INPlayMediaIntentHandling {
             case .matched(let tracks):
                 do {
                     _ = try await player.playTracks(tracks)
-                    completion(INPlayMediaIntentResponse(code: .success, userActivity: nil))
+                    reply.send(.success)
                 } catch {
                     Log.e("Siri play failed: \(error)")
-                    completion(INPlayMediaIntentResponse(code: .failure, userActivity: nil))
+                    reply.send(.failure)
                 }
             case .noMatch, .ambiguous:
-                completion(INPlayMediaIntentResponse(code: .failure, userActivity: nil))
+                reply.send(.failure)
             }
         }
+    }
+}
+
+// Carries Siri's completion handler into a main-actor task. Siri calls it once,
+// from any thread, so sending it across isolation is safe.
+private final class SiriReply: @unchecked Sendable {
+    private let completion: (INPlayMediaIntentResponse) -> Void
+
+    init(_ completion: @escaping (INPlayMediaIntentResponse) -> Void) {
+        self.completion = completion
+    }
+
+    func send(_ code: INPlayMediaIntentResponseCode) {
+        completion(INPlayMediaIntentResponse(code: code, userActivity: nil))
     }
 }
