@@ -11,7 +11,7 @@
 		D39AB1CD246B523C00D79F11 /* NaviAlbumList.swift in Sources */ = {isa = PBXBuildFile; fileRef = D39AB1CA246B523C00D79F11 /* NaviAlbumList.swift */; };
 		D39AB1CE246B523C00D79F11 /* NaviArtistList.swift in Sources */ = {isa = PBXBuildFile; fileRef = D39AB1CB246B523C00D79F11 /* NaviArtistList.swift */; };
 		D39AB1D024706CAE00D79F11 /* PlayingTracksView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D39AB1CF24706CAE00D79F11 /* PlayingTracksView.swift */; };
-		A0000001000000000000C002 /* CarPlaySceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = A0000001000000000000C001 /* CarPlaySceneDelegate.swift */; };
+		CA4F00000000000000000002 /* CarPlaySceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = CA4F00000000000000000001 /* CarPlaySceneDelegate.swift */; };
 		D3FD29E224648927009C41A2 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3FD29E124648927009C41A2 /* AppDelegate.swift */; };
 		D3FD29E624648927009C41A2 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3FD29E524648927009C41A2 /* ContentView.swift */; };
 		D3FD29F624648929009C41A2 /* DJukeboxApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = D3FD29F524648929009C41A2 /* DJukeboxApp.swift */; };
@@ -32,8 +32,8 @@
 		D39AB1CB246B523C00D79F11 /* NaviArtistList.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; name = NaviArtistList.swift; path = Views/NaviArtistList.swift; sourceTree = "<group>"; };
 		D39AB1CF24706CAE00D79F11 /* PlayingTracksView.swift */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.swift; path = PlayingTracksView.swift; sourceTree = "<group>"; };
 		D3FD29DE24648927009C41A2 /* DJukebox.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = DJukebox.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		A0000001000000000000C001 /* CarPlaySceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CarPlaySceneDelegate.swift; sourceTree = "<group>"; };
-		A0000001000000000000C003 /* DJukeboxiOS.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = DJukeboxiOS.entitlements; sourceTree = "<group>"; };
+		CA4F00000000000000000001 /* CarPlaySceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = CarPlaySceneDelegate.swift; path = CarPlay/CarPlaySceneDelegate.swift; sourceTree = "<group>"; };
+		CA4F00000000000000000003 /* DJukeboxiOS.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = DJukeboxiOS.entitlements; sourceTree = "<group>"; };
 		D3FD29E124648927009C41A2 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		D3FD29E524648927009C41A2 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		D3FD29F524648929009C41A2 /* DJukeboxApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DJukeboxApp.swift; sourceTree = "<group>"; };
@@ -119,8 +119,8 @@
 				D39AB1C9246B523C00D79F11 /* NaviTrackList.swift */,
 				D3FD29F524648929009C41A2 /* DJukeboxApp.swift */,
 				D3FD29E124648927009C41A2 /* AppDelegate.swift */,
-				A0000001000000000000C001 /* CarPlaySceneDelegate.swift */,
-				A0000001000000000000C003 /* DJukeboxiOS.entitlements */,
+				CA4F00000000000000000001 /* CarPlaySceneDelegate.swift */,
+				CA4F00000000000000000003 /* DJukeboxiOS.entitlements */,
 				D3FD29E524648927009C41A2 /* ContentView.swift */,
 				D3FD29E724648928009C41A2 /* Assets.xcassets */,
 				D3FD29EC24648928009C41A2 /* LaunchScreen.storyboard */,
@@ -261,7 +261,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				D3FD29E224648927009C41A2 /* AppDelegate.swift in Sources */,
-				A0000001000000000000C002 /* CarPlaySceneDelegate.swift in Sources */,
+				CA4F00000000000000000002 /* CarPlaySceneDelegate.swift in Sources */,
 				D3FD29F624648929009C41A2 /* DJukeboxApp.swift in Sources */,
 				D39AB1CC246B523C00D79F11 /* NaviTrackList.swift in Sources */,
 				D39AB1CE246B523C00D79F11 /* NaviArtistList.swift in Sources */,
