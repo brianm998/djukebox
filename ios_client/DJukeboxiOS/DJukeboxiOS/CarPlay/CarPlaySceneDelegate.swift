@@ -23,6 +23,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         // CarPlay can cold-launch the app with no phone scene, so don't rely
         // on ContentView having started playback.
         AppPlayback.shared.ensureStarted()
+        AppPlayback.shared.carPlayConnected()
         interfaceController.setRootTemplate(CPNowPlayingTemplate.shared, animated: false, completion: nil)
         clientTask = Task { [weak self] in
             let client = await AppPlayback.shared.connectedClient(timeout: 20)
@@ -33,6 +34,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
 
     func templateApplicationScene(_ templateApplicationScene: CPTemplateApplicationScene,
                                   didDisconnectInterfaceController interfaceController: CPInterfaceController) {
+        AppPlayback.shared.carPlayDisconnected()
         clientTask?.cancel()
         clientTask = nil
         client = nil
