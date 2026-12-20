@@ -16,6 +16,7 @@ final class CarPlayTemplates {
     private let interfaceController: CPInterfaceController
     private let model: CarPlayContentModel
     private let queueTemplate: CPListTemplate
+    private weak var upNextTemplate: CPListTemplate?
     private let libraryTemplate: CPListTemplate
     private let actionsTemplate: CPListTemplate
     let root: CPTabBarTemplate
@@ -54,9 +55,23 @@ final class CarPlayTemplates {
         model.trackFetcher = nil
     }
 
+    func pushQueue() {
+        guard upNextTemplate == nil else { return }
+        // The tab bar already owns queueTemplate. Push a separate list and
+        // let the navigation stack keep it alive until the user goes back.
+        let template = CPListTemplate(title: "Queue", sections: [])
+        apply(model.queueScreen(), to: template)
+        upNextTemplate = template
+        interfaceController.pushTemplate(template, animated: true, completion: nil)
+    }
+
     private func refresh() {
         apply(model.screen(for: .actions), to: actionsTemplate)
-        apply(model.queueScreen(), to: queueTemplate)
+        let queue = model.queueScreen()
+        apply(queue, to: queueTemplate)
+        if let upNextTemplate {
+            apply(queue, to: upNextTemplate)
+        }
         apply(model.screen(for: .letters), to: libraryTemplate)
     }
 
