@@ -71,6 +71,18 @@ private func titles(_ s: CarPlayScreen) -> [String] { s.sections.flatMap { $0.ro
 
 @MainActor
 struct CarPlayContentModelTests {
+    @Test func listLimitDeterminesMode() {
+        #expect(CarPlayMode.from(listsLimited: false) == .parked)
+        #expect(CarPlayMode.from(listsLimited: true) == .driving)
+    }
+
+    @Test func onlyModeChangesSwitchScreens() {
+        #expect(CarPlayMode.parked.transition(listsLimited: false) == nil)
+        #expect(CarPlayMode.parked.transition(listsLimited: true) == .driving)
+        #expect(CarPlayMode.driving.transition(listsLimited: true) == nil)
+        #expect(CarPlayMode.driving.transition(listsLimited: false) == .parked)
+    }
+
     @Test func noClientShowsConnecting() {
         let model = CarPlayContentModel(trackFetcher: nil)
         #expect(model.screen(for: .letters).emptyMessage == "Connecting…")

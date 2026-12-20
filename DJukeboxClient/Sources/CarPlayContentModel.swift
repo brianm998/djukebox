@@ -6,6 +6,21 @@ import DJukeboxCommon
 // CPListTemplate / CPListItem. Only downloaded (cached) tracks are shown: in the
 // car the server is out of reach.
 
+public enum CarPlayMode: Equatable, Sendable {
+    case parked
+    case driving
+
+    public static func from(listsLimited: Bool) -> Self {
+        listsLimited ? .driving : .parked
+    }
+
+    // Leave the user's navigation alone when only other limits change.
+    public func transition(listsLimited: Bool) -> Self? {
+        let next = Self.from(listsLimited: listsLimited)
+        return next == self ? nil : next
+    }
+}
+
 public enum CarPlayDestination: Equatable, Sendable {
     case letters                                  // letter index of artists
     case artists(letter: String)
