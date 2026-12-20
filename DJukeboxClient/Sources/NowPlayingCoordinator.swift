@@ -99,8 +99,14 @@ public final class NowPlayingCoordinator {
             MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
             MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
         ]
-        // Prefer embedded artwork from downloaded tracks here when available.
-        info[MPMediaItemPropertyArtwork] = Self.placeholderArtwork
+        // Prefer embedded artwork from downloaded tracks when available.
+        let artKey = TrackArtwork.key(artist: track.Artist, album: track.Album)
+        if let art = loadedArtwork, art.key == artKey {
+            info[MPMediaItemPropertyArtwork] = art.artwork
+        } else {
+            info[MPMediaItemPropertyArtwork] = Self.placeholderArtwork
+            loadArtwork(for: track, key: artKey)
+        }
         if let queue = trackFetcher.playingQueue?.nowPlayingPosition {
             info[MPNowPlayingInfoPropertyPlaybackQueueIndex] = queue.index
             info[MPNowPlayingInfoPropertyPlaybackQueueCount] = queue.count
@@ -121,6 +127,27 @@ public final class NowPlayingCoordinator {
 
         center.nowPlayingInfo = info
         center.playbackState = paused ? .paused : .playing
+    }
+
+    private var loadedArtwork: (key: String, artwork: MPMediaItemArtwork)?
+    private var artworkLoadKey: String?
+
+    private func loadArtwork(for track: AudioTrack, key: String) {
+        guard artworkLoadKey != key,
+              let url = trackFetcher?.localFileURL(forHash: track.SHA1)
+        else { return }
+        artworkLoadKey = key
+        let sha1 = track.SHA1
+        Task { [weak self] in
+            let data = await TrackArtwork.shared.artwork(forKey: key, fileURLs: [url])
+            guard let self else { return }
+            self.artworkLoadKey = nil
+            guard let data, let image = UIImage(data: data),
+                  self.trackFetcher?.currentTrack?.SHA1 == sha1
+            else { return }
+            self.loadedArtwork = (key, MPMediaItemArtwork(boundsSize: image.size) { @Sendable _ in image })
+            self.refresh()
+        }
     }
 
     private var isActiveQueuePaused: Bool {

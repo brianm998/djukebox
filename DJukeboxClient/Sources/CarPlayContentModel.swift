@@ -45,6 +45,18 @@ public struct CarPlayRow: Equatable, Sendable {
     public let title: String
     public let subtitle: String?
     public let action: CarPlayAction
+    // album rows: where to look for the cover (key + downloaded files to read)
+    public let artworkKey: String?
+    public let artworkTrackHashes: [String]
+
+    public init(title: String, subtitle: String?, action: CarPlayAction,
+                artworkKey: String? = nil, artworkTrackHashes: [String] = []) {
+        self.title = title
+        self.subtitle = subtitle
+        self.action = action
+        self.artworkKey = artworkKey
+        self.artworkTrackHashes = artworkTrackHashes
+    }
 }
 
 public struct CarPlaySection: Equatable, Sendable {
@@ -206,11 +218,14 @@ public final class CarPlayContentModel {
         guard let fetcher = maybe else { return empty! }
         let rows: [CarPlayRow] = fetcher.albums(forArtist: artist).compactMap { track in
             let album = track.Album
-            let count = cachedTracks(fetcher, artist: artist, album: album).count
+            let tracks = cachedTracks(fetcher, artist: artist, album: album)
+            let count = tracks.count
             guard count > 0 else { return nil }
             return CarPlayRow(title: album ?? "Singles",
                               subtitle: "\(count) track\(count == 1 ? "" : "s")",
-                              action: .open(.tracks(artist: artist, album: album)))
+                              action: .open(.tracks(artist: artist, album: album)),
+                              artworkKey: TrackArtwork.key(artist: artist, album: album),
+                              artworkTrackHashes: tracks.map(\.SHA1))
         }
         return screen(title: artist, rows: rows, emptyMessage: Self.noDownloadsMessage)
     }

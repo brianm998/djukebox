@@ -89,6 +89,7 @@ final class CarPlayTemplates {
 
     private func item(for row: CarPlayRow) -> CPListItem {
         let item = CPListItem(text: row.title, detailText: row.subtitle)
+        loadArtwork(for: row, into: item)
         switch row.action {
         case .none:
             item.handler = { _, completion in completion() }
@@ -112,6 +113,21 @@ final class CarPlayTemplates {
             }
         }
         return item
+    }
+
+    // CarPlay asks for images lazily: load off the main actor, then set the image
+    private func loadArtwork(for row: CarPlayRow, into item: CPListItem) {
+        guard let key = row.artworkKey,
+              let fetcher = model.trackFetcher
+        else { return }
+        let urls = row.artworkTrackHashes.compactMap { fetcher.localFileURL(forHash: $0) }
+        guard !urls.isEmpty else { return }
+        Task { [weak item] in
+            guard let data = await TrackArtwork.shared.artwork(forKey: key, fileURLs: urls),
+                  let image = UIImage(data: data)
+            else { return }
+            item?.setImage(image)
+        }
     }
 
     private func confirmClearQueue() {
