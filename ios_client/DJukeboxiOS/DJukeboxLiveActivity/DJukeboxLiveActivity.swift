@@ -23,18 +23,22 @@ extension Color {
     }
 }
 
-/// Pre-iOS 18: the single lock screen layout.
 struct DJukeboxLiveActivity: Widget {
     var body: some WidgetConfiguration {
-        djukeboxActivityConfiguration()
+        djukeboxActivityConfiguration().smallActivityFamilyIfAvailable()
     }
 }
 
-/// iOS 18+: also offers the compact `.small` layout used by CarPlay and Apple Watch.
-@available(iOS 18.0, *)
-struct DJukeboxLiveActivitySmall: Widget {
-    var body: some WidgetConfiguration {
-        djukeboxActivityConfiguration().supplementalActivityFamilies([.small])
+extension WidgetConfiguration {
+    /// iOS 18+ also offers the compact `.small` layout used by the CarPlay dashboard
+    /// and Apple Watch; older systems keep the lock screen layout only. A plain
+    /// function (not a result builder) so the `#available` branch can pick the type.
+    func smallActivityFamilyIfAvailable() -> some WidgetConfiguration {
+        if #available(iOS 18.0, *) {
+            return supplementalActivityFamilies([.small])
+        } else {
+            return self
+        }
     }
 }
 
