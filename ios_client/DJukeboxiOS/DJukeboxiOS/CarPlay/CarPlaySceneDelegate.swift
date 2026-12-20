@@ -28,6 +28,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         let templates = CarPlayTemplates(interfaceController: interfaceController)
         self.templates = templates
         interfaceController.setRootTemplate(templates.root, animated: false, completion: nil)
+        AppPlayback.shared.carPlayConnected()
         clientTask = Task { [weak self] in
             let client = await AppPlayback.shared.connectedClient(timeout: 20)
             guard let self, !Task.isCancelled else { return }
@@ -38,6 +39,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
 
     func templateApplicationScene(_ templateApplicationScene: CPTemplateApplicationScene,
                                   didDisconnectInterfaceController interfaceController: CPInterfaceController) {
+        AppPlayback.shared.carPlayDisconnected()
         clientTask?.cancel()
         clientTask = nil
         client = nil

@@ -25,27 +25,102 @@ extension Color {
 
 struct DJukeboxLiveActivity: Widget {
     var body: some WidgetConfiguration {
-        ActivityConfiguration(for: DJukeboxActivityAttributes.self) { context in
-            LockScreenView(state: context.state, isStale: context.isStale)
-                .activityBackgroundTint(LAColor.background)
-                .activitySystemActionForegroundColor(LAColor.neonCyan)
-        } dynamicIsland: { context in
-            DynamicIsland {
-                DynamicIslandExpandedRegion(.center) {
-                    LockScreenView(state: context.state, isStale: context.isStale, condensed: true)
-                }
-            } compactLeading: {
-                Image(systemName: context.state.mode == .local ? "iphone" : "server.rack")
-                    .foregroundStyle(LAColor.neonCyan)
-            } compactTrailing: {
-                Image(systemName: context.state.isPlaying ? "play.fill" : "pause.fill")
-                    .foregroundStyle(LAColor.neonMagenta)
-            } minimal: {
-                Image(systemName: "music.note")
-                    .foregroundStyle(LAColor.neonMagenta)
-            }
-            .keylineTint(LAColor.neonMagenta)
+        djukeboxActivityConfiguration().smallActivityFamilyIfAvailable()
+    }
+}
+
+extension WidgetConfiguration {
+    /// iOS 18+ also offers the compact `.small` layout used by the CarPlay dashboard
+    /// and Apple Watch; older systems keep the lock screen layout only. A plain
+    /// function (not a result builder) so the `#available` branch can pick the type.
+    @MainActor func smallActivityFamilyIfAvailable() -> some WidgetConfiguration {
+        if #available(iOS 18.0, *) {
+            return supplementalActivityFamilies([.small])
+        } else {
+            return self
         }
+    }
+}
+
+@MainActor private func djukeboxActivityConfiguration() -> some WidgetConfiguration {
+    ActivityConfiguration(for: DJukeboxActivityAttributes.self) { context in
+        FamilyAwareView(state: context.state, isStale: context.isStale)
+            .activityBackgroundTint(LAColor.background)
+            .activitySystemActionForegroundColor(LAColor.neonCyan)
+    } dynamicIsland: { context in
+        DynamicIsland {
+            DynamicIslandExpandedRegion(.center) {
+                LockScreenView(state: context.state, isStale: context.isStale, condensed: true)
+            }
+        } compactLeading: {
+            Image(systemName: context.state.mode == .local ? "iphone" : "server.rack")
+                .foregroundStyle(LAColor.neonCyan)
+        } compactTrailing: {
+            Image(systemName: context.state.isPlaying ? "play.fill" : "pause.fill")
+                .foregroundStyle(LAColor.neonMagenta)
+        } minimal: {
+            Image(systemName: "music.note")
+                .foregroundStyle(LAColor.neonMagenta)
+        }
+        .keylineTint(LAColor.neonMagenta)
+    }
+}
+
+/// Picks the compact layout for the `.small` activity family, else the lock screen one.
+struct FamilyAwareView: View {
+    let state: DJukeboxActivityContentState
+    let isStale: Bool
+
+    var body: some View {
+        if #available(iOS 18.0, *) {
+            FamilySwitch(state: state, isStale: isStale)
+        } else {
+            LockScreenView(state: state, isStale: isStale)
+        }
+    }
+}
+
+@available(iOS 18.0, *)
+private struct FamilySwitch: View {
+    @Environment(\.activityFamily) private var family
+    let state: DJukeboxActivityContentState
+    let isStale: Bool
+
+    var body: some View {
+        switch family {
+        case .small:
+            CompactActivityView(state: state, isStale: isStale)
+        default:
+            LockScreenView(state: state, isStale: isStale)
+        }
+    }
+}
+
+/// Large-type title, artist and play/pause state for the CarPlay dashboard.
+struct CompactActivityView: View {
+    let state: DJukeboxActivityContentState
+    var isStale = false
+
+    var body: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(state.hasTrack ? (state.title ?? "Unknown") : "Nothing playing")
+                    .font(.headline)
+                    .foregroundStyle(LAColor.textPrimary)
+                    .lineLimit(1)
+                if state.hasTrack, let artist = state.artist {
+                    Text(artist).font(.subheadline)
+                        .foregroundStyle(LAColor.textSecondary).lineLimit(1)
+                }
+            }
+            Spacer(minLength: 0)
+            Image(systemName: state.isPlaying ? "play.fill" : "pause.fill")
+                .font(.title2)
+                .foregroundStyle(LAColor.neonMagenta)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .opacity(isStale ? 0.5 : 1)
     }
 }
 
