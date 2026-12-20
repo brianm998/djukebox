@@ -25,8 +25,12 @@ extension Color {
 
 struct DJukeboxLiveActivity: Widget {
     var body: some WidgetConfiguration {
+        configuration.supplementalFamiliesIfAvailable()
+    }
+
+    private var configuration: some WidgetConfiguration {
         ActivityConfiguration(for: DJukeboxActivityAttributes.self) { context in
-            LockScreenView(state: context.state, isStale: context.isStale)
+            FamilyAwareView(state: context.state, isStale: context.isStale)
                 .activityBackgroundTint(LAColor.background)
                 .activitySystemActionForegroundColor(LAColor.neonCyan)
         } dynamicIsland: { context in
@@ -46,6 +50,77 @@ struct DJukeboxLiveActivity: Widget {
             }
             .keylineTint(LAColor.neonMagenta)
         }
+    }
+}
+
+extension WidgetConfiguration {
+    /// iOS 18+ lets a Live Activity offer a compact `.small` layout, which CarPlay and
+    /// Apple Watch use. Older systems keep the single lock screen layout.
+    @WidgetConfigurationBuilder
+    func supplementalFamiliesIfAvailable() -> some WidgetConfiguration {
+        if #available(iOS 18.0, *) {
+            self.supplementalActivityFamilies([.small])
+        } else {
+            self
+        }
+    }
+}
+
+/// Picks the compact layout for the `.small` activity family, else the lock screen one.
+struct FamilyAwareView: View {
+    let state: DJukeboxActivityContentState
+    let isStale: Bool
+
+    var body: some View {
+        if #available(iOS 18.0, *) {
+            FamilySwitch(state: state, isStale: isStale)
+        } else {
+            LockScreenView(state: state, isStale: isStale)
+        }
+    }
+}
+
+@available(iOS 18.0, *)
+private struct FamilySwitch: View {
+    @Environment(\.activityFamily) private var family
+    let state: DJukeboxActivityContentState
+    let isStale: Bool
+
+    var body: some View {
+        switch family {
+        case .small:
+            CompactActivityView(state: state, isStale: isStale)
+        default:
+            LockScreenView(state: state, isStale: isStale)
+        }
+    }
+}
+
+/// Large-type title, artist and play/pause state for the CarPlay dashboard.
+struct CompactActivityView: View {
+    let state: DJukeboxActivityContentState
+    var isStale = false
+
+    var body: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(state.hasTrack ? (state.title ?? "Unknown") : "Nothing playing")
+                    .font(.headline)
+                    .foregroundStyle(LAColor.textPrimary)
+                    .lineLimit(1)
+                if state.hasTrack, let artist = state.artist {
+                    Text(artist).font(.subheadline)
+                        .foregroundStyle(LAColor.textSecondary).lineLimit(1)
+                }
+            }
+            Spacer(minLength: 0)
+            Image(systemName: state.isPlaying ? "play.fill" : "pause.fill")
+                .font(.title2)
+                .foregroundStyle(LAColor.neonMagenta)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .opacity(isStale ? 0.5 : 1)
     }
 }
 
