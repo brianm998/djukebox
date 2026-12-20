@@ -15,6 +15,12 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Pinned Xcode on the GitHub `xcode-27` runner image (the newest non-RC one).
+# Bump it when the image README (images/macos/xcode-27-arm64-Readme.md in
+# actions/runner-images) drops this version.
+env:
+  XCODE_VERSION: "27.2"
+
 jobs:
   # ── Version: the Xcode projects must agree with DJukeboxVersion.current ────
   version:
@@ -44,15 +50,13 @@ jobs:
   # ── Vapor server: build + test ────────────────────────────────────────────
   server:
     name: Server
-    runs-on: macos-15
+    runs-on: xcode-27
 
     steps:
       - uses: actions/checkout@v5
 
-      - name: Select latest Xcode
-        uses: maxim-lobanov/setup-xcode@v1
-        with:
-          xcode-version: latest-stable
+      - name: Select Xcode ${{ env.XCODE_VERSION }}
+        run: sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
 
       # .build holds compiler-specific modules, so the cache is per toolchain.
       - name: Toolchain id for the cache key
@@ -76,15 +80,13 @@ jobs:
   # ── DJukeboxCommon Swift package: build + test ─────────────────────────────
   common:
     name: DJukeboxCommon
-    runs-on: macos-15
+    runs-on: xcode-27
 
     steps:
       - uses: actions/checkout@v5
 
-      - name: Select latest Xcode
-        uses: maxim-lobanov/setup-xcode@v1
-        with:
-          xcode-version: latest-stable
+      - name: Select Xcode ${{ env.XCODE_VERSION }}
+        run: sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
 
       # .build holds compiler-specific modules, so the cache is per toolchain.
       - name: Toolchain id for the cache key
@@ -108,15 +110,13 @@ jobs:
   # ── DJukeboxClient Swift package: build + test ─────────────────────────────
   client:
     name: DJukeboxClient
-    runs-on: macos-15
+    runs-on: xcode-27
 
     steps:
       - uses: actions/checkout@v5
 
-      - name: Select latest Xcode
-        uses: maxim-lobanov/setup-xcode@v1
-        with:
-          xcode-version: latest-stable
+      - name: Select Xcode ${{ env.XCODE_VERSION }}
+        run: sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
 
       # .build holds compiler-specific modules, so the cache is per toolchain.
       - name: Toolchain id for the cache key
@@ -140,15 +140,13 @@ jobs:
   # ── iOS app: build for simulator (no signing) ─────────────────────────────
   ios:
     name: iOS App
-    runs-on: macos-15
+    runs-on: xcode-27
 
     steps:
       - uses: actions/checkout@v5
 
-      - name: Select latest Xcode
-        uses: maxim-lobanov/setup-xcode@v1
-        with:
-          xcode-version: latest-stable
+      - name: Select Xcode ${{ env.XCODE_VERSION }}
+        run: sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
 
       - name: Build
         run: |
@@ -164,15 +162,13 @@ jobs:
   # ── macOS app: build check (no signing) ──────────────────────────────────
   macos-app:
     name: macOS App
-    runs-on: macos-15
+    runs-on: xcode-27
 
     steps:
       - uses: actions/checkout@v5
 
-      - name: Select latest Xcode
-        uses: maxim-lobanov/setup-xcode@v1
-        with:
-          xcode-version: latest-stable
+      - name: Select Xcode ${{ env.XCODE_VERSION }}
+        run: sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
 
       - name: Build
         run: |

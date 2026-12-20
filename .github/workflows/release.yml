@@ -24,6 +24,12 @@ on:
 permissions:
   contents: read
 
+# Pinned Xcode on the GitHub `xcode-27` runner image (the newest non-RC one).
+# Bump it when the image README (images/macos/xcode-27-arm64-Readme.md in
+# actions/runner-images) drops this version.
+env:
+  XCODE_VERSION: "27.2"
+
 jobs:
   # ── Resolve the release version once; all other jobs read it ──────────────
   version:
@@ -113,17 +119,15 @@ jobs:
   # ── Build and test before spending signing and notarization time ──────────
   check:
     name: Check
-    runs-on: macos-15
+    runs-on: xcode-27
     needs: version
     if: needs.version.outputs.mason_run == 'false' && needs.version.outputs.duplicate != 'true'
 
     steps:
       - uses: actions/checkout@v5
 
-      - name: Select latest Xcode
-        uses: maxim-lobanov/setup-xcode@v1
-        with:
-          xcode-version: latest-stable
+      - name: Select Xcode ${{ env.XCODE_VERSION }}
+        run: sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
 
       - name: Test the server
         run: swift test
@@ -162,7 +166,7 @@ jobs:
   # ── Server tarball ───────────────────────────────────────────────────────
   server:
     name: Server
-    runs-on: macos-15
+    runs-on: xcode-27
     needs: [version, check]
     if: always() && needs.version.result == 'success' && needs.version.outputs.duplicate != 'true' && (needs.check.result == 'success' || needs.check.result == 'skipped')
     env:
@@ -172,10 +176,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Select latest Xcode
-        uses: maxim-lobanov/setup-xcode@v1
-        with:
-          xcode-version: latest-stable
+      - name: Select Xcode ${{ env.XCODE_VERSION }}
+        run: sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
 
       # .build holds compiler-specific modules, so the cache is per toolchain.
       - name: Toolchain id for the cache key
@@ -230,7 +232,7 @@ jobs:
   # ── Signed, notarized macOS app in a dmg ─────────────────────────────────
   macos-app:
     name: macOS App
-    runs-on: macos-15
+    runs-on: xcode-27
     needs: [version, check]
     if: always() && needs.version.result == 'success' && needs.version.outputs.duplicate != 'true' && (needs.check.result == 'success' || needs.check.result == 'skipped')
     env:
@@ -240,10 +242,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Select latest Xcode
-        uses: maxim-lobanov/setup-xcode@v1
-        with:
-          xcode-version: latest-stable
+      - name: Select Xcode ${{ env.XCODE_VERSION }}
+        run: sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
 
       - name: Check signing secrets
         id: secrets
@@ -285,7 +285,7 @@ jobs:
   # certificate is deliberately not given to this job.
   ios-app:
     name: iOS App
-    runs-on: macos-15
+    runs-on: xcode-27
     needs: [version, check]
     if: always() && needs.version.result == 'success' && needs.version.outputs.duplicate != 'true' && (needs.check.result == 'success' || needs.check.result == 'skipped')
     env:
@@ -295,10 +295,18 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Select latest Xcode
-        uses: maxim-lobanov/setup-xcode@v1
-        with:
-          xcode-version: latest-stable
+      - name: Select Xcode ${{ env.XCODE_VERSION }}
+        run: sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
+
+      - name: Require the iOS 27 SDK (ITMS-90725)
+        run: |
+          xcodebuild -version
+          SDK=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "iPhoneOS SDK $SDK"
+          if [ "${SDK%%.*}" -lt 27 ]; then
+            echo "::error::iPhoneOS SDK $SDK is older than 27; App Store Connect rejects it (ITMS-90725)"
+            exit 1
+          fi
 
       - name: Check App Store Connect secrets
         id: secrets
@@ -336,7 +344,7 @@ jobs:
   # ── macOS archive and TestFlight upload ──────────────────────────────────
   macos-appstore:
     name: macOS App Store
-    runs-on: macos-15
+    runs-on: xcode-27
     needs: [version, check]
     if: always() && needs.version.result == 'success' && needs.version.outputs.duplicate != 'true' && (needs.check.result == 'success' || needs.check.result == 'skipped')
     env:
@@ -347,10 +355,18 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - name: Select latest Xcode
-        uses: maxim-lobanov/setup-xcode@v1
-        with:
-          xcode-version: latest-stable
+      - name: Select Xcode ${{ env.XCODE_VERSION }}
+        run: sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
+
+      - name: Require the iOS 27 SDK (ITMS-90725)
+        run: |
+          xcodebuild -version
+          SDK=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "iPhoneOS SDK $SDK"
+          if [ "${SDK%%.*}" -lt 27 ]; then
+            echo "::error::iPhoneOS SDK $SDK is older than 27; App Store Connect rejects it (ITMS-90725)"
+            exit 1
+          fi
 
       - name: Archive for TestFlight
         env:
