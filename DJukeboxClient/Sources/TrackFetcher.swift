@@ -52,6 +52,9 @@ public class TrackFetcher: ObservableObject {
     // this directly) always see the current catalog.
     public let catalog: TrackCatalog
 
+    /// The tracks downloaded to this device (what Siri requests may match).
+    public var downloadedTracks: [AudioTrack] { localTracks?.downloadedTracks ?? [] }
+
     var localTracks: LocalTrackType? {
         didSet { catalog.setLocalTracks(localTracks) }
     }

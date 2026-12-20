@@ -38,6 +38,9 @@ struct DJukeboxApp: App {
                     AppPlayback.shared.ensureStarted()
                     // onChange doesn't fire for the initial phase
                     AppPlayback.shared.appBecameActive()
+                    // Phone scene only (a CarPlay cold launch has no phone
+                    // scene), so the prompt never appears while driving.
+                    SiriMediaHandler.requestAuthorizationIfNeeded()
                 }
                 .onChange(of: scenePhase) { phase in
                     // a kill while backgrounded is the common way to lose state

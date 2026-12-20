@@ -7,6 +7,7 @@
 //
 
 import UIKit
+import Intents
 import AVFoundation
 import DJukeboxCommon
 import DJukeboxClient
@@ -57,6 +58,11 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         return true
     }
 
+    // In-app handling of "Play <artist> on DJukebox" (INPlayMediaIntent).
+    func application(_ application: UIApplication, handlerFor intent: INIntent) -> Any? {
+        intent is INPlayMediaIntent ? SiriMediaHandler() : nil
+    }
+
     // Theme the navigation bars for the dark neon look: a dark translucent
     // background (so the screen gradient shows through) with bright titles and a
     // cyan tint for bar buttons.
@@ -80,5 +86,60 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         UINavigationBar.appearance().scrollEdgeAppearance = nav
         UINavigationBar.appearance().compactAppearance = nav
         UINavigationBar.appearance().tintColor = cyan
+    }
+}
+
+// Handles Siri play requests by queueing the matching downloaded tracks.
+final class SiriMediaHandler: NSObject, INPlayMediaIntentHandling {
+
+    @MainActor
+    static func requestAuthorizationIfNeeded() {
+        guard INPreferences.siriAuthorizationStatus() == .notDetermined else { return }
+        INPreferences.requestSiriAuthorization { _ in }
+    }
+
+    func handle(intent: INPlayMediaIntent, completion: @escaping (INPlayMediaIntentResponse) -> Void) {
+        let search = intent.mediaSearch
+        let request = MediaRequest(artist: search?.artistName,
+                                   album: search?.albumName,
+                                   title: search?.mediaName.flatMap { search?.mediaType == .song ? $0 : nil },
+                                   name: search?.mediaType == .song ? nil : search?.mediaName)
+        // The completion handler isn't Sendable; box it so the main-actor task
+        // can call it without a region-isolation error.
+        let reply = SiriReply(completion)
+        Task { @MainActor in
+            guard let client = await AppPlayback.shared.connectedClient(timeout: 20),
+                  let player = client.trackFetcher.audioPlayer.player else {
+                reply.send(.failure)
+                return
+            }
+            let downloaded = client.trackFetcher.downloadedTracks
+            switch MediaRequestMatcher.match(request, in: downloaded) {
+            case .matched(let tracks):
+                do {
+                    _ = try await player.playTracks(tracks)
+                    reply.send(.success)
+                } catch {
+                    Log.e("Siri play failed: \(error)")
+                    reply.send(.failure)
+                }
+            case .noMatch, .ambiguous:
+                reply.send(.failure)
+            }
+        }
+    }
+}
+
+// Carries Siri's completion handler into a main-actor task. Siri calls it once,
+// from any thread, so sending it across isolation is safe.
+private final class SiriReply: @unchecked Sendable {
+    private let completion: (INPlayMediaIntentResponse) -> Void
+
+    init(_ completion: @escaping (INPlayMediaIntentResponse) -> Void) {
+        self.completion = completion
+    }
+
+    func send(_ code: INPlayMediaIntentResponseCode) {
+        completion(INPlayMediaIntentResponse(code: code, userActivity: nil))
     }
 }
