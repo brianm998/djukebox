@@ -155,6 +155,33 @@ struct LiveActivityActionsTests {
         #expect(rig.player.calls == ["clear"])
     }
 
+    @Test func emptyFetcherButServerPlayingPausesInsteadOfPlayUntil() async {
+        let rig = makeRig()
+        rig.player.listedTracks = [makeTrack("x")]
+        await rig.actions.playPause()
+        #expect(rig.player.calls == ["pause"])
+    }
+
+    @Test func emptyFetcherStopSkipsTheServersPlayingTrack() async {
+        let rig = makeRig()
+        rig.player.listedTracks = [makeTrack("x")]
+        await rig.actions.stop()
+        #expect(rig.player.calls == ["clear", "stop"])
+        #expect(rig.player.stoppedHashes.first?.0 == "x")
+        #expect(rig.player.stoppedHashes.first?.1 == -1)
+    }
+
+    @Test func staleCachedPlayingButServerPausedResumes() async {
+        let rig = makeRig(current: makeTrack("a"), paused: true)
+        rig.fetcher.queues[.remote] = rig.player
+        rig.fetcher.queueType = .remote
+        rig.fetcher.update(playingQueue: PlayingQueue(
+            isPaused: false, tracks: [makeTrack("a")],
+            playingTrackDuration: nil, playingTrackPosition: nil))
+        await rig.actions.playPause()
+        #expect(rig.player.calls == ["resume"])
+    }
+
     @Test func toggleToLocalSwitchesBrowser() async {
         let rig = makeRig(mode: .server)
         await rig.actions.setMode(local: true)
