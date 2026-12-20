@@ -23,46 +23,42 @@ extension Color {
     }
 }
 
+/// Pre-iOS 18: the single lock screen layout.
 struct DJukeboxLiveActivity: Widget {
     var body: some WidgetConfiguration {
-        configuration.supplementalFamiliesIfAvailable()
-    }
-
-    private var configuration: some WidgetConfiguration {
-        ActivityConfiguration(for: DJukeboxActivityAttributes.self) { context in
-            FamilyAwareView(state: context.state, isStale: context.isStale)
-                .activityBackgroundTint(LAColor.background)
-                .activitySystemActionForegroundColor(LAColor.neonCyan)
-        } dynamicIsland: { context in
-            DynamicIsland {
-                DynamicIslandExpandedRegion(.center) {
-                    LockScreenView(state: context.state, isStale: context.isStale, condensed: true)
-                }
-            } compactLeading: {
-                Image(systemName: context.state.mode == .local ? "iphone" : "server.rack")
-                    .foregroundStyle(LAColor.neonCyan)
-            } compactTrailing: {
-                Image(systemName: context.state.isPlaying ? "play.fill" : "pause.fill")
-                    .foregroundStyle(LAColor.neonMagenta)
-            } minimal: {
-                Image(systemName: "music.note")
-                    .foregroundStyle(LAColor.neonMagenta)
-            }
-            .keylineTint(LAColor.neonMagenta)
-        }
+        djukeboxActivityConfiguration()
     }
 }
 
-extension WidgetConfiguration {
-    /// iOS 18+ lets a Live Activity offer a compact `.small` layout, which CarPlay and
-    /// Apple Watch use. Older systems keep the single lock screen layout.
-    @WidgetConfigurationBuilder
-    func supplementalFamiliesIfAvailable() -> some WidgetConfiguration {
-        if #available(iOS 18.0, *) {
-            self.supplementalActivityFamilies([.small])
-        } else {
-            self
+/// iOS 18+: also offers the compact `.small` layout used by CarPlay and Apple Watch.
+@available(iOS 18.0, *)
+struct DJukeboxLiveActivitySmall: Widget {
+    var body: some WidgetConfiguration {
+        djukeboxActivityConfiguration().supplementalActivityFamilies([.small])
+    }
+}
+
+private func djukeboxActivityConfiguration() -> some WidgetConfiguration {
+    ActivityConfiguration(for: DJukeboxActivityAttributes.self) { context in
+        FamilyAwareView(state: context.state, isStale: context.isStale)
+            .activityBackgroundTint(LAColor.background)
+            .activitySystemActionForegroundColor(LAColor.neonCyan)
+    } dynamicIsland: { context in
+        DynamicIsland {
+            DynamicIslandExpandedRegion(.center) {
+                LockScreenView(state: context.state, isStale: context.isStale, condensed: true)
+            }
+        } compactLeading: {
+            Image(systemName: context.state.mode == .local ? "iphone" : "server.rack")
+                .foregroundStyle(LAColor.neonCyan)
+        } compactTrailing: {
+            Image(systemName: context.state.isPlaying ? "play.fill" : "pause.fill")
+                .foregroundStyle(LAColor.neonMagenta)
+        } minimal: {
+            Image(systemName: "music.note")
+                .foregroundStyle(LAColor.neonMagenta)
         }
+        .keylineTint(LAColor.neonMagenta)
     }
 }
 
