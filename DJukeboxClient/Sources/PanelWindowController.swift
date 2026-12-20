@@ -11,6 +11,7 @@
 #if os(macOS)
 import SwiftUI
 import AppKit
+import Combine
 import DJukeboxCommon
 
 /// Per-window live layout state. The controller owns it; the window's SwiftUI
@@ -33,7 +34,7 @@ public final class PanelWindowModel: ObservableObject, Identifiable {
 }
 
 @MainActor
-public final class PanelWindowController: NSObject, NSWindowDelegate {
+public final class PanelWindowController: NSObject, NSWindowDelegate, ObservableObject {
     private let browser: ServerBrowser
     private let makeView: @MainActor (Panel, Client) -> AnyView
     private var models: [UUID: PanelWindowModel] = [:]
@@ -41,7 +42,17 @@ public final class PanelWindowController: NSObject, NSWindowDelegate {
     private var saveTask: Task<Void, Never>?
 
     public let dragSession = PanelDragSession()
-    public private(set) weak var primaryWindow: NSWindow?
+    public private(set) weak var primaryWindow: NSWindow? {
+        didSet { primaryWindowID = primaryWindow.flatMap { windowID($0) } }
+    }
+    /// Id of the primary window; the only one that presents the pairing sheet.
+    @Published public private(set) var primaryWindowID: UUID?
+
+    /// The single pair-request poller shared by every window. Nil when there is
+    /// no connected client or the client is offline/local (no server to poll).
+    @Published public private(set) var pairingMonitor: PairingMonitor?
+    private var monitoredClient: ObjectIdentifier?
+    private var browserObserver: AnyCancellable?
 
     public init(browser: ServerBrowser,
                 makeView: @escaping @MainActor (Panel, Client) -> AnyView) {
@@ -49,6 +60,32 @@ public final class PanelWindowController: NSObject, NSWindowDelegate {
         self.makeView = makeView
         super.init()
         dragSession.controller = self
+        // `state` changes whenever the connected client is replaced.
+        browserObserver = browser.$state
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                MainActor.assumeIsolated { self?.syncPairingMonitor() }
+            }
+        syncPairingMonitor()
+    }
+
+    /// Make the monitor match `browser.currentClient`: one monitor per connected
+    /// client, restarted when the client is replaced, dropped when offline.
+    public func syncPairingMonitor() {
+        guard let client = browser.currentClient,
+              !client.serverConnection.url.isEmpty else {
+            pairingMonitor?.stop()
+            pairingMonitor = nil
+            monitoredClient = nil
+            return
+        }
+        let id = ObjectIdentifier(client)
+        if id == monitoredClient, pairingMonitor != nil { return }
+        pairingMonitor?.stop()
+        let monitor = PairingMonitor(server: client.serverConnection)
+        monitor.start()
+        pairingMonitor = monitor
+        monitoredClient = id
     }
 
     public var isConnected: Bool { browser.currentClient != nil }
