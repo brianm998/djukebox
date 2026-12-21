@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import DJukeboxLiveActivityShared
 @testable import DJukeboxClient
 
 @MainActor
@@ -66,5 +67,32 @@ struct LiveActivityMappingTests {
         #expect(!LiveActivityMapping.shouldUpdate(from: a, to: a))
         #expect(!LiveActivityMapping.shouldUpdate(from: a, to: drift))
         #expect(LiveActivityMapping.shouldUpdate(from: a, to: paused))
+    }
+
+    private func withNext(paused: Bool = false, mode: PlaybackMode = .server,
+                          nextDuration: TimeInterval?) -> DJukeboxActivityContentState {
+        LiveActivityMapping.contentState(
+            title: "T", artist: "A", album: "B", isPaused: paused,
+            position: 30, duration: 200, mode: mode, availability: .available,
+            nextTitle: "N", nextArtist: "NA", nextAlbum: "NB", nextDuration: nextDuration, now: now)
+    }
+
+    @Test func nextFilledOnlyWhenPlayingServerWithDuration() {
+        let s = withNext(nextDuration: 180)
+        #expect(s.next == DJukeboxActivityNextTrack(
+            title: "N", artist: "NA", album: "NB", duration: 180))
+        #expect(withNext(paused: true, nextDuration: 180).next == nil)
+        #expect(withNext(mode: .local, nextDuration: 180).next == nil)
+        #expect(withNext(nextDuration: 0).next == nil)
+        #expect(withNext(nextDuration: .infinity).next == nil)
+        #expect(withNext(nextDuration: .nan).next == nil)
+        #expect(withNext(nextDuration: nil).next == nil)
+    }
+
+    @Test func shouldUpdateWhenOnlyNextChanges() {
+        let a = withNext(nextDuration: 180)
+        let b = withNext(nextDuration: 181)
+        #expect(LiveActivityMapping.shouldUpdate(from: a, to: b))
+        #expect(LiveActivityMapping.shouldUpdate(from: withNext(nextDuration: nil), to: a))
     }
 }

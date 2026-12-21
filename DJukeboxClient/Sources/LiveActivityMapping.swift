@@ -10,6 +10,8 @@ public enum LiveActivityMapping {
         isPaused: Bool,
         position: TimeInterval?, duration: TimeInterval?,
         mode: PlaybackMode, availability: ServerAvailability,
+        nextTitle: String? = nil, nextArtist: String? = nil, nextAlbum: String? = nil,
+        nextDuration: TimeInterval? = nil,
         now: Date
     ) -> DJukeboxActivityContentState {
         let hasTrack = title != nil
@@ -29,12 +31,19 @@ public enum LiveActivityMapping {
         case .available: status = .available
         case .unavailable: status = .unavailable
         }
+        var next: DJukeboxActivityNextTrack?
+        if playing, mode != .local, end != nil, let nextDuration,
+           nextDuration.isFinite, nextDuration > 0
+        {
+            next = DJukeboxActivityNextTrack(
+                title: nextTitle, artist: nextArtist, album: nextAlbum, duration: nextDuration)
+        }
         return DJukeboxActivityContentState(
             title: title, artist: artist, album: album,
             isPlaying: playing, hasTrack: hasTrack,
             trackStart: start, trackEnd: end,
             mode: mode == .local ? .local : .server,
-            server: status)
+            server: status, next: next)
     }
 
     // Only a real change is worth an activity update. Hashable equality covers

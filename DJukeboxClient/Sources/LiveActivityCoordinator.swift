@@ -99,10 +99,13 @@ public final class LiveActivityCoordinator: LiveActivityObserver {
         let position = fetcher?.progressBarLevel?.level
             ?? fetcher?.audioPlayer.player?.playingTrackPosition
         let duration = track?.timeInterval ?? fetcher?.playingQueue?.playingTrackDuration
+        let nextTrack = fetcher?.pendingTracks.first
         return LiveActivityMapping.contentState(
             title: track?.Title, artist: track?.Artist, album: track?.Album,
             isPaused: paused, position: position, duration: duration,
             mode: mode, availability: browser?.serverAvailability ?? .unknown,
+            nextTitle: nextTrack?.Title, nextArtist: nextTrack?.Artist,
+            nextAlbum: nextTrack?.Album, nextDuration: nextTrack?.timeInterval,
             now: Date())
     }
 
@@ -110,7 +113,7 @@ public final class LiveActivityCoordinator: LiveActivityObserver {
     // so let the activity go stale shortly after the track should have ended.
     private func staleDate(for state: DJukeboxActivityContentState) -> Date? {
         guard state.mode == .server, state.isPlaying, let end = state.trackEnd else { return nil }
-        return end.addingTimeInterval(5)
+        return state.next != nil ? end : end.addingTimeInterval(5)
     }
 
     // Push the current state now (after a lock-screen button tap).
