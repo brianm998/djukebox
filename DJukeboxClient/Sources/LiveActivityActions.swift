@@ -95,6 +95,15 @@ public final class LiveActivityActions: LiveActivityActionHandling {
         await finish(fetcher, player)
     }
 
+    public func refresh() async {
+        guard let fetcher = await fetcherProvider() else {
+            Log.w("live activity: no connected client for refresh")
+            return
+        }
+        guard let player = activePlayer(of: fetcher) else { return }
+        await finish(fetcher, player)
+    }
+
     public func setMode(local: Bool) async {
         guard await fetcherProvider() != nil else {
             Log.w("live activity: no connected client for mode switch")

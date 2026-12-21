@@ -27,7 +27,9 @@ private final class RecordingPlayer: AsyncAudioPlayerType {
     }
     // what the queue read-back reports; nil means the canned queueAfterPlayUntil
     var listedTracks: [AudioTrack]?
+    var listCount = 0
     func listPlayingQueue() async throws -> PlayingQueue {
+        listCount += 1
         guard let listedTracks else { return queueAfterPlayUntil }
         return PlayingQueue(isPaused: isPaused, tracks: listedTracks,
                             playingTrackDuration: nil, playingTrackPosition: nil)
@@ -101,6 +103,20 @@ struct LiveActivityActionsTests {
             didAct: { acted.n += 1 },
             now: { now })
         return Rig(actions: actions, player: player, fetcher: fetcher, browser: browser, acted: acted)
+    }
+
+    @Test func refreshReadsTheQueueOnceAndPublishesOnce() async {
+        let rig = makeRig(current: makeTrack("a"))
+        await rig.actions.refresh()
+        #expect(rig.player.listCount == 1)
+        #expect(rig.acted.n == 1)
+    }
+
+    @Test func refreshWithoutAClientDoesNothing() async {
+        let rig = makeRig(current: makeTrack("a"), connected: false)
+        await rig.actions.refresh()
+        #expect(rig.player.listCount == 0)
+        #expect(rig.acted.n == 0)
     }
 
     @Test func playWithEmptyQueuePlaysAnHourThenResumes() async {
