@@ -17,4 +17,20 @@ final class ContentStateTests: XCTestCase {
         let data = try JSONEncoder().encode(state)
         XCTAssertEqual(try JSONDecoder().decode(DJukeboxActivityContentState.self, from: data), state)
     }
+
+    func testDecodesWithoutNextKey() throws {
+        let json = #"{"isPlaying":false,"hasTrack":false,"mode":"server","server":"unknown"}"#
+        let state = try JSONDecoder().decode(DJukeboxActivityContentState.self, from: Data(json.utf8))
+        XCTAssertNil(state.next)
+    }
+
+    func testNextRoundTrips() throws {
+        let state = DJukeboxActivityContentState(
+            title: "T", isPlaying: true, hasTrack: true,
+            next: DJukeboxActivityNextTrack(title: "N", artist: "NA", album: nil, duration: 180))
+        let data = try JSONEncoder().encode(state)
+        let back = try JSONDecoder().decode(DJukeboxActivityContentState.self, from: data)
+        XCTAssertEqual(back, state)
+        XCTAssertEqual(back.next?.duration, 180)
+    }
 }

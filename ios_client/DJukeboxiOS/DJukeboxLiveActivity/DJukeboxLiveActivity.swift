@@ -102,13 +102,14 @@ struct CompactActivityView: View {
     var isStale = false
 
     var body: some View {
+        let shown = state.displayed(isStale: isStale)
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(state.hasTrack ? (state.title ?? "Unknown") : "Nothing playing")
+                Text(state.hasTrack ? (shown.title ?? "Unknown") : "Nothing playing")
                     .font(.headline)
                     .foregroundStyle(LAColor.textPrimary)
                     .lineLimit(1)
-                if state.hasTrack, let artist = state.artist {
+                if state.hasTrack, let artist = shown.artist {
                     Text(artist).font(.subheadline)
                         .foregroundStyle(LAColor.textSecondary).lineLimit(1)
                 }
@@ -120,7 +121,7 @@ struct CompactActivityView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
-        .opacity(isStale ? 0.5 : 1)
+        .opacity(shown.showStale ? 0.5 : 1)
     }
 }
 
@@ -130,25 +131,26 @@ struct LockScreenView: View {
     var condensed = false
 
     var body: some View {
+        let shown = state.displayed(isStale: isStale)
         VStack(alignment: .leading, spacing: condensed ? 6 : 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(state.hasTrack ? (state.title ?? "Unknown") : "Nothing playing")
+                Text(state.hasTrack ? (shown.title ?? "Unknown") : "Nothing playing")
                     .font(.headline)
                     .foregroundStyle(LAColor.textPrimary)
                     .lineLimit(1)
                 if state.hasTrack {
-                    if let artist = state.artist {
+                    if let artist = shown.artist {
                         Text(artist).font(.subheadline)
                             .foregroundStyle(LAColor.textSecondary).lineLimit(1)
                     }
-                    if !condensed, let album = state.album {
+                    if !condensed, let album = shown.album {
                         Text(album).font(.caption)
                             .foregroundStyle(LAColor.textSecondary).lineLimit(1)
                     }
                 }
             }
-            if state.isPlaying, let start = state.trackStart, let end = state.trackEnd, end > start {
-                ProgressView(timerInterval: start...end, countsDown: false) {
+            if let range = shown.progress {
+                ProgressView(timerInterval: range, countsDown: false) {
                     EmptyView()
                 } currentValueLabel: {
                     EmptyView()
@@ -168,14 +170,14 @@ struct LockScreenView: View {
             .font(.title3)
             .buttonStyle(.plain)
             .foregroundStyle(LAColor.neonCyan)
-            if isStale {
+            if shown.showStale {
                 Text("Open DJukebox to refresh")
                     .font(.caption2)
                     .foregroundStyle(LAColor.warn)
             }
         }
         .padding(condensed ? 0 : 16)
-        .opacity(isStale ? 0.5 : 1)
+        .opacity(shown.showStale ? 0.5 : 1)
     }
 }
 
