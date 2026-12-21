@@ -77,11 +77,21 @@ public final class NowPlayingCoordinator {
         guard Self.current === self else { return }
 
         let center = MPNowPlayingInfoCenter.default()
-        let nextTrackCommand = MPRemoteCommandCenter.shared().nextTrackCommand
+        let commandCenter = MPRemoteCommandCenter.shared()
+        let nextTrackCommand = commandCenter.nextTrackCommand
+        let transportCommands = [commandCenter.playCommand,
+                                 commandCenter.pauseCommand,
+                                 commandCenter.togglePlayPauseCommand] as [MPRemoteCommand]
 
-        guard let trackFetcher, let track = trackFetcher.currentTrack else {
+        // In server mode the phone makes no sound, so the system panel would only
+        // show a silent session (0:00, play glyph) above the Live Activity: treat
+        // the remote queue like "nothing playing".
+        guard let trackFetcher, trackFetcher.queueType == .local,
+              let track = trackFetcher.currentTrack
+        else {
             canHandleCommands.withLock { $0 = false }
             nextTrackCommand.isEnabled = false
+            for command in transportCommands { command.isEnabled = false }
             center.nowPlayingInfo = nil
             center.playbackState = .stopped
             return
@@ -89,6 +99,7 @@ public final class NowPlayingCoordinator {
         let hasPlayer = trackFetcher.audioPlayer.player != nil
         canHandleCommands.withLock { $0 = hasPlayer }
         nextTrackCommand.isEnabled = true
+        for command in transportCommands { command.isEnabled = true }
 
         let paused = isActiveQueuePaused
 
