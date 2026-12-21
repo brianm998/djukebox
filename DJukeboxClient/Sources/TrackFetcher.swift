@@ -569,6 +569,11 @@ public class TrackFetcher: ObservableObject {
 
     // Pure filter (no side effects) for a bound songs panel: an artist's tracks
     // on a specific album (nil album = the artist's singles).
+    // the downloaded file for a track, if it is cached locally
+    public func localFileURL(forHash sha1: String) -> URL? {
+        localTracks?.track(forHash: sha1)?.1
+    }
+
     public func tracks(forArtist artist: String, album: String?) -> [AudioTrack] {
         allTracks.filter { $0.Artist == artist && $0.Album == album }.sorted()
     }
