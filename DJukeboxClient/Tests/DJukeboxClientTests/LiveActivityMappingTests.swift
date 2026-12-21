@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import DJukeboxLiveActivityShared
 @testable import DJukeboxClient
 
 @MainActor
