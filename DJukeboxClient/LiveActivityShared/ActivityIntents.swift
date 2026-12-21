@@ -5,6 +5,7 @@ public protocol LiveActivityActionHandling: Sendable {
     func playPause() async
     func stop() async
     func setMode(local: Bool) async
+    func refresh() async
 }
 
 public enum LiveActivityActionRegistry {
@@ -34,6 +35,15 @@ public struct StopIntent: LiveActivityIntent {
     public init() {}
     public func perform() async throws -> some IntentResult {
         await LiveActivityActionRegistry.handler?.stop()
+        return .result()
+    }
+}
+
+public struct RefreshIntent: LiveActivityIntent {
+    public static var title: LocalizedStringResource { "Refresh" }
+    public init() {}
+    public func perform() async throws -> some IntentResult {
+        await LiveActivityActionRegistry.handler?.refresh()
         return .result()
     }
 }

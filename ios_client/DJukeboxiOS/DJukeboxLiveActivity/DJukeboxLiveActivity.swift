@@ -171,9 +171,12 @@ struct LockScreenView: View {
             .buttonStyle(.plain)
             .foregroundStyle(LAColor.neonCyan)
             if shown.showStale {
-                Text("Open DJukebox to refresh")
-                    .font(.caption2)
-                    .foregroundStyle(LAColor.warn)
+                Button(intent: RefreshIntent()) {
+                    Label("Refresh", systemImage: "arrow.clockwise")
+                        .font(.caption2)
+                        .foregroundStyle(LAColor.warn)
+                }
+                .buttonStyle(.plain)
             }
         }
         .padding(condensed ? 0 : 16)
