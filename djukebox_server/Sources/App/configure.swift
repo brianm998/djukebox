@@ -7,6 +7,9 @@ let trackFinder/*: TrackFinderType*/ = TrackFinder()
 
 let history = History()
 
+// the encoded body of GET /tracks, re-encoded only after the catalog changes
+let catalogCache = CatalogCache(trackFinder: trackFinder)
+
 // The persistent store of record for the track catalog and play history. Opened
 // eagerly here (file-scope `let`s initialise lazily on first access, and the
 // data dependency below guarantees the database is ready before any writer
