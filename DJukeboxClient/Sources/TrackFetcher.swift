@@ -756,6 +756,8 @@ public class TrackFetcher: ObservableObject {
                 try await server.setMasterGain(masterGainDB)
             } catch {
                 Log.w("could not set master volume: \(error)")
+                // don't leave the knob showing a level that wasn't saved
+                self.refreshMasterGain()
             }
         }
     }

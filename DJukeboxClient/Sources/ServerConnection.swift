@@ -48,8 +48,9 @@ public enum ServerConnectionError: Error {
     // reaches a networking call offline, replacing the opaque
     // URLError(.unsupportedURL) that a scheme-less empty URL used to produce.
     case notConnected
-    // The server answered with a non-2xx HTTP status.
-    case badStatus(Int)
+    // The server answered with a non-2xx HTTP status; `reason` is what it said
+    // went wrong, if it said. 401 means this device's token is no longer accepted.
+    case badStatus(Int, reason: String? = nil)
 }
 
 public struct ServerHistoryEntry: Codable, Equatable, Sendable {
@@ -89,9 +90,8 @@ public struct ServerVersionInfo: Decodable, Sendable, Equatable {
     public let version: String
 }
 
-// @unchecked Sendable: stored state is immutable (serverUrl / authHeaderValue are
-// `let`); networking is stateless URLSession work. Subclasses (ServerAudioPlayer)
-// add their own synchronization. See the client concurrency note in AsyncAudioPlayer.
+// @unchecked Sendable: stored state is immutable (all `let`); networking is
+// stateless URLSession work. Subclasses (ServerAudioPlayer) add their own synchronization. See the client concurrency note in AsyncAudioPlayer.
 public class ServerConnection: ObservableObject, ServerType, @unchecked Sendable {
     
     let serverUrl: String
@@ -101,83 +101,79 @@ public class ServerConnection: ObservableObject, ServerType, @unchecked Sendable
 
     public var hasServer: Bool { return !serverUrl.isEmpty }
 
+    private let session: URLSession
+    // called for every request the server answers with 401
+    private let onUnauthorized: (@Sendable () -> Void)?
+
     // The bearer token IS the credential now (no client-side hashing). For a
     // loopback connection on the same machine as the daemon, the server trusts the
     // peer regardless of the token, so a placeholder like "local" is fine and keeps
     // the streaming path (/stream/<token>/<sha1>) well-formed.
-    public init(toUrl url: String, withToken token: String) {
+    public init(toUrl url: String, withToken token: String,
+                session: URLSession = .shared,
+                onUnauthorized: (@Sendable () -> Void)? = nil)
+    {
         self.serverUrl = url
         self.authHeaderValue = token
+        self.session = session
+        self.onUnauthorized = onUnauthorized
+    }
+
+    private func makeRequest(path: String, method: String = "GET",
+                             timeout: TimeInterval = 60.0) throws -> URLRequest
+    {
+        guard hasServer else { throw ServerConnectionError.notConnected }
+        guard let url = URL(string: "\(serverUrl)/\(path)") else {
+            throw URLError(.badURL)
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.setValue(authHeaderValue, forHTTPHeaderField: "Authorization")
+        request.timeoutInterval = timeout
+        return request
+    }
+
+    // Every request goes through here: an HTTP error is not a thrown URLSession
+    // error, so anything but a 2xx answer is made into one.
+    private func send(_ request: URLRequest) async throws -> Data {
+        let (data, response) = try await session.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else {
+            if status == 401 { onUnauthorized?() }
+            // the server's errors are {"error": true, "reason": "..."}
+            struct ErrorBody: Decodable { let reason: String }
+            let reason = (try? JSONDecoder().decode(ErrorBody.self, from: data))?.reason
+            throw ServerConnectionError.badStatus(status, reason: reason)
+        }
+        return data
     }
 
     internal func request(path: String) async throws {
-        guard hasServer else { throw ServerConnectionError.notConnected }
-        guard let url = URL(string: "\(serverUrl)/\(path)") else {
-            throw URLError(.badURL)
-        }
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.setValue(authHeaderValue, forHTTPHeaderField: "Authorization")
-        request.timeoutInterval = 60.0
-
-        _ = try await URLSession.shared.data(for: request)
+        _ = try await send(makeRequest(path: path))
     }
 
-    @discardableResult
-    internal func post(body: Data, toPath path: String) async throws -> URLResponse {
-        guard hasServer else { throw ServerConnectionError.notConnected }
-        guard let url = URL(string: "\(serverUrl)/\(path)") else {
-            throw URLError(.badURL)
-        }
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue(authHeaderValue, forHTTPHeaderField: "Authorization")
+    internal func post(body: Data, toPath path: String) async throws {
+        var request = try makeRequest(path: path, method: "POST")
         request.setValue("application/json", forHTTPHeaderField: "content-type")
-        request.timeoutInterval = 60.0
         request.httpBody = body
-
-        let (_, response) = try await URLSession.shared.data(for: request)
-        return response
+        _ = try await send(request)
     }
 
     internal func requestJson<T>(atPath path: String) async throws -> T where T: Decodable {
-        guard hasServer else { throw ServerConnectionError.notConnected }
         let urlPath = path.replacingOccurrences(of: " ", with: "%20")
-        guard let url = URL(string: "\(serverUrl)/\(urlPath)") else {
-            throw URLError(.badURL)
-        }
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        request.setValue(authHeaderValue, forHTTPHeaderField:"Authorization")
-        request.timeoutInterval = 60.0
-
-        let (data, _) = try await URLSession.shared.data(for: request)
+        let data = try await send(makeRequest(path: urlPath))
         return try JSONDecoder().decode(T.self, from: data)
     }
 
-    // A server too old to have /version answers 404, whose body fails to decode.
+    // A server too old to have /version answers 404.
     public func serverVersion() async throws -> ServerVersionInfo {
-        guard hasServer else { throw ServerConnectionError.notConnected }
-        guard let url = URL(string: "\(serverUrl)/version") else {
-            throw URLError(.badURL)
-        }
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 8.0
-
-        let (data, _) = try await URLSession.shared.data(for: request)
+        let data = try await send(makeRequest(path: "version", timeout: 8.0))
         return try JSONDecoder().decode(ServerVersionInfo.self, from: data)
     }
 
     public func post(history: ServerHistoryEntry) async throws {
-        let encoder = JSONEncoder()
-        let jsonString = try encoder.encode(history)
-        let response = try await self.post(body: jsonString, toPath: "history")
-        // an HTTP error is not a thrown URLSession error, but the entry was not
-        // recorded: the caller must keep it
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard (200..<300).contains(status) else {
-            throw ServerConnectionError.badStatus(status)
-        }
+        let body = try JSONEncoder().encode(history)
+        try await self.post(body: body, toPath: "history")
     }
 
     // MARK: - live activity push tokens
@@ -187,27 +183,18 @@ public class ServerConnection: ObservableObject, ServerType, @unchecked Sendable
     public func registerLiveActivityToken(activityId: String, token: String) async throws {
         struct Body: Encodable { let activityId: String; let token: String }
         let body = try JSONEncoder().encode(Body(activityId: activityId, token: token))
-        let response = try await self.post(body: body, toPath: "liveactivity/token")
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard (200..<300).contains(status) else { throw ServerConnectionError.badStatus(status) }
+        try await self.post(body: body, toPath: "liveactivity/token")
     }
 
     // DELETE /liveactivity/token/:activityId
     public func deleteLiveActivityToken(activityId: String) async throws {
-        guard hasServer else { throw ServerConnectionError.notConnected }
         var allowed = CharacterSet.urlPathAllowed
         allowed.remove(charactersIn: "/")
-        guard let escaped = activityId.addingPercentEncoding(withAllowedCharacters: allowed),
-              let url = URL(string: "\(serverUrl)/liveactivity/token/\(escaped)") else {
+        guard let escaped = activityId.addingPercentEncoding(withAllowedCharacters: allowed) else {
             throw URLError(.badURL)
         }
-        var request = URLRequest(url: url)
-        request.httpMethod = "DELETE"
-        request.setValue(authHeaderValue, forHTTPHeaderField: "Authorization")
-        request.timeoutInterval = 30.0
-        let (_, response) = try await URLSession.shared.data(for: request)
-        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard (200..<300).contains(status) else { throw ServerConnectionError.badStatus(status) }
+        _ = try await send(makeRequest(path: "liveactivity/token/\(escaped)",
+                                       method: "DELETE", timeout: 30.0))
     }
 
     public func listTracks() async throws -> [AudioTrack] {
