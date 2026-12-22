@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import os
 import DJukeboxCommon
@@ -7,13 +8,22 @@ public protocol LocalTrackType: TrackFinderType {
     func clearLocalStore()
     var downloadedTracks: [AudioTrack] { get }
     var downloadedTrackMap: [String: AudioTrack] { get }
+    // the server's track list, for filling in rows rebuilt from bare files
+    @MainActor func adoptMetadata(from tracks: [AudioTrack])
+}
+
+public extension LocalTrackType {
+    @MainActor func adoptMetadata(from tracks: [AudioTrack]) {}
 }
 
 // allow keeping some tracks locally for offline access.
-// The downloaded audio files live in Caches/AudioTracks/<sha1>.mp3 and the full
-// track metadata for each is persisted in a local SQLite database
-// (local_tracks.sqlite3) alongside them. The metadata is exactly what the server
-// transferred for the file; no play history is stored locally.
+// The downloaded audio files live in
+// Library/Application Support/DJukebox/AudioTracks/<sha1>.mp3 (not Caches, which
+// iOS may empty; excluded from backup) and the full track metadata for each is
+// persisted in a local SQLite database (local_tracks.sqlite3) alongside them.
+// The metadata is exactly what the server transferred for the file, except for
+// rows rebuilt from a file that had none; those have an empty Filename until the
+// server's track list replaces them.
 // @unchecked Sendable: implements LocalTrackType (refining the non-isolated
 // TrackFinderType), so it can't be @MainActor. Downloads and the metadata store are
 // serialized through the download completion path. The in-memory catalog is read
@@ -21,17 +31,16 @@ public protocol LocalTrackType: TrackFinderType {
 // concurrency note in AsyncAudioPlayer.
 public class LocalTracks: LocalCache, LocalTrackType, @unchecked Sendable {
 
-    private static var defaultCacheDir: URL? {
-        return LocalCache.urlForLibrary(appending: ["Caches", "AudioTracks"])
+    // moves an older install's library out of Caches on the way
+    private static func migratedDirectory() -> URL? {
+        guard let libDir = LocalCache.libDir else { return nil }
+        return LocalCache.migrateDirectory(
+          from: libDir.appendingPathComponent("Caches/AudioTracks", isDirectory: true),
+          to: libDir.appendingPathComponent("Application Support/DJukebox/AudioTracks",
+                                            isDirectory: true))
     }
 
-    private static var defaultDatabaseURL: URL? {
-        return defaultCacheDir?.appendingPathComponent("local_tracks").appendingPathExtension("sqlite3")
-    }
-
-    private var cacheDir: URL? {
-        return Self.defaultCacheDir
-    }
+    private let cacheDir: URL?
 
     // legacy metadata manifest, migrated into the database once on first launch
     private var tracksJsonURL: URL? {
@@ -61,34 +70,33 @@ public class LocalTracks: LocalCache, LocalTrackType, @unchecked Sendable {
     // in here must survive the apply step — its file was just written.
     private var keptDuringReconcile = Set<String>()
     private var reconcilePending = true
+    // for tests to wait on
+    private(set) var reconcileTask: Task<Void, Never>?
 
     public convenience init(trackFinder: TrackCatalog) {
-        self.init(trackFinder: trackFinder,
-                  databaseURL: Self.defaultDatabaseURL,
-                  scanDisk: true)
+        self.init(trackFinder: trackFinder, directory: Self.migratedDirectory())
     }
 
-    // Tests pass a nil databaseURL and scanDisk false, which leaves the real
-    // Caches directory alone (no legacy migration, no reconcile scan).
-    init(trackFinder: TrackCatalog, databaseURL: URL?, scanDisk: Bool) {
+    // Tests pass a temporary directory, or nil to stay off the disk entirely.
+    init(trackFinder: TrackCatalog, directory: URL?) {
         self.trackFinder = trackFinder
+        self.cacheDir = directory
         super.init()
-        if let databaseURL {
-            self.db = LocalDatabase(path: databaseURL.path)
-        }
+        guard let directory else { return }
+        LocalCache.excludeFromBackup(directory)
+        self.db = LocalDatabase(path: directory.appendingPathComponent(LocalCache.databaseName).path)
         let stored = self.db?.allTracks() ?? []
         self.catalog.withLock { $0.tracks = stored }
         self.sanitizeDownloadedTracks()
-        if scanDisk {
-            self.migrateLegacyTracksJsonIfNeeded()
-            self.reconcileWithDownloadedFiles()
-        }
+        self.migrateLegacyTracksJsonIfNeeded()
+        self.reconcileWithDownloadedFiles()
     }
 
     // The SQLite catalog is only an index of what we've downloaded; the audio files
-    // are the source of truth. They drift apart in two ways: iOS reclaims
-    // Library/Caches under storage pressure (deleting the .mp3 while the row
-    // survives), and a past download bug saved HTTP error bodies as <sha1>.mp3 (a
+    // are the source of truth. They drift apart in several ways: a file can be
+    // gone while its row survives (older installs kept them in Library/Caches,
+    // which iOS reclaims), the database can be lost while the files survive (so
+    // rows are rebuilt for those), and a past download bug saved HTTP error bodies as <sha1>.mp3 (a
     // "present" file that isn't audio). Either way offline mode listed tracks that
     // don't really exist. Keep only rows whose file is genuinely an audio file,
     // prune the rest, and delete any bogus placeholder so the catalog self-heals.
@@ -102,7 +110,7 @@ public class LocalTracks: LocalCache, LocalTrackType, @unchecked Sendable {
     // the catalog already had before this launch.
     private func reconcileWithDownloadedFiles() {
         let snapshot = self.downloadedTracks
-        Task.detached(priority: .utility) { [weak self] in
+        self.reconcileTask = Task.detached(priority: .utility) { [weak self] in
             guard let self else { return }
             var presentCount = 0
             var drop: [String] = []
@@ -127,14 +135,36 @@ public class LocalTracks: LocalCache, LocalTrackType, @unchecked Sendable {
                 }
             }
             Log.i("local catalog reconcile: \(snapshot.count) rows, \(presentCount) valid audio, \(drop.count) missing/invalid")
+
+            let known = Set(snapshot.map { $0.SHA1 })
+            var found: [AudioTrack] = []
+            for (sha1, url) in self.audioFiles() where !known.contains(sha1) {
+                if self.isLikelyAudioFile(atPath: url.path) {
+                    found.append(await Self.recoveredTrack(sha1: sha1, url: url))
+                }
+            }
+            if !found.isEmpty { Log.i("rebuilding rows for \(found.count) files that had none") }
+            let recovered = found
             // decide AND apply the drop on the main actor, serialized with
             // keepLocal's upsert/append: a track re-downloaded mid-scan is in
             // keptDuringReconcile and must not have its fresh row deleted
             await MainActor.run {
                 let dropSet = Set(drop).subtracting(self.keptDuringReconcile)
                 self.keptDuringReconcile.removeAll()
+                // a file may have been downloaded or cleared since the scan saw it
+                let current = self.downloadedTrackMap
+                let additions: [AudioTrack] = recovered.compactMap { track in
+                    guard current[track.SHA1] == nil,
+                          let url = self.cacheDirURL(forFilename: track.SHA1, withExtention: "mp3"),
+                          FileManager.default.fileExists(atPath: url.path)
+                    else { return nil }
+                    // the server list may already be in; it beats the file's tags
+                    return self.fetcher?.trackMap[track.SHA1] ?? track
+                }
                 self.reconcilePending = false
-                guard !dropSet.isEmpty else { return }
+                guard !dropSet.isEmpty || !additions.isEmpty else { return }
+                self.db?.upsert(additions)
+                for track in additions { self.insertDownloaded(track) }
                 self.db?.delete(shas: Array(dropSet))
                 self.catalog.withLock { $0.tracks.removeAll { dropSet.contains($0.SHA1) } }
                 self.sanitizeDownloadedTracks()
@@ -151,6 +181,56 @@ public class LocalTracks: LocalCache, LocalTrackType, @unchecked Sendable {
                 }
             }
         }
+    }
+
+    private func audioFiles() -> [(sha1: String, url: URL)] {
+        guard let cacheDir = self.cacheDir,
+              let names = try? FileManager.default.contentsOfDirectory(atPath: cacheDir.path)
+        else { return [] }
+        return names.filter { $0.hasSuffix(".mp3") }.map {
+            (sha1: String($0.dropLast(4)), url: cacheDir.appendingPathComponent($0))
+        }
+    }
+
+    // What the file itself says about a track whose row was lost.
+    private static func recoveredTrack(sha1: String, url: URL) async -> AudioTrack {
+        let asset = AVURLAsset(url: url)
+        let common = (try? await asset.load(.commonMetadata)) ?? []
+        let all = (try? await asset.load(.metadata)) ?? []
+        func string(_ identifier: AVMetadataIdentifier, in items: [AVMetadataItem]) async -> String? {
+            guard let item = AVMetadataItem.metadataItems(from: items,
+                                                          filteredByIdentifier: identifier).first,
+                  let value = try? await item.load(.stringValue), !value.isEmpty
+            else { return nil }
+            return value
+        }
+        var duration: String?
+        if let seconds = try? await asset.load(.duration).seconds,
+           seconds.isFinite, seconds > 0, seconds < Double(Int32.max)
+        {
+            let total = Int(seconds.rounded())
+            duration = String(format: "%d:%02d:%02d", total / 3600, total / 60 % 60, total % 60)
+        }
+        let artist = await string(.commonIdentifierArtist, in: common) ?? "Unknown Artist"
+        return AudioTrack(
+          Credit: artist, Artist: artist,
+          Album: await string(.commonIdentifierAlbumName, in: common),
+          Conductor: nil,
+          Title: await string(.commonIdentifierTitle, in: common) ?? "Unknown Title",
+          Filename: "", SHA1: sha1, Duration: duration,
+          AudioBitrate: nil, SampleRate: nil,
+          TrackNumber: await string(.id3MetadataTrackNumber, in: all),
+          Genre: await string(.id3MetadataContentType, in: all),
+          Year: nil, OriginalDate: nil)
+    }
+
+    @MainActor
+    public func adoptMetadata(from tracks: [AudioTrack]) {
+        let current = self.downloadedTrackMap
+        let better = tracks.filter { !$0.Filename.isEmpty && current[$0.SHA1]?.Filename.isEmpty == true }
+        guard !better.isEmpty else { return }
+        self.db?.upsert(better)
+        for track in better { self.insertDownloaded(track) }
     }
 
     // Cheaply decide whether a cached file is really audio by sniffing its first
