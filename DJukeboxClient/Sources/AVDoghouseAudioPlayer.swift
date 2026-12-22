@@ -524,15 +524,17 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
 
             // resolve the played track from the finished item itself (we drop it
             // from trackMap just below, and playingTrack can't be trusted here).
-            if let finished = finishedBox.value,
-               let hash = self.trackMap[finished]
-            {
-                self.forgetFailures()
-                do {
-                    try self.historyWriter.writePlay(of: hash, at: Date())
-                } catch {
-                    Log.d("coudn't write history: \(error)")
-                }
+            // Other players' items post here too, and theirs must not advance
+            // this queue: it may be held, or waiting to hear that its own item
+            // failed.
+            guard let finished = finishedBox.value,
+                  let hash = self.trackMap[finished]
+            else { return }
+            self.forgetFailures()
+            do {
+                try self.historyWriter.writePlay(of: hash, at: Date())
+            } catch {
+                Log.d("coudn't write history: \(error)")
             }
 
             // Drop the finished item ourselves. An AVQueuePlayer only removes an
@@ -542,10 +544,8 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
             // the isEmpty guard below never fire, so the queue never auto-advanced
             // and local/offline playback stopped dead after one track. Its gain tap
             // is torn down with it and nothing looks up a played item again.
-            if let finished = finishedBox.value {
-                self.player.remove(finished)
-                self.forget(finished)
-            }
+            self.player.remove(finished)
+            self.forget(finished)
 
             // Now refill from the doghouse queue — unless a play() already slipped
             // an item in during the finish-to-hop gap (then it's already playing
@@ -598,10 +598,15 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         player.remove(item)
         forget(item)
 
-        guard player.items().isEmpty else { return }
+        let keep = isStream && !PlaybackFailure.isBadTrack(error)
+        guard player.items().isEmpty else {
+            // something else got loaded first; still don't lose the stream
+            if keep { trackQueue.insert(hash, at: 0) }
+            return
+        }
         seekTime = nil   // any pending seek was meant for the failed track
 
-        if isStream && !PlaybackFailure.isBadTrack(error) {
+        if keep {
             hold(hash, problem: .serverUnreachable, at: position)
             return
         }

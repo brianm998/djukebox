@@ -116,6 +116,24 @@ struct AVDoghouseAudioPlayerQueueTests {
         #expect(doghouse.trackQueue == ["a", "d", "c"])
     }
 
+    @Test func anotherPlayersFinishedItemLeavesTheQueueAlone() async throws {
+        let catalog = TrackCatalog(serverURL: "", authHeaderValue: "local")
+        catalog.setLocalTracks(FakeLocalTracks(["a": URL(fileURLWithPath: "/tmp/a.mp3")]))
+        let player = AVDoghouseAudioPlayer(trackFinder: catalog,
+                                           historyWriter: FakeHistoryWriter())
+        player.isPaused = true
+        player.trackQueue = ["a"]
+
+        NotificationCenter.default.post(
+            name: .AVPlayerItemDidPlayToEndTime,
+            object: AVPlayerItem(url: URL(fileURLWithPath: "/tmp/other.mp3")))
+        try await Task.sleep(for: .milliseconds(200))
+
+        #expect(player.trackQueue == ["a"])
+        #expect(player.player.items().isEmpty)
+        #expect(player.isPaused)
+    }
+
     // nothing listens on port 1, so every stream is refused
     private func makeRefused(_ hashes: [String],
                              serverIsReachable: (@Sendable () async -> Bool)? = nil)
