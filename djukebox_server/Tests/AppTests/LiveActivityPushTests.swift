@@ -17,18 +17,30 @@ private final class FakeSender: LiveActivityPushSending, @unchecked Sendable {
     private let lock = NSLock()
     private var _sent: [(push: LiveActivityPush, token: String)] = []
     var invalidTokens: Set<String> = []
+    /// How many of the next sends to a token fail.
+    var failures: [String: Int] = [:]
 
     var sent: [(push: LiveActivityPush, token: String)] {
         lock.withLock { _sent }
     }
 
     func send(_ push: LiveActivityPush, to token: String) async -> LiveActivityPushOutcome {
-        let invalid = lock.withLock { () -> Bool in
+        lock.withLock { () -> LiveActivityPushOutcome in
             _sent.append((push, token))
-            return invalidTokens.contains(token)
+            if let left = failures[token], left > 0 {
+                failures[token] = left - 1
+                return .failed("network down")
+            }
+            return invalidTokens.contains(token) ? .tokenInvalid : .sent
         }
-        return invalid ? .tokenInvalid : .sent
     }
+}
+
+private final class FakeClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var time = ContinuousClock.now
+    var now: ContinuousClock.Instant { lock.withLock { time } }
+    func advance(_ by: Duration) { lock.withLock { time = time.advanced(by: by) } }
 }
 
 final class LiveActivityPushTests: XCTestCase {
@@ -126,6 +138,80 @@ final class LiveActivityPushTests: XCTestCase {
         await pusher.tick()
         XCTAssertEqual(sender.sent.count, 5)
         XCTAssertFalse(try XCTUnwrap(sender.sent.last).push.state.hasTrack)
+    }
+
+    private func makeRetryFixture() throws
+        -> (JukeboxDatabase, FakeAudioPlayer, FakeSender, FakeClock, LiveActivityPusher)
+    {
+        let database = try makeDatabase()
+        for (id, token) in [("act-1", "t1"), ("act-2", "t2")] {
+            try database.upsertLiveActivityToken(deviceId: "d", activityId: id, token: token, at: 1)
+        }
+        let player = FakeAudioPlayer()
+        player.playingTrack = StubTrack(Title: "A", SHA1: "a", timeInterval: 100)
+        let sender = FakeSender()
+        let clock = FakeClock()
+        let pusher = LiveActivityPusher(
+            sender: sender, database: database,
+            signature: { PlaybackSignature(player: player) },
+            content: { liveActivityContentState(player: player, lookup: { _ in nil }) },
+            clock: { clock.now })
+        return (database, player, sender, clock, pusher)
+    }
+
+    func testFailedPushIsDeliveredOnALaterTick() async throws {
+        let (database, player, sender, clock, pusher) = try makeRetryFixture()
+        await pusher.tick()                       // baseline
+        sender.failures = ["t1": 1]
+        player.isPaused = true
+        await pusher.tick()
+        XCTAssertEqual(sender.sent.count, 2)
+        await pusher.tick()                       // not due yet
+        XCTAssertEqual(sender.sent.count, 2)
+
+        // the token rotates while the retry is waiting
+        try database.upsertLiveActivityToken(deviceId: "d", activityId: "act-1", token: "t3", at: 2)
+        clock.advance(.seconds(1))
+        await pusher.tick()
+        XCTAssertEqual(sender.sent.map(\.token).suffix(1), ["t3"])
+        XCTAssertEqual(sender.sent.count, 3)      // only the failed one
+        XCTAssertEqual(sender.sent.last?.push.priority, 10)
+        XCTAssertEqual(sender.sent.last?.push.state.isPlaying, false)
+
+        clock.advance(.seconds(100))
+        await pusher.tick()                       // delivered: nothing left
+        XCTAssertEqual(sender.sent.count, 3)
+    }
+
+    func testRetriesAreLimitedAndAChangeStartsOver() async throws {
+        let (_, player, sender, clock, pusher) = try makeRetryFixture()
+        await pusher.tick()
+        sender.failures = ["t1": 1000]
+        player.isPaused = true
+        await pusher.tick()
+        for _ in 0..<20 {
+            clock.advance(.seconds(60))
+            await pusher.tick()
+        }
+        let limit = 1 + LiveActivityPusher.retryDelays.count
+        XCTAssertEqual(sender.sent.filter { $0.token == "t1" }.count, limit)
+
+        player.trackQueue = ["b"]
+        await pusher.tick()
+        clock.advance(.seconds(1))
+        await pusher.tick()
+        XCTAssertEqual(sender.sent.filter { $0.token == "t1" }.count, limit + 2)
+    }
+
+    func testUnknownAPNsEnvironmentMeansSandbox() {
+        let base = ["DJUKEBOX_APNS_KEY_FILE": "/k.p8",
+                    "DJUKEBOX_APNS_KEY_ID": "K",
+                    "DJUKEBOX_APNS_TEAM_ID": "T"]
+        for (name, expected) in [("prod", APNSSettings.Environment.sandbox),
+                                 ("Production", .production)] {
+            let env = base.merging(["DJUKEBOX_APNS_ENV": name]) { _, new in new }
+            XCTAssertEqual(APNSSettings(environment: env)?.environment, expected)
+        }
     }
 
     func testTokenStoreUpsertAndDelete() throws {

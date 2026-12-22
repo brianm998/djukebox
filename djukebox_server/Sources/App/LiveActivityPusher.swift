@@ -30,7 +30,12 @@ struct APNSSettings: Equatable, Sendable {
         self.keyFile = keyFile
         self.keyId = keyId
         self.teamId = teamId
-        self.environment = value("DJUKEBOX_APNS_ENV").flatMap { Environment(rawValue: $0.lowercased()) } ?? .sandbox
+        let name = value("DJUKEBOX_APNS_ENV")
+        let parsed = name.flatMap { Environment(rawValue: $0.lowercased()) }
+        if let name, parsed == nil {
+            Log.w("live activity: unknown DJUKEBOX_APNS_ENV '\(name)' (want sandbox or production), using sandbox")
+        }
+        self.environment = parsed ?? .sandbox
         self.bundleId = value("DJUKEBOX_APNS_BUNDLE_ID") ?? Self.defaultBundleId
     }
 
@@ -67,24 +72,40 @@ func makeLiveActivityEncoder() -> JSONEncoder { JSONEncoder() }
 // MARK: - pusher
 
 /// Watches the playback signature and sends one update push to every registered
-/// token whenever it changes. The first check only records a baseline.
+/// token whenever it changes. The first check only records a baseline. A failed
+/// send is retried on later checks, with the newest state, a limited number of
+/// times; the next change starts the count again.
 actor LiveActivityPusher {
     private let sender: any LiveActivityPushSending
     private let database: JukeboxDatabase
     private let signature: @Sendable () -> PlaybackSignature
     private let content: @Sendable () -> DJukeboxActivityContentState
+    private let clock: @Sendable () -> ContinuousClock.Instant
     private var last: PlaybackSignature?
+
+    /// A send that failed, waiting to be tried again.
+    private struct Retry {
+        let attempt: Int
+        let priority: Int
+        let due: ContinuousClock.Instant
+    }
+    // by activity id, so a rotated token gets the retry
+    private var retries: [String: Retry] = [:]
+    /// The wait before each retry; about a minute in all.
+    static let retryDelays: [Duration] = [1, 2, 4, 8, 16, 32].map { .seconds($0) }
     private var task: Task<Void, Never>?
 
     init(sender: any LiveActivityPushSending,
          database: JukeboxDatabase,
          signature: @escaping @Sendable () -> PlaybackSignature = { PlaybackSignature(player: audioPlayer) },
-         content: @escaping @Sendable () -> DJukeboxActivityContentState = { liveActivityContentState() })
+         content: @escaping @Sendable () -> DJukeboxActivityContentState = { liveActivityContentState() },
+         clock: @escaping @Sendable () -> ContinuousClock.Instant = { ContinuousClock.now })
     {
         self.sender = sender
         self.database = database
         self.signature = signature
         self.content = content
+        self.clock = clock
     }
 
     /// Checks ~5 times a second until stopped.
@@ -104,31 +125,54 @@ actor LiveActivityPusher {
         task = nil
     }
 
-    /// One check; pushes if the signature changed since the previous one.
+    /// One check; pushes if the signature changed since the previous one, or a
+    /// failed send is due for another try.
     func tick() async {
         let now = signature()
         guard let previous = last else { last = now; return }
-        guard now != previous else { return }
-        last = now
+        let changed = now != previous
+        let time = clock()
+        guard changed || retries.values.contains(where: { $0.due <= time }) else { return }
 
+        // `last` only moves once the tokens are in hand, so a failed load is
+        // tried again on the next check.
         let rows: [JukeboxDatabase.LiveActivityTokenRow]
         do { rows = try database.liveActivityTokens() } catch {
             Log.w("live activity: could not load tokens: \(error)")
             return
         }
-        guard !rows.isEmpty else { return }
+        last = now
+        let registered = Set(rows.map(\.activityId))
+        retries = retries.filter { registered.contains($0.key) }
+        let targets = changed ? rows : rows.filter { row in
+            retries[row.activityId].map { $0.due <= time } ?? false
+        }
+        guard !targets.isEmpty else { return }
 
         let state = content()
-        let push = LiveActivityPush(state: state, staleDate: state.staleDate,
-                                    priority: now.playbackChanged(from: previous) ? 10 : 5)
-        for row in rows {
+        let priority = changed ? (now.playbackChanged(from: previous) ? 10 : 5) : 5
+        for row in targets {
+            let pending = retries[row.activityId]
+            // a token still owed an immediate update keeps that priority
+            let push = LiveActivityPush(state: state, staleDate: state.staleDate,
+                                        priority: max(priority, pending?.priority ?? priority))
             switch await sender.send(push, to: row.token) {
-            case .sent: break
+            case .sent:
+                retries[row.activityId] = nil
             case .tokenInvalid:
+                retries[row.activityId] = nil
                 Log.i("live activity: dropping dead token for activity \(row.activityId)")
                 try? database.deleteLiveActivityTokens(token: row.token)
             case .failed(let why):
                 Log.w("live activity: push failed: \(why)")
+                let attempt = changed ? 0 : pending?.attempt ?? 0
+                if attempt < Self.retryDelays.count {
+                    retries[row.activityId] = Retry(attempt: attempt + 1, priority: push.priority,
+                                                    due: clock().advanced(by: Self.retryDelays[attempt]))
+                } else {
+                    retries[row.activityId] = nil
+                    Log.w("live activity: giving up on activity \(row.activityId) until the next change")
+                }
             }
         }
     }
