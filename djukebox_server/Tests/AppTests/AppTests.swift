@@ -686,6 +686,23 @@ final class AppTests: XCTestCase {
         }
     }
 
+    // the body is what the client sends; see ServerQueueStateTests
+    func testPlayListQueuesInOrderOrNotAtAll() async throws {
+        try await withApp(loopback: true) { tester, player in
+            let hashes = (0..<20).map { _ in UUID().uuidString }
+            self.setCatalog(hashes.map { self.catalogTrack($0, credit: "C", artist: "A") })
+
+            let unknown = try await self.send(tester, .POST, "play",
+                                              body: hashes + ["no-such-track"])
+            XCTAssertEqual(unknown.status, .unprocessableEntity)
+            XCTAssertEqual(player.trackQueue, [])
+
+            let res = try await self.send(tester, .POST, "play", body: hashes)
+            XCTAssertEqual(res.status, .ok)
+            XCTAssertEqual(player.trackQueue, hashes)
+        }
+    }
+
     // the path is what the client sends; see ServerAudioPlayerPathTests
     func testRandomPicksFindArtistWithEscapedName() async throws {
         try await withApp(loopback: true) { tester, _ in

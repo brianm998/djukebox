@@ -49,12 +49,17 @@ public protocol AsyncAudioPlayerType {
     // AudioPlayerType.setMasterGain(decibels:reapply:).
     func setMasterGain(decibels: Double, reapply: Bool)
 
+    // Called with every queue shown for this player, pushed or fetched. Only the
+    // server's player needs it: its state can be changed from elsewhere.
+    func noteQueue(_ queue: PlayingQueue)
+
     // Why the queue has stopped by itself, to show the user; nil if it hasn't.
     var playbackProblem: PlaybackProblem? { get }
 }
 
 public extension AsyncAudioPlayerType {
     var playbackProblem: PlaybackProblem? { nil }
+    func noteQueue(_ queue: PlayingQueue) { }
     func setLivePlaybackGain(decibels: Double) { }
     func setMasterGain(decibels: Double, reapply: Bool) { }
 }

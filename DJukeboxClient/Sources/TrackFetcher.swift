@@ -633,6 +633,7 @@ public class TrackFetcher: ObservableObject {
     }
 
     func update(playingQueue: PlayingQueue) {
+        self.audioPlayer.player?.noteQueue(playingQueue)
         self.playingQueueUpdates.send(playingQueue)
         // only publish what changed: this runs every second, paused or not
         let problem = self.audioPlayer.player?.playbackProblem

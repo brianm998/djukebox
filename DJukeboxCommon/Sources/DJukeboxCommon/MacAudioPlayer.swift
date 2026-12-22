@@ -201,6 +201,12 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
         dispatchQueue.async { [weak self] in self?.serviceQueue() }
     }
 
+    public func play(sha1Hashes: [String]) {
+        // one locked append, so another request can't land in the middle
+        stateLock.withLock { $0.trackQueue.append(contentsOf: sha1Hashes) }
+        dispatchQueue.async { [weak self] in self?.serviceQueue() }
+    }
+
     // skips the currently playing song, removing it from the playlist
     public func skip() {
         dispatchQueue.async { [weak self] in

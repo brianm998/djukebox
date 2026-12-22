@@ -84,8 +84,8 @@ public final class AudioLevelMonitor: ObservableObject {
     // False when the loop has nothing left to do.
     private func tick() -> Bool {
         let isRemote = (trackFetcher?.queueType == .remote)
-        // ServerAudioPlayer.isPaused is a cache the server pushes never update,
-        // so only the on-device player is asked directly
+        // in remote mode the queue carries the server's state; the on-device
+        // player is also asked directly
         let playing = Self.isPlaying(trackFetcher?.playingQueue)
             && (isRemote || trackFetcher?.audioPlayer.isPaused == false)
 

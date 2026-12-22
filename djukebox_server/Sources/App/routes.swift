@@ -336,6 +336,18 @@ func playerRoutes(_ protected: any RoutesBuilder) throws {
         }
     }
 
+    // Queue a list of tracks in order. All of them or, when any is unknown, none.
+    // curl -H Authorization:<token> -H 'content-type: application/json' -d '["<sha1>","<sha1>"]' localhost:8080/play
+    protected.on(.POST, "play", body: .collect(maxSize: "4mb")) { req -> Response in
+        let hashes = try req.content.decode([String].self)
+        guard hashes.allSatisfy({ trackFinder.track(forHash: $0) != nil }) else {
+            // not 404: clients take that to mean a server without this route
+            throw Abort(.unprocessableEntity, reason: "unknown track")
+        }
+        audioPlayer.play(sha1Hashes: hashes)
+        return Response(status: .ok)
+    }
+
     // Play a randomly selected track.
     // curl -H Authorization:<token> localhost:8080/rand
     protected.get("rand") { req -> AudioTrack in
