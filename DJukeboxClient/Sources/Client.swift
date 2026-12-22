@@ -101,7 +101,19 @@ public class Client {
     
 
     @MainActor
-    public init(serverURL: String, token: String, initialQueueType initialQueue: PlayingQueueType = .local, restoring state: RuntimeState? = nil) {
+    public convenience init(serverURL: String, token: String, initialQueueType initialQueue: PlayingQueueType = .local, restoring state: RuntimeState? = nil) {
+        self.init(serverURL: serverURL, token: token, initialQueueType: initialQueue, restoring: state,
+                  makeLocalTracks: { LocalTracks(trackFinder: $0) })
+    }
+
+    // Tests pass a LocalTracks that stays out of the real Caches directory.
+    @MainActor
+    init(serverURL: String,
+         token: String,
+         initialQueueType initialQueue: PlayingQueueType,
+         restoring state: RuntimeState?,
+         makeLocalTracks: (TrackCatalog) -> LocalTracks)
+    {
         // the server connection for tracks and history
         self.serverConnection = ServerConnection(toUrl: serverURL, withToken: token)
 
@@ -115,7 +127,7 @@ public class Client {
         // refreshTracks() via its didSet, which needs localTracks in place when
         // restoring offline mode. (An explicit refreshTracks() used to follow as
         // a workaround, fetching the whole catalog from the server a second time.)
-        let localTracks = LocalTracks(trackFinder: self.trackFetcher.catalog)
+        let localTracks = makeLocalTracks(self.trackFetcher.catalog)
         localTracks.fetcher = fetcher
         trackFetcher.localTracks = localTracks
 

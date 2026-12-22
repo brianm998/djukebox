@@ -813,30 +813,15 @@ extension TrackFetcher {
         localTracks?.clearLocalStore()
     }
 
-    public func cache(tracks: [AudioTrack]) {
-        Task {
-            await self.cacheSequentially(tracks: tracks)
-        }
-    }
-
-    func cacheSequentially(tracks: [AudioTrack]) async {
-        guard localTracks != nil else {
+    // The returned task finishes when the downloads do; it doesn't retain this
+    // fetcher. Nil if there is no local store.
+    @discardableResult
+    public func cache(tracks: [AudioTrack]) -> Task<Void, Never>? {
+        guard let localTracks else {
             Log.w("cannot cache \(tracks.count) tracks: no local store")
-            return
+            return nil
         }
-        for track in tracks {
-            Log.d("caching track \(track.SHA1)")
-            _ = await withCheckedContinuation { continuation in
-                if let localTracks {
-                    localTracks.keepLocal(sha1Hash: track.SHA1) { success in
-                        continuation.resume(returning: success)
-                    }
-                } else {
-                    continuation.resume(returning: false)
-                }
-            }
-        }
-        Log.i("cache done")
+        return localTracks.keepLocal(sha1Hashes: tracks.map { $0.SHA1 })
     }
     
     public func cacheQueue() {
