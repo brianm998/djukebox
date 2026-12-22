@@ -25,7 +25,7 @@ grep -qE 'for [a-z]+ in .*\*\.bundle' "$installer" release_darwin.sh \
     && fail "the payload file list is duplicated"
 
 has "$workflow" "tags: ['release/*']"
-[[ $(grep -c 'needs: \[version, check\]' "$workflow") -eq 3 ]] || fail "$workflow: signing jobs must need check"
+[[ $(grep -c 'needs: \[version, check\]' "$workflow") -eq 4 ]] || fail "$workflow: signing jobs must need check"
 for t in --server --mac --ios; do has "$workflow" "run: ./release_darwin.sh $t"; done
 # the iOS job gets no Developer ID certificate
 sed -n '/^  ios-app:/,/^  upload:/p' "$workflow" | grep -q 'APPLE_CERTIFICATE' \
