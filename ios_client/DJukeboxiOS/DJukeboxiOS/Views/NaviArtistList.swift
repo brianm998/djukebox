@@ -34,7 +34,7 @@ public struct NaviArtistList: View {
 
             CatalogStatusView(trackFetcher: trackFetcher)
 
-            List(trackFetcher.artists(matching: self.searchQuery)) { (artist: AudioTrack) in
+            List(trackFetcher.artists(matching: self.searchQuery), id: \.Artist) { (artist: AudioTrack) in
                 NavigationLink(value: BrowseRoute.albums(artist: artist)) {
                     Text(artist.Artist)
                       .foregroundStyle((self.trackFetcher.artistCacheStatus[artist.Artist] ?? .none).color)
@@ -52,7 +52,7 @@ public struct NaviArtistList: View {
             case .albums(let artist):
                 NaviAlbumList(self.client, artist: artist.Artist, title: artist.Artist)
             case .tracks(let album):
-                NaviTrackList(self.client, album: album, title: album.Album ?? "")
+                NaviTrackList(self.client, album: album, title: album.Album ?? "Singles")
             }
         }
     }
