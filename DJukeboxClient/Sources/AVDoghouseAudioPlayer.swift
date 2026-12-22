@@ -41,6 +41,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
     // none to report (no item, or one that hasn't loaded yet).
     public var playingTrackPosition: TimeInterval? {
         get {
+            if isHeld { return heldPosition }
             let currentTime = player.currentTime()
             guard currentTime.isValid, currentTime.isNumeric else { return nil }
             let seconds = CMTimeGetSeconds(currentTime)
@@ -51,6 +52,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
                 let seekTime = CMTime(seconds: newValue, preferredTimescale: 600)
                 self.logPlayerStatus()
                 Log.i("trying to seek to \(seekTime)")
+                if isHeld { heldPosition = newValue }
                 if player.timeControlStatus == .paused {
                     // keep the seek time around for later
                     self.seekTime = seekTime
@@ -70,6 +72,8 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
     public var isPaused = false {
         didSet(oldValue) {
             Log.i(isPaused)
+            // whoever sets this decides whether to play; a pending retry mustn't
+            resumeWhenReachable = false
             if isPaused {
                 player.pause()
             } else {
@@ -77,6 +81,27 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
             }
         }
     }
+
+    // Set while the queue is stopped on a track that couldn't be played. The
+    // track is at the head of trackQueue and nothing is loaded. Main thread only.
+    private var heldProblem: PlaybackProblem?
+    private var heldPosition: TimeInterval?
+    private var resumeWhenReachable = false
+    private var retryTask: Task<Void, Never>?
+    // bad tracks since one last loaded; and automatic retries since then
+    private var failuresInARow = 0
+    private var automaticRetries = 0
+    static let maxFailuresInARow = 3
+    static let maxAutomaticRetries = 5
+
+    private var isHeld: Bool { heldProblem != nil && !trackQueue.isEmpty }
+
+    // What the UI should tell the user; nil while there is nothing wrong.
+    public var playbackProblem: PlaybackProblem? { isHeld ? heldProblem : nil }
+
+    // Asked before retrying a held stream; nil means no automatic retry.
+    let serverIsReachable: (@Sendable () async -> Bool)?
+    private let retryDelay: Duration
 
     let trackFinder: TrackCatalog
 
@@ -155,8 +180,12 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
     public init(trackFinder: TrackCatalog,
                 historyWriter: HistoryWriterType,
                 savedGainForHash: (@Sendable (String) async -> Double)? = nil,
-                levelMeter: AudioLevelMeter = AudioLevelMeter())
+                levelMeter: AudioLevelMeter = AudioLevelMeter(),
+                serverIsReachable: (@Sendable () async -> Bool)? = nil,
+                retryDelay: Duration = .seconds(1))
     {
+        self.serverIsReachable = serverIsReachable
+        self.retryDelay = retryDelay
         self.trackFinder = trackFinder
         self.historyWriter = historyWriter
         self.savedGainForHash = savedGainForHash
@@ -228,6 +257,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         failedItemTask?.cancel()
         interruptionTask?.cancel()
         routeChangeTask?.cancel()
+        retryTask?.cancel()
     }
 
     #if os(iOS)
@@ -237,14 +267,15 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         case .began:
             // leave isPaused alone: the system paused the player, but we want to
             // resume if the interruption ends with .shouldResume
-            wasPlayingBeforeInterruption = !isPaused
+            wasPlayingBeforeInterruption = !isPaused || resumeWhenReachable
+            resumeWhenReachable = false   // no retry may start playing during it
             Log.i("audio interruption began, wasPlaying \(wasPlayingBeforeInterruption)")
         case .ended:
             let wasPlaying = wasPlayingBeforeInterruption
             wasPlayingBeforeInterruption = false
             if shouldResume && wasPlaying {
                 Log.i("audio interruption ended, resuming")
-                startPlayer()
+                if isHeld { resumeWhenReachable = true } else { startPlayer() }
             } else {
                 Log.i("audio interruption ended without resume")
                 isPaused = true   // so the UI shows Play
@@ -270,6 +301,9 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         statusObservations = [:]
         forgetAllGains()
         levelMeter.reset()
+        releaseHold()
+        failuresInARow = 0
+        automaticRetries = 0
     }
 
     // Both indexes must be inside the queue. The caller's list can be stale (the
@@ -344,10 +378,12 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         }
         // Decide by what the player holds, not by whether the head resolves to a
         // track: a transient lookup failure must not let a second item in.
-        if !alwaysAdd, !player.items().isEmpty {
+        // A held track is still the head, so it goes first.
+        if !alwaysAdd, !player.items().isEmpty || isHeld {
             trackQueue.append(sha1Hash)
             return false
         }
+        releaseHold()   // something is loaded now, so nothing is waiting
         let asset = AVURLAsset(url: url)
         let item = AVPlayerItem(asset: asset)
         trackMap[item] = sha1Hash
@@ -363,11 +399,16 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
 
     private func observeStatus(of item: AVPlayerItem) {
         statusObservations[item] = item.observe(\.status, options: [.new]) { [weak self] item, _ in
-            guard item.status == .failed else { return }
+            let status = item.status
+            guard status != .unknown else { return }
             // KVO fires on AVFoundation's thread; hop like the notifications do
             let itemBox = UncheckedSendableBox(item)
             Task { @MainActor in
-                self?.itemDidFail(itemBox.value)
+                if status == .failed {
+                    self?.itemDidFail(itemBox.value)
+                } else {
+                    self?.itemDidLoad(itemBox.value)
+                }
             }
         }
     }
@@ -444,6 +485,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
     
     public func pause() {
         if isPaused {
+            forgetFailures()
             loadStrandedQueue()
             isPaused = false
             self.startPlayer()
@@ -458,6 +500,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
     // handles pausing) so it's safe to call after enqueuing a user-tapped track to
     // ensure playback actually starts even when the player was restored paused.
     public func resume() {
+        forgetFailures()
         loadStrandedQueue()
         if isPaused {
             isPaused = false
@@ -470,14 +513,34 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
     // item starts here if not paused; otherwise un-pausing starts it.
     private func loadStrandedQueue() {
         if player.items().isEmpty && !trackQueue.isEmpty {
-            seekTime = nil
-            serviceQueue()
+            loadHead()
         }
+    }
+
+    // The user asked to play: try the queue again with a clean slate.
+    private func forgetFailures() {
+        failuresInARow = 0
+        automaticRetries = 0
+    }
+
+    private func releaseHold() {
+        retryTask?.cancel()
+        retryTask = nil
+        heldProblem = nil
+        heldPosition = nil
+        resumeWhenReachable = false
+    }
+
+    // Load the queue head, continuing from where it failed if it was held.
+    private func loadHead() {
+        seekTime = isHeld ? heldPosition.map { CMTime(seconds: $0, preferredTimescale: 600) } : nil
+        serviceQueue()
     }
 
     // Hand the player the next queued track, dropping any hash that no longer
     // resolves to a URL: stopping at one would leave the doghouse empty for good.
     fileprivate func serviceQueue() {
+        releaseHold()
         while !trackQueue.isEmpty {
             let nextTrack = trackQueue.removeFirst()
             if enqueue(sha1Hash: nextTrack, alwaysAdd: true) { return }
@@ -514,6 +577,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
             if let finished = finishedBox.value,
                let hash = self.trackMap[finished]
             {
+                self.forgetFailures()
                 do {
                     try self.historyWriter.writePlay(of: hash, at: Date())
                 } catch {
@@ -554,31 +618,98 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
 
     private func playerDidFailToPlay(note: Notification) async {
         let failedBox = UncheckedSendableBox(note.object as? AVPlayerItem)
+        let error = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
         await MainActor.run {
             if let failed = failedBox.value {
-                self.itemDidFail(failed)
+                self.itemDidFail(failed, error: error)
             }
         }
     }
 
-    // Drop an item that can't be played and move on, else it stays the single
-    // doghouse item forever. Both failure signals can arrive for one item, and
-    // other players' items post here too: only an item still in trackMap counts.
-    // No play history is written for it. Main thread only.
-    private func itemDidFail(_ item: AVPlayerItem) {
-        guard let hash = trackMap[item] else { return }
-        Log.w("couldn't play \(hash): \(String(describing: item.error))")
+    private func itemDidLoad(_ item: AVPlayerItem) {
+        guard trackMap[item] != nil else { return }
+        failuresInARow = 0
+    }
 
+    // A bad file is dropped and the queue moves on, else it stays the single
+    // doghouse item forever. A stream that failed for any other reason is kept
+    // at the head of the queue and the player pauses: dropping it would empty
+    // the whole queue in under a second once the server is gone. Both failure
+    // signals can arrive for one item, and other players' items post here too:
+    // only an item still in trackMap counts. No play history is written for it.
+    // Main thread only.
+    func itemDidFail(_ item: AVPlayerItem, error: Error? = nil) {
+        guard let hash = trackMap[item] else { return }
+        let error = item.error ?? error
+        Log.w("couldn't play \(hash): \(String(describing: error))")
+
+        let isStream = (item.asset as? AVURLAsset)?.url.isFileURL == false
+        let position = CMTimeGetSeconds(item.currentTime())
         player.remove(item)
         forget(item)
 
-        if player.items().isEmpty {
-            seekTime = nil   // any pending seek was meant for the failed track
-            serviceQueue()
-            if !player.items().isEmpty && !isPaused {
-                startPlayer()
+        guard player.items().isEmpty else { return }
+        seekTime = nil   // any pending seek was meant for the failed track
+
+        if isStream && !PlaybackFailure.isBadTrack(error) {
+            hold(hash, problem: .serverUnreachable, at: position)
+            return
+        }
+        failuresInARow += 1
+        if failuresInARow >= Self.maxFailuresInARow {
+            hold(hash, problem: .repeatedFailures, at: position)
+            return
+        }
+        serviceQueue()
+        if !player.items().isEmpty && !isPaused {
+            startPlayer()
+        }
+    }
+
+    private func hold(_ hash: String, problem: PlaybackProblem, at position: TimeInterval) {
+        let wasPlaying = !isPaused
+        trackQueue.insert(hash, at: 0)
+        heldProblem = problem
+        heldPosition = position.isFinite && position > 0 ? position : nil
+        isPaused = true
+        levelMeter.reset()
+        resumeWhenReachable = wasPlaying
+        if problem == .serverUnreachable {
+            retryWhenReachable()
+        }
+    }
+
+    // Poll with a growing delay until the server answers, then load the held
+    // track again. Gives up after a few retries that still didn't load it, since
+    // the server answering doesn't promise the stream will work.
+    private func retryWhenReachable() {
+        retryTask?.cancel()
+        guard let serverIsReachable, automaticRetries < Self.maxAutomaticRetries else { return }
+        let firstDelay = retryDelay * (1 << automaticRetries)
+        let maxDelay = retryDelay * 30
+        retryTask = Task { @MainActor [weak self] in
+            var delay = firstDelay
+            while !Task.isCancelled {
+                try? await Task.sleep(for: delay)
+                delay = min(delay * 2, maxDelay)
+                guard !Task.isCancelled, await serverIsReachable() else { continue }
+                guard !Task.isCancelled, let self else { return }
+                if self.retryHeldTrack() { return }
             }
         }
+    }
+
+    // False if the held track can't be tried yet.
+    private func retryHeldTrack() -> Bool {
+        // offline mode has no URL for a streamed track; loading would drop it
+        guard isHeld, let head = trackQueue.first,
+              trackFinder.track(forHash: head) != nil
+        else { return !isHeld }
+        let shouldPlay = resumeWhenReachable
+        automaticRetries += 1
+        loadHead()
+        if shouldPlay { isPaused = false }
+        return true
     }
 
     public func shuffleQueue() {

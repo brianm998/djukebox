@@ -32,6 +32,10 @@ public class AsyncAudioPlayer: AsyncAudioPlayerType {
 
     public var isPaused: Bool { return player.isPaused }
 
+    public var playbackProblem: PlaybackProblem? {
+        return (player as? AVDoghouseAudioPlayer)?.playbackProblem
+    }
+
     public var playingTrackPosition: TimeInterval {
         return player.playingTrackPosition ?? 0
     }

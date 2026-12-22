@@ -1,4 +1,6 @@
+import AVFoundation
 import Foundation
+import os
 import Testing
 import DJukeboxCommon
 @testable import DJukeboxClient
@@ -112,5 +114,118 @@ struct AVDoghouseAudioPlayerQueueTests {
 
         _ = try await player.stopPlayingTrack(withHash: "b", atIndex: 1)
         #expect(doghouse.trackQueue == ["a", "d", "c"])
+    }
+
+    // nothing listens on port 1, so every stream is refused
+    private func makeRefused(_ hashes: [String],
+                             serverIsReachable: (@Sendable () async -> Bool)? = nil)
+        -> (AVDoghouseAudioPlayer, TrackFetcher)
+    {
+        let tracks = hashes.map { makeTrack($0) }
+        let catalog = TrackCatalog(serverURL: "http://127.0.0.1:1", authHeaderValue: "tok")
+        catalog.update(trackMap: Dictionary(uniqueKeysWithValues: tracks.map { ($0.SHA1, $0) }))
+        let player = AVDoghouseAudioPlayer(trackFinder: catalog,
+                                           historyWriter: FakeHistoryWriter(),
+                                           serverIsReachable: serverIsReachable,
+                                           retryDelay: .milliseconds(10))
+        let fetcher = makeFetcher(tracks: tracks)
+        let history = HistoryFetcher(withServer: OfflineServer(), trackFetcher: fetcher)
+        fetcher.add(queueType: .local,
+                    withPlayer: AsyncAudioPlayer(player: player, fetcher: fetcher, history: history))
+        return (player, fetcher)
+    }
+
+    private func wait(until done: () -> Bool) async throws {
+        for _ in 0..<200 where !done() {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
+    // paused, so nothing is heard; the items still load, and fail
+    @Test func aRefusedConnectionKeepsAndSavesTheWholeQueue() async throws {
+        let hashes = (0..<50).map { "track\($0)" }
+        let (player, fetcher) = makeRefused(hashes)
+        player.isPaused = true
+        try fetcher.watch(queue: .local)
+        for hash in hashes { player.play(sha1Hash: hash) }
+
+        try await wait { player.playbackProblem != nil }
+
+        #expect(player.playbackProblem == .serverUnreachable)
+        #expect(player.isPaused)
+        #expect(player.player.items().isEmpty)
+        #expect(player.trackQueue == hashes)
+
+        // a track queued meanwhile goes to the back
+        player.play(sha1Hash: "track0")
+        #expect(player.trackQueue == hashes + ["track0"])
+
+        fetcher.refreshQueue()
+        try await wait { fetcher.playbackProblem != nil }
+        #expect(fetcher.playbackProblem == .serverUnreachable)
+
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        fetcher.persistRuntimeState(to: url)
+        let saved = RuntimeState.saved(defaultPlayingQueue: .local, from: url)
+        #expect(saved.playingTrack == "track0")
+        #expect(saved.pendingTracks == Array(hashes.dropFirst()) + ["track0"])
+
+        _ = try await fetcher.audioPlayer.player?.clearPlayingQueue()
+        #expect(player.playbackProblem == nil)
+    }
+
+    @Test func aHeldTrackIsRetriedOnceTheServerAnswers() async throws {
+        let probes = OSAllocatedUnfairLock(initialState: 0)
+        let (player, _) = makeRefused(["a", "b"], serverIsReachable: {
+            probes.withLock { $0 += 1; return $0 > 2 }
+        })
+        player.isPaused = true
+        player.play(sha1Hash: "a")
+        player.play(sha1Hash: "b")
+
+        // the stream still refuses, so each retry is held again, and they stop
+        let expected = 2 + AVDoghouseAudioPlayer.maxAutomaticRetries
+        try await wait { probes.withLock { $0 } >= expected && player.playbackProblem != nil }
+        try await Task.sleep(for: .milliseconds(500))
+
+        #expect(probes.withLock { $0 } == expected)
+        #expect(player.trackQueue == ["a", "b"])
+        #expect(player.isPaused)
+    }
+
+    @Test func aFewBadTracksInARowStopTheQueue() {
+        let catalog = TrackCatalog(serverURL: "", authHeaderValue: "local")
+        let files = Dictionary(uniqueKeysWithValues: ["a", "b", "c", "d"].map {
+            ($0, URL(fileURLWithPath: "/tmp/\($0).mp3"))
+        })
+        catalog.setLocalTracks(FakeLocalTracks(files))
+        let player = AVDoghouseAudioPlayer(trackFinder: catalog,
+                                           historyWriter: FakeHistoryWriter())
+        player.isPaused = true
+        for hash in ["a", "b", "c", "d"] { player.play(sha1Hash: hash) }
+
+        // synchronously, before the real loads can report anything
+        for _ in 0..<AVDoghouseAudioPlayer.maxFailuresInARow {
+            if let item = player.player.items().first { player.itemDidFail(item) }
+        }
+
+        #expect(player.playbackProblem == .repeatedFailures)
+        #expect(player.trackQueue == ["c", "d"])
+        #expect(player.player.items().isEmpty)
+    }
+
+    @Test(arguments: [(NSURLErrorDomain, NSURLErrorCannotConnectToHost, false),
+                      (NSURLErrorDomain, NSURLErrorNetworkConnectionLost, false),
+                      (NSURLErrorDomain, NSURLErrorFileDoesNotExist, true),
+                      (AVFoundationErrorDomain, AVError.Code.fileFormatNotRecognized.rawValue, true),
+                      (AVFoundationErrorDomain, AVError.Code.unknown.rawValue, false),
+                      ("CoreMediaErrorDomain", -12938, true)])
+    func onlyDecodeAndNotFoundErrorsCondemnATrack(domain: String, code: Int, bad: Bool) {
+        let error = NSError(domain: domain, code: code)
+        #expect(PlaybackFailure.isBadTrack(error) == bad)
+        let wrapped = NSError(domain: "wrapper", code: 1, userInfo: [NSUnderlyingErrorKey: error])
+        #expect(PlaybackFailure.isBadTrack(wrapped) == bad)
     }
 }
