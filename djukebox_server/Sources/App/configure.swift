@@ -37,15 +37,9 @@ let pairingService = PairingService(database: jukeboxDatabase,
 
 // nonisolated(unsafe) var: only so tests can swap in a fake that never plays
 // audio; the server itself never reassigns it.
-#if os(Linux)
-nonisolated(unsafe) var audioPlayer: any AudioPlayerType & Sendable = LinuxAudioPlayer(trackFinder: trackFinder,
-                                                                                       historyWriter: historyWriter,
-                                                                                       volumeSource: volumeAdjustments)
-#else
 nonisolated(unsafe) var audioPlayer: any AudioPlayerType & Sendable = MacAudioPlayer(trackFinder: trackFinder,
                                                                                      historyWriter: historyWriter,
                                                                                      volumeSource: volumeAdjustments)
-#endif
 
 // where the music (and its *.json sidecars) live
 let musicDir = ProcessInfo.processInfo.environment["DJUKEBOX_MUSIC_DIR"] ?? "/qp/mp3/"

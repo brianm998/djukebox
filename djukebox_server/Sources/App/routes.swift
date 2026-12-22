@@ -426,9 +426,8 @@ func playerRoutes(_ protected: any RoutesBuilder) throws {
 
     // Current per-channel output loudness (0...1) of the server's own playback,
     // for the clients' vacuum-tube VU meter. Cheap and stateless; a client polls
-    // it a few times a second while the server is the one playing. On a Linux
-    // server (ffplay subprocess) this reports `available: false` and the meter
-    // rests, since the audio never passes through this process to be measured.
+    // it a few times a second while the server is the one playing. A player that
+    // can't measure its output reports `available: false` and the meter rests.
     // curl -H Authorization:<token> localhost:8080/levels
     protected.get("levels") { req -> AudioLevels in
         return audioPlayer.outputLevels
