@@ -40,17 +40,11 @@ public struct TrackDetail: View {
                 }
             } else {
                 VStack(alignment: .leading) {
-                    Button(action: {
-                               self.trackFetcher.showAlbums(forArtist: self.track.Artist)
-                           }) {
-                        Text(track.Credit).foregroundStyle(DJTheme.neonCyan)
-                    }.buttonStyle(.plain)
+                    // Plain text, not buttons: showAlbums/showTracks only drive
+                    // the large layout's columns, not the iPhone browse stack.
+                    Text(track.Credit).foregroundStyle(DJTheme.neonCyan)
                     if self.hasAlbum(track) {
-                        Button(action: {
-                                   self.trackFetcher.showTracks(for: self.track)
-                               }) {
-                            Text(track.Album!).underline().foregroundStyle(DJTheme.neonCyan)
-                        }.buttonStyle(.plain)
+                        Text(track.Album!).foregroundStyle(DJTheme.neonCyan)
                     }
                     Text(track.Title)
                     if false && showDuration && track.Duration != nil {
