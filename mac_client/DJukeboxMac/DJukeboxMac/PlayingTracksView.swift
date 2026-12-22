@@ -42,17 +42,20 @@ public struct OfflineScanButton: View {
     }
 }
 
+// hidden while nothing is queued
 public struct VerticalPlayingTimeRemainingView: View {
-    @ObservedObject var trackFetcher: TrackFetcher
+    @ObservedObject var progress: PlaybackProgress
 
     public init(trackFetcher: TrackFetcher) {
-        self.trackFetcher = trackFetcher
+        self.progress = trackFetcher.progress
     }
 
     public var body: some View {
-        return VStack {
-            Text(format(duration: trackFetcher.totalDuration))
-            Text(string(forTime: trackFetcher.completionTime))
+        if progress.totalDuration > 0 {
+            VStack {
+                Text(format(duration: progress.totalDuration))
+                Text(string(forTime: progress.completionTime))
+            }
         }
     }
 }
@@ -99,15 +102,13 @@ public struct BigButtonView: View {
 
                 SkipCurrentTrackButton(trackFetcher: self.trackFetcher)
 
-                if(self.trackFetcher.audioPlayer.isPaused) {
+                if(self.trackFetcher.isPaused) {
                     PlayButton(audioPlayer: self.trackFetcher.audioPlayer)
                 } else {
                     PauseButton(audioPlayer: self.trackFetcher.audioPlayer)
                 }
 
-                if trackFetcher.totalDuration > 0 {
-                    VerticalPlayingTimeRemainingView(trackFetcher: trackFetcher)
-                }
+                VerticalPlayingTimeRemainingView(trackFetcher: trackFetcher)
 
                 // per-track volume boost stays out of the menu (kept on the bar)
                 TrackVolumeButton(trackFetcher: trackFetcher)

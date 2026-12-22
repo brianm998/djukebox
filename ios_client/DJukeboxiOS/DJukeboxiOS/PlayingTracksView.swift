@@ -34,32 +34,38 @@ public struct OfflineScanButton: View {
     }
 }
 
+// hidden while nothing is queued
 public struct VerticalPlayingTimeRemainingView: View {
-    @ObservedObject var trackFetcher: TrackFetcher
+    @ObservedObject var progress: PlaybackProgress
 
     public init(trackFetcher: TrackFetcher) {
-        self.trackFetcher = trackFetcher
+        self.progress = trackFetcher.progress
     }
 
     public var body: some View {
-        return VStack {
-            Text(format(duration: trackFetcher.totalDuration))
-            Text(string(forTime: trackFetcher.completionTime))
+        if progress.totalDuration > 0 {
+            VStack {
+                Text(format(duration: progress.totalDuration))
+                Text(string(forTime: progress.completionTime))
+            }
         }
     }
 }
 
+// hidden while nothing is queued
 public struct HorizontalPlayingTimeRemainingView: View {
-    @ObservedObject var trackFetcher: TrackFetcher
+    @ObservedObject var progress: PlaybackProgress
 
     public init(trackFetcher: TrackFetcher) {
-        self.trackFetcher = trackFetcher
+        self.progress = trackFetcher.progress
     }
 
     public var body: some View {
-        return HStack {
-            Text(format(duration: trackFetcher.totalDuration))
-            Text(string(forTime: trackFetcher.completionTime))
+        if progress.totalDuration > 0 {
+            HStack {
+                Text(format(duration: progress.totalDuration))
+                Text(string(forTime: progress.completionTime))
+            }
         }
     }
 }
@@ -89,15 +95,13 @@ public struct BigButtonView: View {
               HStack {
                   SkipCurrentTrackButton(trackFetcher: self.trackFetcher)
 
-                  if(self.trackFetcher.audioPlayer.isPaused) {
+                  if(self.trackFetcher.isPaused) {
                       PlayButton(audioPlayer: self.trackFetcher.audioPlayer)
                   } else {
                       PauseButton(audioPlayer: self.trackFetcher.audioPlayer)
                   }
 
-                  if trackFetcher.totalDuration > 0 {
-                      VerticalPlayingTimeRemainingView(trackFetcher: trackFetcher)
-                  }
+                  VerticalPlayingTimeRemainingView(trackFetcher: trackFetcher)
 
                   PlayRandomTrackButton(trackFetcher: trackFetcher)
                   PlayNewRandomTrackButton(trackFetcher: trackFetcher)
@@ -225,7 +229,7 @@ public struct SmallButtonView: View {
                 HStack {
                     SkipCurrentTrackButton(trackFetcher: self.trackFetcher)
 
-                    if(self.trackFetcher.playingQueue?.isPaused ?? false) {
+                    if(self.trackFetcher.isPaused) {
                         PlayButton(audioPlayer: self.trackFetcher.audioPlayer)
                     } else {
                         PauseButton(audioPlayer: self.trackFetcher.audioPlayer)
@@ -245,9 +249,7 @@ public struct SmallButtonView: View {
 
                 HStack {
                     Spacer()
-                    if trackFetcher.totalDuration > 0 {
-                        HorizontalPlayingTimeRemainingView(trackFetcher: trackFetcher)
-                    }
+                    HorizontalPlayingTimeRemainingView(trackFetcher: trackFetcher)
                 }
         }
         .confirmationDialog("Delete all downloaded tracks from this device?",

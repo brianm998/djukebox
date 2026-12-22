@@ -49,7 +49,7 @@ public final class AudioLevelMonitor: ObservableObject {
         self.trackFetcher = trackFetcher
         self.leftRing = Array(repeating: 0, count: windowSize)
         self.rightRing = Array(repeating: 0, count: windowSize)
-        queueObserver = trackFetcher?.$playingQueue.sink { [weak self] queue in
+        queueObserver = trackFetcher?.playingQueueUpdates.sink { [weak self] queue in
             guard Self.isPlaying(queue) else { return }
             MainActor.assumeIsolated { self?.start() }
         }

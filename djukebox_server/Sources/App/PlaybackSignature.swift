@@ -18,9 +18,10 @@ struct PlaybackSignature: Equatable, Sendable {
     }
 
     init(player: any AudioPlayerType) {
-        self.init(isPaused: player.isPaused,
-                  current: player.playingTrack?.SHA1,
-                  pending: player.trackQueue)
+        let state = player.playbackState
+        self.init(isPaused: state.isPaused,
+                  current: state.playingTrack?.SHA1,
+                  pending: state.trackQueue)
     }
 
     /// True when the current track or the pause state differs; false when only
@@ -46,15 +47,16 @@ func liveActivityContentState(
     lookup: (String) -> AudioTrackType? = { trackFinder.track(forHash: $0)?.0 },
     now: Date = Date()
 ) -> DJukeboxActivityContentState {
-    let current = player.playingTrack
+    let state = player.playbackState
+    let current = state.playingTrack
     let hasTrack = current != nil
-    let playing = hasTrack && !player.isPaused
+    let playing = hasTrack && !state.isPaused
     let currentTrack = current as? AudioTrack
 
     var start: Date?
     var end: Date?
     if playing, let position = player.playingTrackPosition,
-       let duration = player.playingTrackDuration ?? current?.timeInterval,
+       let duration = state.playingTrackDuration ?? current?.timeInterval,
        position.isFinite, duration.isFinite, duration > 0, position >= 0
     {
         start = now.addingTimeInterval(-position)
@@ -62,7 +64,7 @@ func liveActivityContentState(
     }
 
     var next: DJukeboxActivityNextTrack?
-    if playing, end != nil, let nextHash = player.trackQueue.first,
+    if playing, end != nil, let nextHash = state.trackQueue.first,
        let nextTrack = lookup(nextHash), let nextDuration = nextTrack.timeInterval,
        nextDuration.isFinite, nextDuration > 0
     {

@@ -1,4 +1,5 @@
 import Foundation
+import AVFoundation
 import os
 import DJukeboxCommon
 
@@ -88,12 +89,35 @@ public final class TrackCatalog: TrackFinderType, @unchecked Sendable {
         // URL that can never load, so require a host.
         if let track = trackMap[sha1Hash],
            !serverURL.isEmpty,
-           let url = URL(string: "\(serverURL)/stream/\(authHeaderValue)/\(sha1Hash)"),
+           let url = URL(string: "\(serverURL)/audio/\(sha1Hash)"),
            url.host != nil
         {
             return (track, url)
         }
         return nil
+    }
+
+    // The headers a request for `url` needs. The token goes only to our own
+    // server's stream URLs, never into the URL itself (servers log those).
+    func httpHeaders(for url: URL) -> [String: String] {
+        guard !serverURL.isEmpty, url.absoluteString.hasPrefix("\(serverURL)/audio/") else { return [:] }
+        return ["Authorization": authHeaderValue]
+    }
+
+    func request(for url: URL) -> URLRequest {
+        var request = URLRequest(url: url)
+        for (name, value) in httpHeaders(for: url) {
+            request.setValue(value, forHTTPHeaderField: name)
+        }
+        return request
+    }
+
+    // An asset for a URL from track(forHash:), able to load it from the server.
+    func asset(for url: URL) -> AVURLAsset {
+        let headers = httpHeaders(for: url)
+        // AVFoundation has no public constant for this option
+        return AVURLAsset(url: url,
+                          options: headers.isEmpty ? nil : ["AVURLAssetHTTPHeaderFieldsKey": headers])
     }
 
     public func audioTrack(forHash sha1Hash: String) -> AudioTrackType? {

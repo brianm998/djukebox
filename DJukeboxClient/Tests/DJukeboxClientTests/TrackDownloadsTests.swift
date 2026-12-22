@@ -12,7 +12,8 @@ private final class HeldServer {
 
     var count: Int { held.count }
 
-    func fetch(_ url: URL) async throws -> (URL, URLResponse) {
+    func fetch(_ request: URLRequest) async throws -> (URL, URLResponse) {
+        let url = request.url!
         let status = await withCheckedContinuation { answer in
             asked.append(url.lastPathComponent)
             held.append((url, answer))

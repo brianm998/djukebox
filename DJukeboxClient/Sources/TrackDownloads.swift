@@ -9,7 +9,7 @@ import DJukeboxCommon
 /// alive when the download finishes is told about it.
 @MainActor
 final class TrackDownloads: ObservableObject {
-    typealias Fetch = @Sendable (URL) async throws -> (URL, URLResponse)
+    typealias Fetch = @Sendable (URLRequest) async throws -> (URL, URLResponse)
 
     nonisolated static let maxConcurrent = 3
 
@@ -24,7 +24,7 @@ final class TrackDownloads: ObservableObject {
 
     struct Request: Sendable {
         let track: AudioTrack
-        let url: URL              // where to get it; fixed when it was asked for
+        let source: URLRequest    // where to get it; fixed when it was asked for
         let destination: URL
         let databaseURL: URL?     // for when no LocalTracks is alive to record it
     }
@@ -71,7 +71,7 @@ final class TrackDownloads: ObservableObject {
     // nothing starts while this is above zero (files are being deleted)
     private var holds = 0
 
-    nonisolated init(fetch: @escaping Fetch = { try await TrackDownloads.session.download(from: $0) }) {
+    nonisolated init(fetch: @escaping Fetch = { try await TrackDownloads.session.download(for: $0) }) {
         self.fetch = fetch
     }
 
@@ -203,10 +203,10 @@ final class TrackDownloads: ObservableObject {
         try? FileManager.default.removeItem(atPath: destURL.path)
         do {
             Log.d("caching track \(request.track.SHA1)")
-            let (localURL, urlResponse) = try await fetch(request.url)
+            let (localURL, urlResponse) = try await fetch(request.source)
             // cancelled on the main actor, so nothing can land after a clear
             guard !Task.isCancelled else { return "cancelled" }
-            // download(from:) writes the response body to localURL even for
+            // download(for:) writes the response body to localURL even for
             // HTTP errors (401/404/5xx), so we MUST check the status — else
             // an error page gets saved as <sha1>.mp3 and recorded as a real
             // downloaded track (junk that can't play).

@@ -411,14 +411,15 @@ public class LocalTracks: LocalCache, LocalTrackType, @unchecked Sendable {
     }
 
     private func downloadRequest(forHash sha1Hash: String) -> TrackDownloads.Request? {
-        guard let (found, url) = trackFinder?.track(forHash: sha1Hash),
+        guard let finder = trackFinder,
+              let (found, url) = finder.track(forHash: sha1Hash),
               let track = found as? AudioTrack,
               let destination = cacheDirURL(forFilename: track.SHA1, withExtention: "mp3")
         else {
             Log.i("no track for hash \(sha1Hash)")
             return nil
         }
-        return TrackDownloads.Request(track: track, url: url,
+        return TrackDownloads.Request(track: track, source: finder.request(for: url),
                                       destination: destination,
                                       databaseURL: databaseURL)
     }
