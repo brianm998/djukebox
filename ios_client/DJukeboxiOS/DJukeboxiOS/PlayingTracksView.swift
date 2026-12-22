@@ -158,6 +158,7 @@ public struct SmallButtonView: View {
     let onScan: () -> Void
     let onGoOffline: () -> Void
     @State private var showingActionSheet = false
+    @State private var confirmingClearCache = false
     @State private var showingPlayUntilPicker = false
     @State private var showingPlayForPicker = false
     @State private var showingVolumePicker = false
@@ -200,7 +201,7 @@ public struct SmallButtonView: View {
                           Button("Refresh Queue") { self.trackFetcher.refreshQueue() }
                           Button("Refresh Tracks") { self.trackFetcher.refreshTracks() }
                           Button("Cache Current Queue") { self.trackFetcher.cacheQueue() }
-                          Button("Clear Cache", role: .destructive) { self.trackFetcher.clearCache() }
+                          Button("Clear Cache…", role: .destructive) { self.confirmingClearCache = true }
                           Button("Clear Queue", role: .destructive) { self.trackFetcher.clearPlayingQueue() }
                           Button("Cancel", role: .cancel) { }
                       }
@@ -250,6 +251,12 @@ public struct SmallButtonView: View {
                     Spacer()
                     HorizontalPlayingTimeRemainingView(trackFetcher: trackFetcher)
                 }
+        }
+        .confirmationDialog("Delete all downloaded tracks from this device?",
+                            isPresented: $confirmingClearCache,
+                            titleVisibility: .visible) {
+            Button("Delete Downloads", role: .destructive) { self.trackFetcher.clearCache() }
+            Button("Cancel", role: .cancel) { }
         }
         .sheet(isPresented: $showingPlayForPicker) {
             VStack(spacing: 24) {
