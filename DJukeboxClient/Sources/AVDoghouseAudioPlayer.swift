@@ -348,7 +348,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
             trackQueue.append(sha1Hash)
             return false
         }
-        let asset = AVURLAsset(url: url)
+        let asset = trackFinder.asset(for: url)
         let item = AVPlayerItem(asset: asset)
         trackMap[item] = sha1Hash
         observeStatus(of: item)   // before insert, which starts the load

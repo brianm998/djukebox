@@ -10,12 +10,28 @@ import SwiftUI
 public struct VersionLabel: View {
     private let server: ServerType?
     @State private var serverInfo: ServerVersionInfo?
+    @State private var showingDevices = false
 
     public init(server: ServerType? = nil) {
         self.server = server
     }
 
     public var body: some View {
+        HStack(spacing: 8) {
+            label
+            // the paired-device screen hangs off this line, which every client shows
+            if let devices = server as? PairedDeviceServing, server?.hasServer == true {
+                Button("Devices") { showingDevices = true }
+                    .font(.caption)
+                    .buttonStyle(.borderless)
+                    .sheet(isPresented: $showingDevices) {
+                        PairedDevicesView(server: devices)
+                    }
+            }
+        }
+    }
+
+    private var label: some View {
         Text(text)
             .font(.caption)
             .foregroundStyle(DJTheme.textSecondary)

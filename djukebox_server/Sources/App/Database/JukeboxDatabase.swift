@@ -172,6 +172,59 @@ public final class JukeboxDatabase: @unchecked Sendable {
         }
     }
 
+    public struct PairedClientRow: Equatable, Sendable {
+        public let id: Int
+        public let name: String
+        public let tokenHash: String
+        public let createdAt: Double
+        public let lastSeen: Double
+    }
+
+    /// Every paired device, oldest first.
+    public func pairedClients() throws -> [PairedClientRow] {
+        try queue.sync {
+            var rows: [PairedClientRow] = []
+            let stmt = try prepareOnQueue("""
+              SELECT id, name, token_hash, created_at, last_seen FROM paired_clients
+              ORDER BY created_at, id;
+              """)
+            defer { sqlite3_finalize(stmt) }
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                rows.append(PairedClientRow(id: Int(sqlite3_column_int64(stmt, 0)),
+                                            name: columnText(stmt, 1) ?? "",
+                                            tokenHash: columnText(stmt, 2) ?? "",
+                                            createdAt: sqlite3_column_double(stmt, 3),
+                                            lastSeen: sqlite3_column_double(stmt, 4)))
+            }
+            return rows
+        }
+    }
+
+    /// Forgets a paired device, along with the push tokens it registered (a
+    /// removed device must stop receiving what is playing).
+    public func deletePairedClient(tokenHash: String) throws {
+        try queue.sync {
+            try execOnQueue("DELETE FROM live_activity_tokens WHERE device_id = ?;",
+                            text: [tokenHash])
+            try execOnQueue("DELETE FROM paired_clients WHERE token_hash = ?;",
+                            text: [tokenHash])
+        }
+    }
+
+    /// Records that a device was just heard from. Asynchronous: it is called
+    /// from the auth check, which must not wait for the disk.
+    public func touchPairedClient(tokenHash: String, at time: Double) {
+        queue.async { [self] in
+            do {
+                // numbered parameters: text is bound first, then the double
+                try execOnQueue("UPDATE paired_clients SET last_seen = ?2 WHERE token_hash = ?1;",
+                                text: [tokenHash], doubles: [time])
+            } catch {
+                Log.w("could not update last_seen: \(error)")
+            }
+        }
+    }
+
     // MARK: - live activity tokens
 
     public struct LiveActivityTokenRow: Equatable, Sendable {

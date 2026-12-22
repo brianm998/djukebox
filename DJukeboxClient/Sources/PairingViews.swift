@@ -234,3 +234,111 @@ public struct PairingApprovalView: View {
         .preferredColorScheme(.dark)
     }
 }
+
+// MARK: - paired devices
+
+// @MainActor: a UI state machine for the device list.
+@MainActor
+final class PairedDevicesModel: ObservableObject {
+    @Published private(set) var devices: [PairedDevice] = []
+    @Published private(set) var note: String?
+
+    private let server: PairedDeviceServing
+
+    init(server: PairedDeviceServing) { self.server = server }
+
+    func load() async {
+        do {
+            devices = try await server.pairedDevices()
+                .sorted { $0.lastSeen > $1.lastSeen }
+            note = nil
+        } catch {
+            note = "Couldn't list the paired devices."
+        }
+    }
+
+    func remove(_ device: PairedDevice) async {
+        do {
+            try await server.removePairedDevice(id: device.id)
+        } catch {
+            note = "Couldn't remove “\(device.name)”."
+            return
+        }
+        devices.removeAll { $0.id == device.id }
+        // having removed ourselves we can't list any more
+        if !device.isCurrent { await load() }
+    }
+}
+
+/*
+ The paired-device list, with a button to remove each one.
+ */
+public struct PairedDevicesView: View {
+    @StateObject private var model: PairedDevicesModel
+    @State private var removing: PairedDevice?
+    @Environment(\.dismiss) private var dismiss
+
+    public init(server: PairedDeviceServing) {
+        _model = StateObject(wrappedValue: PairedDevicesModel(server: server))
+    }
+
+    public var body: some View {
+        VStack(spacing: 12) {
+            Text("Paired devices")
+                .font(.title2).bold()
+                .foregroundStyle(DJTheme.textPrimary)
+
+            if let note = model.note {
+                Text(note).font(.footnote).foregroundStyle(DJTheme.neonMagenta)
+            }
+
+            ScrollView {
+                VStack(spacing: 10) {
+                    ForEach(model.devices) { device in row(device) }
+                }
+            }
+
+            Button("Done") { dismiss() }
+                .buttonStyle(.borderedProminent).tint(DJTheme.neonViolet)
+        }
+        .padding(20)
+        .frame(minWidth: 320, minHeight: 360)
+        .background(DJTheme.screenGradient)
+        .preferredColorScheme(.dark)
+        .task { await model.load() }
+        .confirmationDialog(
+          removing.map { "Remove “\($0.name)”?" } ?? "",
+          isPresented: Binding(get: { removing != nil },
+                               set: { if !$0 { removing = nil } }),
+          titleVisibility: .visible,
+          presenting: removing
+        ) { device in
+            Button("Remove", role: .destructive) {
+                Task { await model.remove(device) }
+            }
+        } message: { device in
+            Text(device.isCurrent
+                   ? "This is the device you are using. It will have to pair again."
+                   : "It will have to pair again to use the jukebox.")
+        }
+    }
+
+    private func row(_ device: PairedDevice) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(device.isCurrent ? "\(device.name) (this device)" : device.name)
+                    .foregroundStyle(DJTheme.textPrimary)
+                Text("Last seen \(date(device.lastSeen)) · paired \(date(device.createdAt))")
+                    .font(.caption)
+                    .foregroundStyle(DJTheme.textSecondary)
+            }
+            Spacer()
+            Button("Remove") { removing = device }
+                .buttonStyle(.bordered).tint(DJTheme.neonMagenta)
+        }
+    }
+
+    private func date(_ time: Double) -> String {
+        Date(timeIntervalSince1970: time).formatted(date: .abbreviated, time: .shortened)
+    }
+}

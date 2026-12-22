@@ -43,7 +43,15 @@ struct TrackCatalogTests {
         let (_, url) = try #require(catalog.track(forHash: "a"))
 
         #expect(url.host == "host")
-        #expect(url.absoluteString == "http://host:1234/stream/tok/a")
+        #expect(url.absoluteString == "http://host:1234/audio/a")
+        #expect(catalog.request(for: url).value(forHTTPHeaderField: "Authorization") == "tok")
+    }
+
+    @Test(arguments: ["http://elsewhere:1234/audio/a", "file:///tmp/a.mp3"])
+    func tokenGoesOnlyToOurServer(address: String) throws {
+        let url = try #require(URL(string: address))
+
+        #expect(makeCatalog(serverURL: "http://host:1234").httpHeaders(for: url).isEmpty)
     }
 
     @Test func localTrackResolvesWithoutAServer() throws {

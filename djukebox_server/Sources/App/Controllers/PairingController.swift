@@ -22,7 +22,7 @@ struct PairClaimResponse: Content {
  The device-pairing handshake. See PairingService for the state it drives.
 
  Request/status/claim are reachable WITHOUT auth — the new device has no token
- yet — so they're registered on `app` directly. Pending/approve/deny require auth
+ yet — so they're registered on `app` directly. Pending/approve/deny (and listing/removing devices) require auth
  (loopback or an already-paired token), so only a trusted client can see and
  approve incoming requests; those three are registered on `protected`
  (`app.grouped(AuthMiddleware(...))`, built in routes.swift) instead, and no
@@ -78,5 +78,20 @@ func pairingRoutes(_ app: Application, protected: any RoutesBuilder) throws {
         case .denied:            return PairClaimResponse(outcome: "denied", token: nil)
         case .unknownRequest:    return PairClaimResponse(outcome: "unknown", token: nil)
         }
+    }
+
+    // The paired devices, for a trusted client to review.
+    // curl -H Authorization:<token> localhost:8080/pair/devices
+    protected.get("pair", "devices") { req async throws -> [PairingService.DeviceInfo] in
+        let credential = req.headers.first(name: "Authorization")
+        return try await offload { try pairingService.devices(askedBy: credential) }
+    }
+
+    // Remove a device: its token stops working at once.
+    // curl -X DELETE -H Authorization:<token> localhost:8080/pair/devices/<id>
+    protected.delete("pair", "devices", ":id") { req async throws -> Response in
+        guard let id = req.parameters.get("id", as: Int.self) else { throw Abort(.badRequest) }
+        let removed = try await offload { try pairingService.revoke(deviceId: id) }
+        return Response(status: removed ? .ok : .notFound)
     }
 }

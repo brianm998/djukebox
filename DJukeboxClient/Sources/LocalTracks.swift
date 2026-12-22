@@ -216,7 +216,7 @@ public class LocalTracks: LocalCache, LocalTrackType, @unchecked Sendable {
                     // or collide with the download's moveItem below
                     try? FileManager.default.removeItem(atPath: destURL.path)
                     do {
-                        let (localURL, urlResponse) = try await URLSession.shared.download(from: url)
+                        let (localURL, urlResponse) = try await URLSession.shared.download(for: trackFinder.request(for: url))
                         // download(from:) writes the response body to localURL even for
                         // HTTP errors (401/404/5xx), so we MUST check the status — else
                         // an error page gets saved as <sha1>.mp3 and recorded as a real

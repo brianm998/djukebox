@@ -34,7 +34,12 @@ final class StreamSession: @unchecked Sendable {
     private let recentHistoryWindow: TimeInterval = 3600   // seed with the last hour
     private let historyOverlap: TimeInterval = 5
 
-    init(ws: WebSocket) { self.ws = ws }
+    private let stillAuthorized: @Sendable () -> Bool
+
+    init(ws: WebSocket, stillAuthorized: @escaping @Sendable () -> Bool) {
+        self.ws = ws
+        self.stillAuthorized = stillAuthorized
+    }
 
     func start() {
         // Push the current queue + recent history right away so a freshly-connected
@@ -62,6 +67,12 @@ final class StreamSession: @unchecked Sendable {
     private func tick() {
         let playing = !audioPlayer.isPaused && audioPlayer.playingTrack != nil
         tickCount &+= 1
+
+        if tickCount % 5 == 0, !stillAuthorized() {
+            stop()
+            _ = ws.close(code: .policyViolation)
+            return
+        }
 
         // levels: high-rate while playing; one final silent frame on stop
         if audioPlayer.outputLevels.available {

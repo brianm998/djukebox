@@ -162,7 +162,7 @@ public struct StreamFrame: Content {
 
 // Registers the routes that require auth (loopback or a paired token) onto
 // `protected` (an `app.grouped(AuthMiddleware(...))`), except for
-// `/stream/:auth/:sha1`, whose token travels as the `:auth` path parameter
+// the legacy `/stream/:auth/:sha1`, whose token travels as the `:auth` path parameter
 // rather than the `Authorization` header. AuthMiddleware checks both, so that
 // route is ALSO registered on `protected` — it just presents its credential
 // differently. See AuthController.swift for the middleware itself.
@@ -182,14 +182,19 @@ func trackServingRoutes(_ protected: any RoutesBuilder) throws {
         return ret
     }
 
-    // stream a track by hash, with auth on the path
-    // curl localhost:8080/stream/<token>/8ba165d9fe8f1050687dfa0f34ab42df6a29e72c
-    protected.get("stream", ":auth", ":sha1") { req async throws -> Response in
+    // stream a track by hash
+    // curl -H Authorization:<token> localhost:8080/audio/8ba165d9fe8f1050687dfa0f34ab42df6a29e72c
+    @Sendable func streamTrack(_ req: Request) async throws -> Response {
         let authControl = AuthController(pairing: pairingService, trackFinder: trackFinder)
         return try await authControl.trackFromPath(from: req) { _, filepath in
             return try await req.fileio.asyncStreamFile(at: filepath)
         }
     }
+    protected.get("audio", ":sha1", use: streamTrack)
+
+    // The old form, with the token in the URL. Kept for one release so that
+    // clients not yet updated can still play; remove after that.
+    protected.get("stream", ":auth", ":sha1", use: streamTrack)
 
     // Json info about a track by hash
     // curl -H Authorization:<token> localhost:8080/info/8ba165d9fe8f1050687dfa0f34ab42df6a29e72c
@@ -489,7 +494,12 @@ func playerRoutes(_ protected: any RoutesBuilder) throws {
             _ = ws.close(code: .policyViolation)
             return
         }
-        let session = StreamSession(ws: ws)
+        // a device removed while connected loses the socket too
+        let loopback = isLoopback(req)
+        let token = req.headers.first(name: "Authorization")
+        let session = StreamSession(ws: ws) {
+            isTrusted(loopback: loopback, credential: token, pairing: pairingService)
+        }
         session.start()
         // retains `session` until the socket closes, then tears down its timer
         ws.onClose.whenComplete { _ in session.stop() }

@@ -41,6 +41,23 @@ public protocol LiveActivityTokenServing: Sendable {
 
 extension ServerConnection: LiveActivityTokenServing {}
 
+// Mirrors the server's PairingService.DeviceInfo wire type.
+public struct PairedDevice: Decodable, Sendable, Equatable, Identifiable {
+    public let id: Int
+    public let name: String
+    public let createdAt: Double
+    public let lastSeen: Double
+    public let isCurrent: Bool
+}
+
+// Reviewing and removing paired devices.
+public protocol PairedDeviceServing: Sendable {
+    func pairedDevices() async throws -> [PairedDevice]
+    func removePairedDevice(id: Int) async throws
+}
+
+extension ServerConnection: PairedDeviceServing {}
+
 public enum ServerConnectionError: Error {
     // Thrown instead of hitting the network when the client has no server
     // (offline / local-only mode, i.e. an empty server URL). Callers that guard
@@ -103,8 +120,7 @@ public class ServerConnection: ObservableObject, ServerType, @unchecked Sendable
 
     // The bearer token IS the credential now (no client-side hashing). For a
     // loopback connection on the same machine as the daemon, the server trusts the
-    // peer regardless of the token, so a placeholder like "local" is fine and keeps
-    // the streaming path (/stream/<token>/<sha1>) well-formed.
+    // peer regardless of the token, so a placeholder like "local" is fine.
     public init(toUrl url: String, withToken token: String) {
         self.serverUrl = url
         self.authHeaderValue = token
@@ -199,6 +215,27 @@ public class ServerConnection: ObservableObject, ServerType, @unchecked Sendable
         allowed.remove(charactersIn: "/")
         guard let escaped = activityId.addingPercentEncoding(withAllowedCharacters: allowed),
               let url = URL(string: "\(serverUrl)/liveactivity/token/\(escaped)") else {
+            throw URLError(.badURL)
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "DELETE"
+        request.setValue(authHeaderValue, forHTTPHeaderField: "Authorization")
+        request.timeoutInterval = 30.0
+        let (_, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else { throw ServerConnectionError.badStatus(status) }
+    }
+
+    // MARK: - paired devices
+
+    public func pairedDevices() async throws -> [PairedDevice] {
+        try await self.requestJson(atPath: "pair/devices")
+    }
+
+    // DELETE /pair/devices/:id
+    public func removePairedDevice(id: Int) async throws {
+        guard hasServer else { throw ServerConnectionError.notConnected }
+        guard let url = URL(string: "\(serverUrl)/pair/devices/\(id)") else {
             throw URLError(.badURL)
         }
         var request = URLRequest(url: url)
