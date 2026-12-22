@@ -1,22 +1,6 @@
 import Vapor
 import DJukeboxCommon
 
-// Pushes state to one connected /stream WebSocket client, replacing the old
-// polling of /levels, /queue and /history. On a 50 ms tick it sends:
-//   • levels   — every tick while playing (~20 Hz); one silent frame on stop.
-//                Skipped while the previous one is still unsent (slow reader).
-//   • queue    — whenever the playing queue changes (membership / pause).
-//   • position — a couple of times a second while playing, so the client's
-//                progress bar advances between (rarer) queue frames.
-//   • history  — whenever a play/skip is recorded (History.version changes).
-// While idle (paused / nothing playing / no changes) it sends nothing, so an
-// idle connection generates no traffic. Builds that can't meter their output
-// (Linux subprocess) just never send levels.
-//
-// @unchecked Sendable: all state is only touched from the tick Task and from
-// start/stop, which the upgrade handler / onClose call on the same event loop
-// that spawned the Task; nothing here is actor-isolated, just single-threaded
-// by construction (tick() also reads shared globals like audioPlayer/history).
 // Lets one write be outstanding at a time: meter frames are only worth their
 // latest value, so they are dropped, not queued, while a peer isn't keeping up.
 final class UnsentFrameGate: @unchecked Sendable {
@@ -42,6 +26,22 @@ final class UnsentFrameGate: @unchecked Sendable {
     }
 }
 
+// Pushes state to one connected /stream WebSocket client, replacing the old
+// polling of /levels, /queue and /history. On a 50 ms tick it sends:
+//   • levels   — every tick while playing (~20 Hz); one silent frame on stop.
+//                Skipped while the previous one is still unsent (slow reader).
+//   • queue    — whenever the playing queue changes (membership / pause).
+//   • position — a couple of times a second while playing, so the client's
+//                progress bar advances between (rarer) queue frames.
+//   • history  — whenever a play/skip is recorded (History.version changes).
+// While idle (paused / nothing playing / no changes) it sends nothing, so an
+// idle connection generates no traffic. Builds that can't meter their output
+// (Linux subprocess) just never send levels.
+//
+// @unchecked Sendable: all state is only touched from the tick Task and from
+// start/stop, which the upgrade handler / onClose call on the same event loop
+// that spawned the Task; nothing here is actor-isolated, just single-threaded
+// by construction (tick() also reads shared globals like audioPlayer/history).
 final class StreamSession: @unchecked Sendable {
     private let ws: WebSocket
     private var task: Task<Void, Never>?

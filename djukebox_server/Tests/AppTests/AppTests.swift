@@ -189,9 +189,9 @@ final class AppTests: XCTestCase {
         do {
             audioPlayer = FakeAudioPlayer()
             try configure(app)
-            app.http.server.configuration.hostname = "127.0.0.1"
-            app.http.server.configuration.port = 0
-            try await app.startup()
+            // not app.startup(), which parses the test runner's arguments
+            try await app.asyncBoot()
+            try await app.server.start(address: .hostname("127.0.0.1", port: 0))
             let port = try XCTUnwrap(app.http.server.shared.localAddress?.port)
 
             let peer = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
@@ -210,9 +210,11 @@ final class AppTests: XCTestCase {
             XCTAssertEqual(result, .completed)
             try? await peer.close().get()
         } catch {
+            await app.server.shutdown()
             try? await app.asyncShutdown()
             throw error
         }
+        await app.server.shutdown()
         try await app.asyncShutdown()
     }
 
