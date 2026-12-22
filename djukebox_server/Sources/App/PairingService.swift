@@ -45,8 +45,10 @@ public final class PairingService: @unchecked Sendable {
     private static let requestTTL: TimeInterval = 5 * 60
     // most failed code guesses before a request is burned
     private static let maxClaimAttempts = 5
-    // cap on concurrent pending requests (the request endpoint is unauthenticated)
-    private static let maxPendingRequests = 20
+    // caps on concurrent pending requests (the request endpoint is
+    // unauthenticated): in all, and from any one address
+    static let maxPendingRequests = 20
+    static let maxPendingPerAddress = 5
 
     public enum State: String, Content {
         case requested      // waiting for a trusted client to approve
@@ -163,14 +165,16 @@ public final class PairingService: @unchecked Sendable {
         private final class Request {
             let id: String
             let name: String
+            let address: String
             let createdAt: Double
             var state: State
             var code: String?
             var attempts: Int
 
-            init(id: String, name: String, createdAt: Double) {
+            init(id: String, name: String, address: String, createdAt: Double) {
                 self.id = id
                 self.name = name
+                self.address = address
                 self.createdAt = createdAt
                 self.state = .requested
                 self.code = nil
@@ -181,24 +185,30 @@ public final class PairingService: @unchecked Sendable {
         private var requests: [String: Request] = [:]
 
         /// Step 1 (new device): register an intent to pair. Returns the request id
-        /// the device polls and later claims with. Drops the oldest expired
-        /// entries first.
-        func createRequest(name: String) -> String {
+        /// the device polls and later claims with, or nil when this address, or
+        /// the table, already has as many as it may. A live request is never
+        /// dropped to make room. Denied ones don't count.
+        func createRequest(name: String, address: String) -> String? {
             pruneExpired()
-            // if we're somehow flooded with live requests, refuse rather than grow
-            if requests.count >= PairingService.maxPendingRequests {
-                Log.w("pairing: too many pending requests, dropping the oldest")
-                if let oldest = requests.values.min(by: { $0.createdAt < $1.createdAt }) {
-                    requests[oldest.id] = nil
-                }
+            let live = requests.values.filter { $0.state != .denied }
+            guard live.count < PairingService.maxPendingRequests,
+                  live.filter({ $0.address == address }).count < PairingService.maxPendingPerAddress
+            else {
+                Log.w("pairing: too many pending requests, refusing one from \(address)")
+                return nil
             }
             let id = PairingService.randomHex(bytes: 16)
             let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
             requests[id] = Request(id: id,
                                    name: trimmed.isEmpty ? "Unknown device" : trimmed,
+                                   address: address,
                                    createdAt: Date().timeIntervalSince1970)
-            Log.i("pairing: new request \(id) from \(trimmed)")
+            Log.i("pairing: new request \(id) from \(trimmed) at \(address)")
             return id
+        }
+
+        func removeAll() {
+            requests = [:]
         }
 
         /// Step 5 (trusted client): the list of requests still waiting to be approved.
@@ -298,8 +308,14 @@ public final class PairingService: @unchecked Sendable {
 
     // MARK: - pairing flow (forwards to the actor-isolated request table)
 
-    public func createRequest(name: String) async -> String {
-        await requestTable.createRequest(name: name)
+    /// Nil when the request is refused because too many are already pending.
+    public func createRequest(name: String, from address: String) async -> String? {
+        await requestTable.createRequest(name: name, address: address)
+    }
+
+    /// Forgets every pending request; for tests, which share one service.
+    func removeAllRequests() async {
+        await requestTable.removeAll()
     }
 
     public func pending() async -> [PendingInfo] {
