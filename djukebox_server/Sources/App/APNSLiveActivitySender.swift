@@ -9,6 +9,9 @@ import DJukeboxLiveActivityShared
 struct APNSLiveActivitySender: LiveActivityPushSending {
     let app: Application
     let settings: APNSSettings
+    /// The library's client registry is an actor, so registration finishes
+    /// after `install` returns; `send` waits for it.
+    let registration: Task<Void, Never>
 
     /// Registers the APNs client on `app` (token auth from the .p8 file).
     static func install(on app: Application, settings: APNSSettings) throws -> APNSLiveActivitySender {
@@ -19,13 +22,15 @@ struct APNSLiveActivitySender: LiveActivityPushSending {
                 keyIdentifier: settings.keyId,
                 teamIdentifier: settings.teamId),
             environment: settings.environment == .production ? .production : .development)
-        app.apns.containers.use(
-            configuration,
-            eventLoopGroupProvider: .shared(app.eventLoopGroup),
-            responseDecoder: JSONDecoder(),
-            requestEncoder: makeLiveActivityEncoder(),
-            as: .default)
-        return APNSLiveActivitySender(app: app, settings: settings)
+        let registration = Task {
+            await app.apns.containers.use(
+                configuration,
+                eventLoopGroupProvider: .shared(app.eventLoopGroup),
+                responseDecoder: JSONDecoder(),
+                requestEncoder: makeLiveActivityEncoder(),
+                as: .default)
+        }
+        return APNSLiveActivitySender(app: app, settings: settings, registration: registration)
     }
 
     func send(_ push: LiveActivityPush, to token: String) async -> LiveActivityPushOutcome {
@@ -43,8 +48,9 @@ struct APNSLiveActivitySender: LiveActivityPushSending {
             apnsID: nil,
             topic: settings.topic,
             collapseID: nil)
+        await registration.value
         do {
-            try await app.apns.client.send(request)
+            _ = try await app.apns.client.send(request)
             return .sent
         } catch let error as APNSError {
             if error.responseStatus == 410 || "\(error)".contains("BadDeviceToken") {
@@ -57,13 +63,10 @@ struct APNSLiveActivitySender: LiveActivityPushSending {
     }
 }
 
-/// APNSCore only exposes `.immediately` (10); its other values are not public, so
-/// priority 5 is built from the same single-Int layout (checked by a unit test).
+/// APNs priority 10 is immediate delivery; anything lower is sent as 5, which
+/// lets the device schedule it around its power state.
 func apnsPriority(_ value: Int) -> APNSPriority {
-    guard value < 10, MemoryLayout<APNSPriority>.size == MemoryLayout<Int>.size else {
-        return .immediately
-    }
-    return unsafeBitCast(value, to: APNSPriority.self)
+    value < 10 ? .consideringDevicePower : .immediately
 }
 
 /// The Live Activity update payload. Written out by hand (instead of the

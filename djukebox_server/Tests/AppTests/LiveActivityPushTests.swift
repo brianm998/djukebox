@@ -3,6 +3,8 @@ import XCTest
 import DJukeboxCommon
 import DJukeboxLiveActivityShared
 import APNSCore
+import Vapor
+import VaporAPNS
 
 private struct StubTrack: AudioTrackType {
     let Credit = "Credit"
@@ -140,8 +142,28 @@ final class LiveActivityPushTests: XCTestCase {
 
     func testApnsPriorityValues() {
         XCTAssertEqual(apnsPriority(10), .immediately)
-        XCTAssertNotEqual(apnsPriority(5), .immediately)
-        XCTAssertEqual(apnsPriority(5), apnsPriority(5))
+        XCTAssertEqual(apnsPriority(5), .consideringDevicePower)
+    }
+
+    func testInstallRegistersTheAPNsClient() async throws {
+        let keyFile = NSTemporaryDirectory() + "djukebox-apns-\(UUID().uuidString).p8"
+        try P256.Signing.PrivateKey().pemRepresentation
+            .write(toFile: keyFile, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(atPath: keyFile) }
+        let settings = try XCTUnwrap(APNSSettings(environment: [
+            "DJUKEBOX_APNS_KEY_FILE": keyFile,
+            "DJUKEBOX_APNS_KEY_ID": "K",
+            "DJUKEBOX_APNS_TEAM_ID": "T"]))
+        let app = try await Application.make(.testing)
+        do {
+            let sender = try APNSLiveActivitySender.install(on: app, settings: settings)
+            await sender.registration.value
+            _ = await app.apns.client   // traps if nothing is registered
+        } catch {
+            try? await app.asyncShutdown()
+            throw error
+        }
+        try await app.asyncShutdown()
     }
 
     func testSettingsNeedKeyIdAndTeam() {
