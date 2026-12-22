@@ -428,6 +428,7 @@
 		D3FD29F324648928009C41A2 /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				APS_ENVIRONMENT = development;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = DJukeboxiOS/DJukeboxiOS.entitlements;
 				CODE_SIGN_STYLE = Automatic;
@@ -452,9 +453,12 @@
 		D3FD29F424648928009C41A2 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
+				APS_ENVIRONMENT = production;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = DJukeboxiOS/DJukeboxiOS.entitlements;
-				CODE_SIGN_STYLE = Automatic;
+				CODE_SIGN_IDENTITY = "Apple Distribution";
+				"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "Apple Distribution";
+				CODE_SIGN_STYLE = Manual;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_ASSET_PATHS = "\"DJukeboxiOS/Preview Content\"";
 				DEVELOPMENT_TEAM = G3L75S65V9;
@@ -468,6 +472,7 @@
 				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.brianm998.djukebox.mac;
 				PRODUCT_NAME = DJukebox;
+				PROVISIONING_PROFILE_SPECIFIER = "$(DJUKEBOX_APP_PROFILE)";
 				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -498,7 +503,9 @@
 		A0000001000000000000A802 /* Release */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
-				CODE_SIGN_STYLE = Automatic;
+				CODE_SIGN_IDENTITY = "Apple Distribution";
+				"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "Apple Distribution";
+				CODE_SIGN_STYLE = Manual;
 				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = G3L75S65V9;
 				INFOPLIST_FILE = DJukeboxLiveActivity/Info.plist;
@@ -512,6 +519,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.brianm998.djukebox.mac.LiveActivity;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
+				PROVISIONING_PROFILE_SPECIFIER = "$(DJUKEBOX_ACTIVITY_PROFILE)";
 				SWIFT_VERSION = 6.0;
 				TARGETED_DEVICE_FAMILY = 1;
 			};
