@@ -44,8 +44,12 @@ public protocol AsyncAudioPlayerType {
     // auditioning of a volume adjustment. Routes to the server (remote queue) or
     // the local playback tap (local queue). No-op default for players that can't.
     func setLivePlaybackGain(decibels: Double)
+
+    // Why the queue has stopped by itself, to show the user; nil if it hasn't.
+    var playbackProblem: PlaybackProblem? { get }
 }
 
 public extension AsyncAudioPlayerType {
+    var playbackProblem: PlaybackProblem? { nil }
     func setLivePlaybackGain(decibels: Double) { }
 }
