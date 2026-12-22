@@ -43,7 +43,6 @@ public enum CatalogLoadState: Equatable, Sendable {
     case failed   // the last attempt failed; another is scheduled
     case loaded
 }
-}
 
 // this is a view model used to update SwiftUI
 //
