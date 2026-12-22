@@ -88,7 +88,7 @@ public struct BigButtonView: View {
 
     public var body: some View {
         let localPlayToggle = Binding<Bool>(get: { self.trackFetcher.queueType == .local },
-                                            set: { try? self.trackFetcher.watch(queue: $0 ? .local : .remote) })
+                                            set: { self.trackFetcher.selectQueue($0 ? .local : .remote) })
 
         return
           VStack(alignment: .leading) {
@@ -96,9 +96,9 @@ public struct BigButtonView: View {
                   SkipCurrentTrackButton(trackFetcher: self.trackFetcher)
 
                   if(self.trackFetcher.isPaused) {
-                      PlayButton(audioPlayer: self.trackFetcher.audioPlayer)
+                      PlayButton(trackFetcher: self.trackFetcher)
                   } else {
-                      PauseButton(audioPlayer: self.trackFetcher.audioPlayer)
+                      PauseButton(trackFetcher: self.trackFetcher)
                   }
 
                   VerticalPlayingTimeRemainingView(trackFetcher: trackFetcher)
@@ -177,7 +177,7 @@ public struct SmallButtonView: View {
 
   public var body: some View {
         let localPlayToggle = Binding<Bool>(get: { self.trackFetcher.queueType == .local },
-                                            set: { try? self.trackFetcher.watch(queue: $0 ? .local : .remote) })
+                                            set: { self.trackFetcher.selectQueue($0 ? .local : .remote) })
         let volumeLabel = volumeGainLabel(trackFetcher.currentTrackGainDB).map { "Set Volume…  (\($0))" } ?? "Set Volume…"
         return VStack {
 
@@ -198,8 +198,8 @@ public struct SmallButtonView: View {
                               self.showingPlayForPicker = true
                           }
                           Button(volumeLabel) { self.showingVolumePicker = true }
-                          Button("Refresh Queue") { self.trackFetcher.refreshQueue() }
-                          Button("Refresh Tracks") { self.trackFetcher.refreshTracks() }
+                          Button("Refresh Queue") { self.trackFetcher.refreshQueueForUser() }
+                          Button("Refresh Tracks") { self.trackFetcher.refreshTracksForUser() }
                           Button("Cache Current Queue") { self.trackFetcher.cacheQueue() }
                           Button("Clear Cache…", role: .destructive) { self.confirmingClearCache = true }
                           Button("Clear Queue", role: .destructive) { self.trackFetcher.clearPlayingQueue() }
@@ -230,9 +230,9 @@ public struct SmallButtonView: View {
                     SkipCurrentTrackButton(trackFetcher: self.trackFetcher)
 
                     if(self.trackFetcher.isPaused) {
-                        PlayButton(audioPlayer: self.trackFetcher.audioPlayer)
+                        PlayButton(trackFetcher: self.trackFetcher)
                     } else {
-                        PauseButton(audioPlayer: self.trackFetcher.audioPlayer)
+                        PauseButton(trackFetcher: self.trackFetcher)
                     }
 
                     if !trackFetcher.useLocalContentOnly {

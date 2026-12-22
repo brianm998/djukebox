@@ -8,6 +8,7 @@
 
 import UIKit
 import CarPlay
+import Combine
 import DJukeboxClient
 import os
 
@@ -49,6 +50,7 @@ final class CarPlayTemplates {
     private let libraryTemplate: CPListTemplate
     private let actionsTemplate: CPListTemplate
     let root: CPTabBarTemplate
+    private var errorSubscription: AnyCancellable?
     private lazy var refresher = CarPlayRefresher(model: model) { [weak self] list, screen in
         self?.update(list, with: screen)
     }
@@ -73,10 +75,27 @@ final class CarPlayTemplates {
 
     func attach(trackFetcher: TrackFetcher?) {
         refresher.attach(trackFetcher: trackFetcher)
+        // the phone's banner can't be seen from the car
+        errorSubscription = trackFetcher?.newErrorMessages
+            .sink { [weak self] message in
+                MainActor.assumeIsolated { self?.showError(message) }
+            }
+    }
+
+    private func showError(_ message: String) {
+        guard interfaceController.presentedTemplate == nil else { return }
+        let ok = CPAlertAction(title: "OK", style: .cancel) { [weak self] _ in
+            Task { @MainActor in
+                self?.interfaceController.dismissTemplate(animated: true, completion: nil)
+            }
+        }
+        let alert = CPAlertTemplate(titleVariants: [message], actions: [ok])
+        interfaceController.presentTemplate(alert, animated: true, completion: nil)
     }
 
     func detach() {
         refresher.detach()
+        errorSubscription = nil
     }
 
     func pushQueue() {

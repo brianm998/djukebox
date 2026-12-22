@@ -88,6 +88,7 @@ struct PanelWindowRoot: View {
                 }
                 DropIndicatorOverlay(windowID: model.id)
             }
+            .errorBanner(for: sharedClient.trackFetcher)
         } else {
             Color.clear.onAppear { buildBrowseClient(from: sharedClient) }
         }

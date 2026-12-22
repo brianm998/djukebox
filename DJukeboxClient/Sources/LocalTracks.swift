@@ -301,31 +301,35 @@ public class LocalTracks: LocalCache, LocalTrackType, @unchecked Sendable {
         fetcher?.cacheDidChange()
 
         let cacheDir = self.cacheDir
-        clearTask = Task { @MainActor [previous = clearTask, downloads] in
+        clearTask = Task { @MainActor [previous = clearTask, downloads, weak fetcher] in
             await previous?.value
-            await Task.detached(priority: .utility) {
+            let kept = await Task.detached(priority: .utility) {
                 Self.deleteAudioFiles(in: cacheDir)
             }.value
             downloads.release()
+            if kept > 0 { fetcher?.report("Couldn't delete \(kept) cached files") }
         }
     }
 
     // Removes the cached audio only; the database file stays (its rows are
     // already gone) so the open connection stays valid. Per-file catch: the
     // background reconcile scan can delete a junk placeholder concurrently, and
-    // one missing file must not stop the rest.
-    private static func deleteAudioFiles(in cacheDir: URL?) {
+    // one missing file must not stop the rest. Returns how many are still there.
+    private static func deleteAudioFiles(in cacheDir: URL?) -> Int {
         guard let cacheDir,
               let list = try? FileManager.default.contentsOfDirectory(at: cacheDir,
                                                                       includingPropertiesForKeys: nil)
-        else { return }
+        else { return 0 }
+        var kept = 0
         for url in list where url.pathExtension == "mp3" {
             do {
                 try FileManager.default.removeItem(at: url)
             } catch {
                 Log.e("error \(error)")
+                if FileManager.default.fileExists(atPath: url.path) { kept += 1 }
             }
         }
+        return kept
     }
 
     // The in-memory catalog: the track list and its SHA1 index, always updated

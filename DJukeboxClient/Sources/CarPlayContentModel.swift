@@ -297,26 +297,30 @@ public final class CarPlayContentModel {
                 _ = try await player.playTrack(withHash: sha1)
             case .playAlbum(let artist, let album):
                 let tracks = albumTracks(artist: artist, album: album)
-                guard !tracks.isEmpty else { return false }
+                guard !tracks.isEmpty else { return nothingToPlay(fetcher) }
                 _ = try await player.clearPlayingQueue()
                 _ = try await player.playTracks(tracks)
             case .queueAlbum(let artist, let album):
                 let tracks = albumTracks(artist: artist, album: album)
-                guard !tracks.isEmpty else { return false }
+                guard !tracks.isEmpty else { return nothingToPlay(fetcher) }
                 _ = try await player.playTracks(tracks)
             case .playRandom:
-                guard canPickTracks(fetcher) else { return false }
+                guard canPickTracks(fetcher) else { return nothingToPlay(fetcher) }
                 fetcher.playRandomTrack()
             case .playNewRandom:
-                guard canPickTracks(fetcher) else { return false }
+                guard canPickTracks(fetcher) else { return nothingToPlay(fetcher) }
                 fetcher.playNewRandomTrack()
             case .shuffle:
                 fetcher.shuffleQueue()
             case .playFor(let duration):
-                guard canPickTracks(fetcher) else { return false }
+                guard canPickTracks(fetcher) else { return nothingToPlay(fetcher) }
                 fetcher.playUntil(date: now.addingTimeInterval(duration))
             case .playUntil(let date):
-                guard canPickTracks(fetcher), date > now else { return false }
+                guard canPickTracks(fetcher) else { return nothingToPlay(fetcher) }
+                guard date > now else {
+                    fetcher.report("That time has already passed")
+                    return false
+                }
                 fetcher.playUntil(date: date)
             case .confirmedClearQueue:
                 fetcher.clearPlayingQueue()
@@ -325,9 +329,14 @@ public final class CarPlayContentModel {
             }
             return true
         } catch {
-            Log.w("carplay action failed: \(error)")
+            fetcher.report("Couldn't do that", error)
             return false
         }
+    }
+
+    private func nothingToPlay(_ fetcher: TrackFetcher) -> Bool {
+        fetcher.report("There is nothing to play")
+        return false
     }
 }
 

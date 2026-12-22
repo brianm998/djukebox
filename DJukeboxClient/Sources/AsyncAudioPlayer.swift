@@ -211,7 +211,7 @@ public class AsyncAudioPlayer: AsyncAudioPlayerType {
         player.clearQueue()
     }
 
-    public func shuffleQueue() {
+    public func shuffleQueue() async throws {
         player.shuffleQueue()
     }
 

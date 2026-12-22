@@ -96,16 +96,8 @@ public class ServerAudioPlayer: ServerConnection, AsyncAudioPlayerType, @uncheck
         return true
     }
 
-    public func shuffleQueue() {
-        Task {
-            do {
-                try await self.request(path: "shuffle")
-                Log.i("shuffled")
-                // XXX refresh queue?
-            } catch {
-                Log.w("could not shuffle queue: \(error)")
-            }
-        }
+    public func shuffleQueue() async throws {
+        try await self.request(path: "shuffle")
     }
 
     public func playUntil(date: Date) async throws -> PlayingQueue {
@@ -120,6 +112,9 @@ public class ServerAudioPlayer: ServerConnection, AsyncAudioPlayerType, @uncheck
         liveGainSender.submit(decibels)
     }
 
+    // set by the track fetcher, to tell the user
+    @MainActor var onLiveGainFailure: (@MainActor (Error) -> Void)?
+
     // made on first use (a lazy var can't take a main-actor closure)
     @MainActor private var madeLiveGainSender: LatestValueSender<Double>?
 
@@ -131,6 +126,7 @@ public class ServerAudioPlayer: ServerConnection, AsyncAudioPlayerType, @uncheck
                 try await self?.request(path: "volume/live/\(decibels)")
             } catch {
                 Log.w("could not set live playback gain: \(error)")
+                self?.onLiveGainFailure?(error)
             }
         }
         madeLiveGainSender = sender

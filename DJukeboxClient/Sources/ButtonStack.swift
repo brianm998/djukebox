@@ -4,21 +4,16 @@ import DJukeboxCommon
 fileprivate let ios_button_size: CGFloat = 60
 
 public struct PlayButton: View {
-    @ObservedObject var audioPlayer: ViewObservableAudioPlayer
+    @ObservedObject var trackFetcher: TrackFetcher
     
-    public init(audioPlayer: ViewObservableAudioPlayer) {
-        self.audioPlayer = audioPlayer
+    public init(trackFetcher: TrackFetcher) {
+        self.trackFetcher = trackFetcher
     }
     
     public var body: some View {
         Button(action: {
             Task {
-                do {
-                    let success = try await self.audioPlayer.player?.resumePlaying()
-                    Log.d("play: \(success)")
-                } catch {
-                    Log.w("DOH \(error)")
-                }
+                await self.trackFetcher.perform("Couldn't resume playing") { _ = try await $0.resumePlaying() }
             }
         }) {
             #if os(iOS)
@@ -34,21 +29,16 @@ public struct PlayButton: View {
 }
 
 public struct PauseButton: View {
-    @ObservedObject var audioPlayer: ViewObservableAudioPlayer
+    @ObservedObject var trackFetcher: TrackFetcher
     
-    public init(audioPlayer: ViewObservableAudioPlayer) {
-        self.audioPlayer = audioPlayer
+    public init(trackFetcher: TrackFetcher) {
+        self.trackFetcher = trackFetcher
     }
     
     public var body: some View {
         Button(action: {
             Task {
-                do {
-                    let success = try await self.audioPlayer.player?.pausePlaying()
-                    Log.d("pause: \(success)")
-                } catch {
-                    Log.w("DOH \(error)")
-                }
+                await self.trackFetcher.perform("Couldn't pause") { _ = try await $0.pausePlaying() }
             }
         }) {
             #if os(iOS)
@@ -72,16 +62,11 @@ public struct SkipCurrentTrackButton: View {
     
     public var body: some View {
         Button(action: {
+            let sha1 = self.trackFetcher.currentTrack?.SHA1 ?? ""
             Task {
-                do {
-                    let success = try await self.trackFetcher.audioPlayer.player?.stopPlayingTrack(
-                        withHash: self.trackFetcher.currentTrack?.SHA1 ?? "",
-                        atIndex: -1)
-                    Log.d("skip: \(success)")
-                } catch {
-                    Log.w("DOH \(error)")
+                await self.trackFetcher.perform("Couldn't skip the track") {
+                    _ = try await $0.stopPlayingTrack(withHash: sha1, atIndex: -1)
                 }
-                self.trackFetcher.refreshQueue()
             }
         }) {
             #if os(iOS)
@@ -167,7 +152,7 @@ public struct RefreshTracksFromServerButton: View {
     }
     
     public var body: some View {
-        Button(action: { self.trackFetcher.refreshTracks() }) {
+        Button(action: { self.trackFetcher.refreshTracksForUser() }) {
             Text("Refresh")
         }
     }
@@ -181,7 +166,7 @@ public struct RefreshQueueButton: View {
     }
 
     public var body: some View {
-        Button(action: { self.trackFetcher.refreshQueue() }) {
+        Button(action: { self.trackFetcher.refreshQueueForUser() }) {
             Text("Refresh Q")
         }
     }
@@ -360,6 +345,8 @@ public struct TrackVolumeSheet: View {
     @State private var decibels: Double = 0
     @State private var userInteracting = false
     @State private var audition = VolumeAudition()
+    @State private var saving = false
+    @State private var saveFailure: String?
     // user-adjustable slider range (dB), defaulting to a -8 … +12 span. The +/-
     // buttons above each end widen or narrow it, kept within the ±24 dB the audio
     // pipeline allows.
@@ -411,6 +398,15 @@ public struct TrackVolumeSheet: View {
                         scopeRow("This Album:", album, .album, track)
                     }
                     scopeRow("This Artist:", track.Artist, .artist, track)
+                }
+                .disabled(saving)
+
+                if saving {
+                    ProgressView().controlSize(.small)
+                } else if let saveFailure {
+                    Label(saveFailure, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(Color.orange)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 Button("Cancel") { isPresented = false }
@@ -466,6 +462,7 @@ public struct TrackVolumeSheet: View {
         audition = VolumeAudition(trackSHA1: sha1, originalDecibels: cached)
         ensureBoundsContain(cached)
         decibels = cached
+        saveFailure = nil
         // …then fetch THIS track's saved gain by its sha1 (onChange applies it)
         if let sha1 {
             trackFetcher.refreshSavedGain(forHash: sha1)
@@ -484,10 +481,28 @@ public struct TrackVolumeSheet: View {
         }
     }
 
+    // The sheet stays up until the server has saved the level.
     private func apply(_ scope: VolumeScope, _ track: AudioTrack) {
+        let restore = audition.restore
+        // while saving, dismissing must not undo what is being saved
         audition.committed = true
-        trackFetcher.setVolume(decibels: decibels, scope: scope, for: track)
-        isPresented = false
+        saving = true
+        saveFailure = nil
+        let save = trackFetcher.setVolume(decibels: decibels, scope: scope, for: track)
+        Task {
+            let saved = await save.value
+            saving = false
+            if saved {
+                isPresented = false
+            } else if isPresented {
+                audition.committed = false
+                saveFailure = trackFetcher.userError?.message
+            } else if let restore {
+                // dismissed while saving, and nothing was saved
+                await trackFetcher.restoreVolume(decibels: restore.decibels,
+                                                 ifStillPlaying: restore.sha1)
+            }
+        }
     }
 
     // A "-  +" pair that steps one end of the slider's range.

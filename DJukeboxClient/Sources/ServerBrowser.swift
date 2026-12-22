@@ -239,7 +239,13 @@ public class ServerBrowser: ObservableObject {
            let queue = fetcher.playingQueue, !queue.tracks.isEmpty, !queue.isPaused,
            let server = fetcher.queues[.remote]
         {
-            Task { _ = try? await server.pausePlaying() }
+            Task {
+                do {
+                    _ = try await server.pausePlaying()
+                } catch {
+                    fetcher.report("Couldn't pause the server", error)
+                }
+            }
         }
         rememberCurrentPlayLocal()
         fetcher.useLocalContentOnly = true

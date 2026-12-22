@@ -26,14 +26,9 @@ public struct NaviTrackList: View {
               .foregroundStyle((self.trackFetcher.cachedTrackSHA1s.contains(track.SHA1) ? CacheStatus.full : .none).color)
               .onTapGesture {
                   Task {
-                      do {
-                          let playedTrack = try await self.trackFetcher.audioPlayer.player?.playTrack(withHash: track.SHA1)
-                          if let playedTrack {
-                              self.fuck = "\(playedTrack.Title) playing"
-                              withAnimation { self.showOneTrackToast = true }
-                          }
-                      } catch {
-                          Log.w("could not play track: \(error)")
+                      if let playedTrack = await self.trackFetcher.playTrack(withHash: track.SHA1) {
+                          self.fuck = "\(playedTrack.Title) playing"
+                          withAnimation { self.showOneTrackToast = true }
                       }
                   }
               }
@@ -52,13 +47,9 @@ public struct NaviTrackList: View {
                   Menu {
                       Button {
                           Task {
-                              do {
-                                  _ = try await self.trackFetcher.audioPlayer.player?.playTracks(tracks)
-                              } catch {
-                                  Log.w("could not play all tracks: \(error)")
+                              if await self.trackFetcher.playAll(tracks) {
+                                  withAnimation { self.showAllTracksToast = true }
                               }
-                              self.trackFetcher.refreshQueue()
-                              withAnimation { self.showAllTracksToast = true }
                           }
                       } label: {
                           Label("Play All", systemImage: "play.fill")

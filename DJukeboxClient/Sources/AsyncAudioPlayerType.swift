@@ -37,7 +37,7 @@ public protocol AsyncAudioPlayerType {
     func clearPlayingQueue() async throws -> Bool
     func pausePlaying() async throws -> Bool
     func resumePlaying() async throws -> Bool
-    func shuffleQueue()
+    func shuffleQueue() async throws
     func playUntil(date: Date) async throws -> PlayingQueue
 
     // Immediately set the currently-playing track's playback gain (dB) for live

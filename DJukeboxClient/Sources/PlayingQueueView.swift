@@ -53,32 +53,22 @@ public struct PlayingQueueView: View {
             let positionsAhead = endIndex-startIndex-1
             Log.d("moving track \(trackToMove.SHA1) up \(positionsAhead) positions from \(startIndex)")
             Task {
-                do {
-                    let queue = try await trackFetcher.audioPlayer.player?.movePlayingTrack(
-                        withHash: trackToMove.SHA1,
-                        fromIndex: startIndex,
-                        toIndex: startIndex + positionsAhead)
-                    if let queue {
-                        self.trackFetcher.update(playingQueue: queue)
-                    }
-                } catch {
-                    Log.w("could not move playing track: \(error)")
+                await trackFetcher.perform("Couldn't move the track") {
+                    let queue = try await $0.movePlayingTrack(withHash: trackToMove.SHA1,
+                                                              fromIndex: startIndex,
+                                                              toIndex: startIndex + positionsAhead)
+                    self.trackFetcher.update(playingQueue: queue)
                 }
             }
         } else if startIndex > endIndex {
             let positionsBehind = startIndex-endIndex
             Log.d("moving track \(trackToMove.SHA1) down \(positionsBehind) positions from \(startIndex)")
             Task {
-                do {
-                    let queue = try await trackFetcher.audioPlayer.player?.movePlayingTrack(
-                        withHash: trackToMove.SHA1,
-                        fromIndex: startIndex,
-                        toIndex: startIndex - positionsBehind)
-                    if let queue {
-                        self.trackFetcher.update(playingQueue: queue)
-                    }
-                } catch {
-                    Log.w("could not move playing track: \(error)")
+                await trackFetcher.perform("Couldn't move the track") {
+                    let queue = try await $0.movePlayingTrack(withHash: trackToMove.SHA1,
+                                                              fromIndex: startIndex,
+                                                              toIndex: startIndex - positionsBehind)
+                    self.trackFetcher.update(playingQueue: queue)
                 }
             }
         } else {

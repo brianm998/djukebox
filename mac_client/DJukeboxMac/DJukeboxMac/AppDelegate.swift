@@ -87,22 +87,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 return keypress
             }
             if keypress.characters == " ",
-               let player = browser.currentClient?.trackFetcher.audioPlayer.player
+               let fetcher = browser.currentClient?.trackFetcher,
+               let player = fetcher.audioPlayer.player
             {
-                if player.isPaused {
-                    Task {
-                        do {
-                            _ = try await player.resumePlaying()
-                        } catch {
-                            Log.e("could not resume playing: \(error)")
-                        }
-                    }
-                } else {
-                    Task {
-                        do {
-                            _ = try await player.pausePlaying()
-                        } catch {
-                            Log.e("could not pause playing: \(error)")
+                let resume = player.isPaused
+                Task {
+                    await fetcher.perform(resume ? "Couldn't resume playing" : "Couldn't pause") {
+                        if resume {
+                            _ = try await $0.resumePlaying()
+                        } else {
+                            _ = try await $0.pausePlaying()
                         }
                     }
                 }

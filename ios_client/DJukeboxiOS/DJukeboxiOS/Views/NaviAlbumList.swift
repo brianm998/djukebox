@@ -32,24 +32,18 @@ public struct NaviAlbumList: View {
                   Menu {
                       Button {
                           Task {
-                              do {
-                                  _ = try await self.trackFetcher.audioPlayer.player?.playNewRandomTrack(forArtist: self.artist)
-                              } catch {
-                                  Log.w("could not play new random track: \(error)")
+                              await self.trackFetcher.perform("Couldn't play a new random track") {
+                                  _ = try await $0.playNewRandomTrack(forArtist: self.artist)
                               }
-                              self.trackFetcher.refreshQueue()
                           }
                       } label: {
                           Label("Play New Random Track", systemImage: "shuffle")
                       }
                       Button {
                           Task {
-                              do {
-                                  _ = try await self.trackFetcher.audioPlayer.player?.playRandomTrack(forArtist: self.artist)
-                              } catch {
-                                  Log.w("could not play random track: \(error)")
+                              await self.trackFetcher.perform("Couldn't play a random track") {
+                                  _ = try await $0.playRandomTrack(forArtist: self.artist)
                               }
-                              self.trackFetcher.refreshQueue()
                           }
                       } label: {
                           Label("Play Random Track", systemImage: "shuffle")

@@ -251,7 +251,7 @@ public final class NowPlayingCoordinator {
                 _ = try await player.stopPlayingTrack(withHash: track.SHA1, atIndex: -1)
             }
         } catch {
-            Log.e("could not handle remote command \(command): \(error)")
+            trackFetcher.report("The remote control command failed", error)
         }
         trackFetcher.refreshQueue()
     }

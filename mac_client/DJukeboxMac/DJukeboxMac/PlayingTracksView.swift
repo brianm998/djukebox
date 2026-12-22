@@ -82,7 +82,7 @@ public struct BigButtonView: View {
 
     public var body: some View {
         let localPlayToggle = Binding<Bool>(get: { self.trackFetcher.queueType == .local },
-                                            set: { try? self.trackFetcher.watch(queue: $0 ? .local : .remote) })
+                                            set: { self.trackFetcher.selectQueue($0 ? .local : .remote) })
 
         // master volume sits on its own row beneath the button bar
         return VStack {
@@ -103,9 +103,9 @@ public struct BigButtonView: View {
                 SkipCurrentTrackButton(trackFetcher: self.trackFetcher)
 
                 if(self.trackFetcher.isPaused) {
-                    PlayButton(audioPlayer: self.trackFetcher.audioPlayer)
+                    PlayButton(trackFetcher: self.trackFetcher)
                 } else {
-                    PauseButton(audioPlayer: self.trackFetcher.audioPlayer)
+                    PauseButton(trackFetcher: self.trackFetcher)
                 }
 
                 VerticalPlayingTimeRemainingView(trackFetcher: trackFetcher)
@@ -125,10 +125,10 @@ public struct BigButtonView: View {
                     Section("Queue") {
                         Button("Shuffle Queue") { self.trackFetcher.shuffleQueue() }
                         Button("Clear Queue", role: .destructive) { self.trackFetcher.clearPlayingQueue() }
-                        Button("Refresh Queue") { self.trackFetcher.refreshQueue() }
+                        Button("Refresh Queue") { self.trackFetcher.refreshQueueForUser() }
                     }
                     Section("Library & Cache") {
-                        Button("Refresh Tracks") { self.trackFetcher.refreshTracks() }
+                        Button("Refresh Tracks") { self.trackFetcher.refreshTracksForUser() }
                         Button("Cache Queue") { self.trackFetcher.cacheQueue() }
                         Button("Clear Cache…", role: .destructive) { self.confirmingClearCache = true }
                     }

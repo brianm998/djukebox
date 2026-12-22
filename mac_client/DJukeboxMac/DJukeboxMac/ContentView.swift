@@ -50,6 +50,7 @@ struct ContentView: View {
                             .allowsHitTesting(false)
                     }
                 }
+                .errorBanner(for: client.trackFetcher)
                 .id(client.serverConnection.url)
             }
         }

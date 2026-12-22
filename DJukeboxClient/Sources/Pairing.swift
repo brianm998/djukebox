@@ -313,11 +313,14 @@ public class PairingMonitor: ObservableObject {
     @Published public private(set) var pending: [PendingPairRequest] = []
     // set after approving: the request name + the code to display to the user
     @Published public var activeCode: (name: String, code: String)?
+    // why the last Allow or Deny didn't work
+    @Published public var errorMessage: String?
 
     private let serverURL: String
     private let authHeaderValue: String
     private var pollTask: Task<Void, Never>?
-    private let session = URLSession.shared
+    // replaceable so tests can answer without sockets
+    var session = URLSession.shared
     // requests this device chose to ignore ("Not now") — hidden locally without
     // denying them for everyone else.
     private var ignoredIds: Set<String> = []
@@ -352,20 +355,26 @@ public class PairingMonitor: ObservableObject {
     }
 
     public func approve(_ request: PendingPairRequest) {
-        post("pair/approve", body: ["requestId": request.requestId],
-             decodeAs: PairApproveResponse.self) { [weak self] response in
+        errorMessage = nil
+        post("pair/approve", body: ["requestId": request.requestId]) { [weak self] result in
             guard let self else { return }
-            if let response {
+            do {
+                let response = try JSONDecoder().decode(PairApproveResponse.self, from: result.get())
                 self.activeCode = (name: request.name, code: response.code)
+            } catch {
+                self.errorMessage = "Couldn't allow “\(request.name)” to pair. \(userDescription(of: error))"
             }
             self.poll()
         }
     }
 
     public func deny(_ request: PendingPairRequest) {
-        // /pair/deny returns an empty 200; we don't care about the body, just re-poll.
-        post("pair/deny", body: ["requestId": request.requestId],
-             decodeAs: PairApproveResponse.self) { [weak self] _ in
+        errorMessage = nil
+        // /pair/deny returns an empty 200; only the status matters
+        post("pair/deny", body: ["requestId": request.requestId]) { [weak self] result in
+            if case .failure(let error) = result {
+                self?.errorMessage = "Couldn't deny “\(request.name)”. \(userDescription(of: error))"
+            }
             self?.poll()
         }
     }
@@ -377,6 +386,7 @@ public class PairingMonitor: ObservableObject {
     public func ignore(_ request: PendingPairRequest) {
         ignoredIds.insert(request.requestId)
         pending.removeAll { $0.requestId == request.requestId }
+        errorMessage = nil
     }
 
     // MARK: - networking
@@ -397,14 +407,13 @@ public class PairingMonitor: ObservableObject {
         }
     }
 
-    private func post<T: Decodable & Sendable>(_ path: String,
-                                    body: [String: String],
-                                    decodeAs: T.Type,
-                                    closure: @escaping (T?) -> Void)
+    private func post(_ path: String,
+                      body: [String: String],
+                      closure: @escaping (Result<Data, Error>) -> Void)
     {
         guard let url = URL(string: "\(serverURL)/\(path)"),
               let payload = try? JSONEncoder().encode(body) else {
-            closure(nil)
+            closure(.failure(URLError(.badURL)))
             return
         }
         var request = URLRequest(url: url)
@@ -414,11 +423,16 @@ public class PairingMonitor: ObservableObject {
         request.httpBody = payload
         request.timeoutInterval = 15
         Task { @MainActor in
-            guard let (data, _) = try? await session.data(for: request) else {
-                closure(nil)
-                return
+            do {
+                let (data, response) = try await session.data(for: request)
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                guard (200..<300).contains(status) else {
+                    throw ServerConnectionError.badStatus(status)
+                }
+                closure(.success(data))
+            } catch {
+                closure(.failure(error))
             }
-            closure(try? JSONDecoder().decode(T.self, from: data))
         }
     }
 }
