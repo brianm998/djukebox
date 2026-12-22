@@ -37,11 +37,17 @@ public final class PanelWindowModel: ObservableObject, Identifiable {
 public final class PanelWindowController: NSObject, NSWindowDelegate, ObservableObject {
     private let browser: ServerBrowser
     private let makeView: @MainActor (Panel, Client) -> AnyView
-    private var models: [UUID: PanelWindowModel] = [:]
-    private var windows: [UUID: NSWindow] = [:]
+    private(set) var models: [UUID: PanelWindowModel] = [:]
+    private(set) var windows: [UUID: NSWindow] = [:]
     private var saveTask: Task<Void, Never>?
 
     public let dragSession = PanelDragSession()
+    // Replaced by tests, which must not touch the real layout file or put windows
+    // on screen. `layoutURL` nil means the real file.
+    var layoutURL: URL?
+    var showWindow: (NSWindow) -> Void = { $0.makeKeyAndOrderFront(nil) }
+    /// The windows on screen, frontmost first.
+    var orderedWindows: () -> [NSWindow] = { NSApplication.shared.orderedWindows.filter(\.isVisible) }
     public private(set) weak var primaryWindow: NSWindow? {
         didSet { primaryWindowID = primaryWindow.flatMap { windowID($0) } }
     }
@@ -93,7 +99,7 @@ public final class PanelWindowController: NSObject, NSWindowDelegate, Observable
     // MARK: - Launch / reset
 
     public func restoreWindows() {
-        let store = LayoutStore.load() ?? LayoutStore.defaultStore(frame: Self.defaultFrame())
+        let store = LayoutStore.load(from: layoutURL) ?? LayoutStore.defaultStore(frame: Self.defaultFrame())
         let toOpen = store.windows.isEmpty
             ? [WindowLayout(frame: Self.defaultFrame(), root: .defaultLayout())]
             : store.windows
@@ -103,9 +109,22 @@ public final class PanelWindowController: NSObject, NSWindowDelegate, Observable
         primaryWindow = toOpen.first.flatMap { windows[$0.id] }
     }
 
+    /// Bring the saved layout back once every window has been closed (the Dock
+    /// icon was clicked). False if a window is still open, even a minimized one.
+    @discardableResult
+    public func reopenWindowsIfNoneOpen() -> Bool {
+        guard windows.isEmpty else { return false }
+        restoreWindows()
+        return true
+    }
+
     public func resetToDefault() {
-        LayoutStorage.clear()
-        for (_, window) in windows { window.delegate = nil; window.close() }
+        LayoutStorage.clear(at: layoutURL)
+        for (id, window) in windows {
+            window.delegate = nil
+            window.close()
+            dragSession.removeWindow(id)
+        }
         windows.removeAll()
         models.removeAll()
         let layout = WindowLayout(frame: Self.defaultFrame(), root: .defaultLayout())
@@ -153,7 +172,7 @@ public final class PanelWindowController: NSObject, NSWindowDelegate, Observable
         } else {
             window.setFrame(frame, display: false)
         }
-        window.makeKeyAndOrderFront(nil)
+        showWindow(window)
         windows[id] = window
     }
 
@@ -178,7 +197,7 @@ public final class PanelWindowController: NSObject, NSWindowDelegate, Observable
     // MARK: - Tear-out (drag a panel / artist / album out to a new window)
 
     private func isInsideAnyWindow(_ screenPoint: CGPoint) -> Bool {
-        windows.values.contains { $0.frame.contains(screenPoint) }
+        windowUnder(screenPoint) != nil
     }
 
     /// Move a panel out of its window into a fresh window at the drop point. A
@@ -199,7 +218,7 @@ public final class PanelWindowController: NSObject, NSWindowDelegate, Observable
     /// beside (a brand-new panel has nothing to swap with).
     public func handleCreate(_ panel: Panel, target: DropTarget) {
         defer {
-            windows[target.windowID]?.makeKeyAndOrderFront(nil)
+            windows[target.windowID].map(showWindow)
             persist()
         }
         guard let dst = models[target.windowID],
@@ -232,7 +251,10 @@ public final class PanelWindowController: NSObject, NSWindowDelegate, Observable
         guard let (winID, window) = windowUnder(screenPoint) else { return nil }
         if let excludeWindow, winID == excludeWindow { return nil }
         guard let local = windowLocalPoint(screenPoint, window: window),
-              let frames = leafFrames[winID] else { return nil }
+              let root = models[winID]?.root,
+              // a closed or moved panel leaves its last frame behind
+              let frames = leafFrames[winID]?.filter({ root.panel(withID: $0.key) != nil })
+        else { return nil }
         guard let (leafID, rect) = frames.first(where: { $0.value.contains(local) }) else { return nil }
         if let draggingPanelID, leafID == draggingPanelID { return nil }
         return DropTarget(windowID: winID, leafID: leafID, zone: zone(for: local, in: rect))
@@ -260,7 +282,7 @@ public final class PanelWindowController: NSObject, NSWindowDelegate, Observable
                                           with: .split(id: UUID(), axis: splitAxis,
                                                        children: children, fractions: [0.5, 0.5]))
         closeWindow(sourceWindowID)
-        windows[target.windowID]?.makeKeyAndOrderFront(nil)
+        windows[target.windowID].map(showWindow)
         persist()
     }
 
@@ -268,7 +290,7 @@ public final class PanelWindowController: NSObject, NSWindowDelegate, Observable
     func handleDrop(panel: Panel, from sourceID: UUID, target: DropTarget) {
         guard panel.id != target.leafID else { return }   // self-drop
         defer {
-            windows[target.windowID]?.makeKeyAndOrderFront(nil)
+            windows[target.windowID].map(showWindow)
             persist()
         }
 
@@ -314,9 +336,12 @@ public final class PanelWindowController: NSObject, NSWindowDelegate, Observable
         windows[id]?.close()   // triggers windowWillClose → cleanup
     }
 
+    // The frontmost of our windows at this point.
     private func windowUnder(_ point: CGPoint) -> (UUID, NSWindow)? {
-        for (id, window) in windows where window.isVisible && window.frame.contains(point) {
-            return (id, window)
+        for window in orderedWindows() where window.frame.contains(point) {
+            if let id = windowID(window), windows[id] === window {
+                return (id, window)
+            }
         }
         return nil
     }
@@ -343,18 +368,26 @@ public final class PanelWindowController: NSObject, NSWindowDelegate, Observable
 
     // MARK: - Persistence
 
+    // With no window open there is nothing to save: the file keeps the last
+    // layout that had one.
     public func persist() {
+        guard !models.isEmpty else { return }
         saveTask?.cancel()
-        let snapshot = models.values.map { model in
-            WindowLayout(id: model.id,
-                         frame: windows[model.id]?.frame ?? model.frame,
-                         root: model.root)
-        }
+        let snapshot = currentLayout()
+        let url = layoutURL
         saveTask = Task {
             try? await Task.sleep(for: .milliseconds(400))
             guard !Task.isCancelled else { return }
-            await LayoutStore(windows: snapshot).save()
+            await snapshot.save(to: url)
         }
+    }
+
+    private func currentLayout() -> LayoutStore {
+        LayoutStore(windows: models.values.map { model in
+            WindowLayout(id: model.id,
+                         frame: windows[model.id]?.frame ?? model.frame,
+                         root: model.root)
+        })
     }
 
     // MARK: - NSWindowDelegate
@@ -362,6 +395,11 @@ public final class PanelWindowController: NSObject, NSWindowDelegate, Observable
     public func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow,
               let id = windowID(window) else { return }
+        if windows.count == 1 {
+            // the last window: save it while it is still here
+            saveTask?.cancel()
+            currentLayout().saveNow(to: layoutURL)
+        }
         window.delegate = nil
         windows[id] = nil
         models[id] = nil

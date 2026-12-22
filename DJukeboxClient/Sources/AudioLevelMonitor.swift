@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import os
 import DJukeboxCommon
@@ -38,13 +39,20 @@ public final class AudioLevelMonitor: ObservableObject {
     // Task, unlike Timer, is Sendable, so deinit can cancel it directly with no
     // nonisolated(unsafe) escape hatch needed.
     private var tickTask: Task<Void, Never>?
+    // restarts the loop when the watched queue starts playing
+    private var queueObserver: AnyCancellable?
+
+    var isRunning: Bool { tickTask != nil }
 
     public init(localMeter: AudioLevelMeter, trackFetcher: TrackFetcher?) {
         self.localMeter = localMeter
         self.trackFetcher = trackFetcher
         self.leftRing = Array(repeating: 0, count: windowSize)
         self.rightRing = Array(repeating: 0, count: windowSize)
-        start()
+        queueObserver = trackFetcher?.$playingQueue.sink { [weak self] queue in
+            guard Self.isPlaying(queue) else { return }
+            MainActor.assumeIsolated { self?.start() }
+        }
     }
 
     deinit { tickTask?.cancel() }
@@ -54,26 +62,37 @@ public final class AudioLevelMonitor: ObservableObject {
         remoteLevels.withLock { $0 = levels }
     }
 
+    // Does nothing if the loop is already running. It stops by itself once
+    // nothing is playing and the tubes are at rest.
     public func start() {
-        tickTask?.cancel()
+        guard tickTask == nil else { return }
         let intervalMillis = Int(1000 / sampleHz)
         tickTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(intervalMillis))
                 guard !Task.isCancelled else { return }
-                self?.tick()
+                guard let self, self.tick() else { return }
             }
         }
     }
 
-    private func tick() {
+    private static func isPlaying(_ queue: PlayingQueue?) -> Bool {
+        guard let queue else { return false }
+        return !queue.isPaused && !queue.tracks.isEmpty
+    }
+
+    // False when the loop has nothing left to do.
+    private func tick() -> Bool {
         let isRemote = (trackFetcher?.queueType == .remote)
-        let paused = trackFetcher?.audioPlayer.isPaused ?? true
+        // ServerAudioPlayer.isPaused is a cache the server pushes never update,
+        // so only the on-device player is asked directly
+        let playing = Self.isPlaying(trackFetcher?.playingQueue)
+            && (isRemote || trackFetcher?.audioPlayer.isPaused == false)
 
         var rawLeft = 0.0
         var rawRight = 0.0
 
-        if paused {
+        if !playing {
             // feed silence so the average decays smoothly to rest
         } else if isRemote {
             let remote = remoteLevels.withLock { $0 }
@@ -97,12 +116,20 @@ public final class AudioLevelMonitor: ObservableObject {
         let newLeft = normalize(avgLeft)
         let newRight = normalize(avgRight)
 
+        if !playing && leftRing.allSatisfy({ $0 == 0 }) && rightRing.allSatisfy({ $0 == 0 }) {
+            if left != 0 { left = 0 }
+            if right != 0 { right = 0 }
+            tickTask = nil
+            return false
+        }
+
         // don't republish (and re-render SwiftUI) when idle and unchanged
         let eps = 0.004
         if abs(newLeft - left) > eps || abs(newRight - right) > eps {
             left = newLeft
             right = newRight
         }
+        return true
     }
 
     // Map a linear amplitude onto a perceptual 0...1 via a dB window, so quiet
