@@ -23,6 +23,21 @@
 		<string>@DB_PATH@</string>
 		<key>DJUKEBOX_REQUIRE_MUSIC_DIR</key>
 		<string>1</string>
+		<!-- Live Activity push over APNs (see LAUNCH_AGENT.md). All three of the
+		     first values must be set, or the push stays off. Uncomment to
+		     enable it. -->
+		<!--
+		<key>DJUKEBOX_APNS_KEY_FILE</key>
+		<string>/path/to/AuthKey_XXXXXXXXXX.p8</string>
+		<key>DJUKEBOX_APNS_KEY_ID</key>
+		<string>XXXXXXXXXX</string>
+		<key>DJUKEBOX_APNS_TEAM_ID</key>
+		<string>XXXXXXXXXX</string>
+		<key>DJUKEBOX_APNS_ENV</key>
+		<string>sandbox</string>
+		<key>DJUKEBOX_APNS_BUNDLE_ID</key>
+		<string>com.brianm998.djukebox.mac</string>
+		-->
 	</dict>
 	<key>WorkingDirectory</key>
 	<string>@INSTALL_DIR@</string>

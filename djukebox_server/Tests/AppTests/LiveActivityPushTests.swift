@@ -1,0 +1,149 @@
+@testable import App
+import XCTest
+import DJukeboxCommon
+import DJukeboxLiveActivityShared
+
+private struct StubTrack: AudioTrackType {
+    let Credit = "Credit"
+    let Title: String
+    let SHA1: String
+    let timeInterval: Double?
+}
+
+private final class FakeSender: LiveActivityPushSending, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _sent: [(push: LiveActivityPush, token: String)] = []
+    var invalidTokens: Set<String> = []
+
+    var sent: [(push: LiveActivityPush, token: String)] {
+        lock.lock(); defer { lock.unlock() }
+        return _sent
+    }
+
+    func send(_ push: LiveActivityPush, to token: String) async -> LiveActivityPushOutcome {
+        lock.lock(); defer { lock.unlock() }
+        _sent.append((push, token))
+        return invalidTokens.contains(token) ? .tokenInvalid : .sent
+    }
+}
+
+final class LiveActivityPushTests: XCTestCase {
+
+    private func makeDatabase() throws -> JukeboxDatabase {
+        let path = NSTemporaryDirectory() + "djukebox-la-\(UUID().uuidString).sqlite"
+        return try JukeboxDatabase(path: path)
+    }
+
+    func testContentStateRoundTripsThroughPlainDecoder() throws {
+        let player = FakeAudioPlayer()
+        player.playingTrack = StubTrack(Title: "Now", SHA1: "a", timeInterval: 200)
+        player.playingTrackPosition = 30
+        player.playingTrackDuration = 200
+        player.trackQueue = ["b"]
+        let now = Date(timeIntervalSinceReferenceDate: 700_000_000)
+        let state = liveActivityContentState(
+            player: player,
+            lookup: { _ in StubTrack(Title: "Next", SHA1: "b", timeInterval: 120) },
+            now: now)
+
+        XCTAssertTrue(state.hasTrack)
+        XCTAssertTrue(state.isPlaying)
+        XCTAssertEqual(state.mode, .server)
+        XCTAssertEqual(state.server, .available)
+        XCTAssertEqual(state.next?.title, "Next")
+        XCTAssertEqual(state.trackEnd, now.addingTimeInterval(170))
+
+        let data = try makeLiveActivityEncoder().encode(state)
+        let decoded = try JSONDecoder().decode(DJukeboxActivityContentState.self, from: data)
+        XCTAssertEqual(decoded, state)
+
+        // dates are seconds since 2001, ActivityKit's default
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let end = try XCTUnwrap(json["trackEnd"] as? Double)
+        XCTAssertEqual(end, state.trackEnd?.timeIntervalSinceReferenceDate)
+    }
+
+    func testEmptyQueueIsNoTrack() {
+        let state = liveActivityContentState(player: FakeAudioPlayer(), lookup: { _ in nil })
+        XCTAssertFalse(state.hasTrack)
+        XCTAssertFalse(state.isPlaying)
+        XCTAssertNil(state.staleDate)
+    }
+
+    func testStaleDateIsTrackEndPlusFiveWithoutNext() {
+        let player = FakeAudioPlayer()
+        player.playingTrack = StubTrack(Title: "Now", SHA1: "a", timeInterval: 100)
+        player.playingTrackPosition = 0
+        player.playingTrackDuration = 100
+        let now = Date(timeIntervalSinceReferenceDate: 1000)
+        let state = liveActivityContentState(player: player, lookup: { _ in nil }, now: now)
+        XCTAssertEqual(state.staleDate, now.addingTimeInterval(105))
+    }
+
+    func testOnePushPerChangeWithPriorityAndDeadTokenRemoval() async throws {
+        let database = try makeDatabase()
+        for (id, token) in [("act-1", "t1"), ("act-2", "t2")] {
+            try database.upsertLiveActivityToken(deviceId: "d", activityId: id, token: token, at: 1)
+        }
+        let player = FakeAudioPlayer()
+        player.playingTrack = StubTrack(Title: "A", SHA1: "a", timeInterval: 100)
+        player.trackQueue = ["b"]
+        let sender = FakeSender()
+        sender.invalidTokens = ["t2"]
+        let pusher = LiveActivityPusher(
+            sender: sender, database: database,
+            signature: { PlaybackSignature(player: player) },
+            content: { liveActivityContentState(player: player, lookup: { _ in nil }) })
+
+        await pusher.tick()                       // baseline
+        await pusher.tick()                       // unchanged
+        XCTAssertEqual(sender.sent.count, 0)
+
+        player.trackQueue = ["b", "c"]            // queue-only change
+        await pusher.tick()
+        await pusher.tick()
+        XCTAssertEqual(sender.sent.count, 2)      // both tokens, once
+        XCTAssertEqual(Set(sender.sent.map(\.token)), ["t1", "t2"])
+        XCTAssertEqual(sender.sent.map(\.push.priority), [5, 5])
+        // t2 answered 410: removed
+        XCTAssertEqual(try database.liveActivityTokens().map(\.token), ["t1"])
+
+        player.isPaused = true                    // pause change
+        await pusher.tick()
+        XCTAssertEqual(sender.sent.count, 3)
+        XCTAssertEqual(sender.sent.last?.push.priority, 10)
+
+        player.playingTrack = StubTrack(Title: "B", SHA1: "b", timeInterval: 100)  // track change
+        await pusher.tick()
+        XCTAssertEqual(sender.sent.count, 4)
+        XCTAssertEqual(sender.sent.last?.push.priority, 10)
+
+        player.playingTrack = nil                 // stopped: hasTrack false, still pushed
+        await pusher.tick()
+        XCTAssertEqual(sender.sent.count, 5)
+        XCTAssertFalse(try XCTUnwrap(sender.sent.last).push.state.hasTrack)
+    }
+
+    func testTokenStoreUpsertAndDelete() throws {
+        let database = try makeDatabase()
+        try database.upsertLiveActivityToken(deviceId: "d", activityId: "x", token: "t1", at: 1)
+        try database.upsertLiveActivityToken(deviceId: "d", activityId: "x", token: "t2", at: 2)
+        XCTAssertEqual(try database.liveActivityTokens().map(\.token), ["t2"])
+        try database.deleteLiveActivityTokens(token: "t2")
+        XCTAssertTrue(try database.liveActivityTokens().isEmpty)
+        try database.upsertLiveActivityToken(deviceId: "d", activityId: "y", token: "t3", at: 3)
+        try database.deleteLiveActivityToken(activityId: "y")
+        XCTAssertTrue(try database.liveActivityTokens().isEmpty)
+    }
+
+    func testSettingsNeedKeyIdAndTeam() {
+        XCTAssertNil(APNSSettings(environment: [:]))
+        XCTAssertNil(APNSSettings(environment: ["DJUKEBOX_APNS_KEY_FILE": "/k.p8",
+                                                "DJUKEBOX_APNS_KEY_ID": "K"]))
+        let s = APNSSettings(environment: ["DJUKEBOX_APNS_KEY_FILE": "/k.p8",
+                                           "DJUKEBOX_APNS_KEY_ID": "K",
+                                           "DJUKEBOX_APNS_TEAM_ID": "T"])
+        XCTAssertEqual(s?.environment, .sandbox)
+        XCTAssertEqual(s?.topic, "com.brianm998.djukebox.mac.push-type.liveactivity")
+    }
+}

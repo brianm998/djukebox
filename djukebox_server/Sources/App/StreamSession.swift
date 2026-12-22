@@ -101,14 +101,6 @@ final class StreamSession: @unchecked Sendable {
         }
     }
 
-    // Captures what a client cares about for the queue: pause state, the current
-    // track, and the pending order. Position is deliberately excluded (that's the
-    // position frames' job) so it doesn't force a full queue resend every tick.
-    private func queueSignature() -> String {
-        let current = audioPlayer.playingTrack?.SHA1 ?? "-"
-        return "\(audioPlayer.isPaused)|\(current)|\(audioPlayer.trackQueue.joined(separator: ","))"
-    }
-
     private func send(_ frame: StreamFrame) {
         guard let data = try? encoder.encode(frame),
               let json = String(data: data, encoding: .utf8) else { return }

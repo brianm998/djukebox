@@ -20,6 +20,13 @@ x-shared_environment: &shared_environment
   DATABASE_NAME: vapor_database
   DATABASE_USERNAME: vapor_username
   DATABASE_PASSWORD: vapor_password
+  # Live Activity push over APNs (all of the first three needed; mount the .p8
+  # into the container, never commit it):
+  # DJUKEBOX_APNS_KEY_FILE: /run/secrets/apns.p8
+  # DJUKEBOX_APNS_KEY_ID: XXXXXXXXXX
+  # DJUKEBOX_APNS_TEAM_ID: XXXXXXXXXX
+  # DJUKEBOX_APNS_ENV: sandbox
+  # DJUKEBOX_APNS_BUNDLE_ID: com.brianm998.djukebox.mac
 
 services:
   app:

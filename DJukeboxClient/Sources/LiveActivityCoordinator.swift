@@ -17,6 +17,10 @@ public final class LiveActivityCoordinator: LiveActivityObserver {
     private var activity: Activity<DJukeboxActivityAttributes>?
     private var lastState: DJukeboxActivityContentState?
     private var pending: Task<Void, Never>?
+    // leaves each activity's push token with the connected server
+    private let relay = LiveActivityTokenRelay()
+    // per activity id: the tasks watching its push token and its end
+    private var observers: [String: [Task<Void, Never>]] = [:]
 
     init(browser: ServerBrowser) {
         self.browser = browser
@@ -25,6 +29,10 @@ public final class LiveActivityCoordinator: LiveActivityObserver {
             .sink { [weak self] state in
                 if case .connected(let client) = state {
                     self?.attach(to: client.trackFetcher)
+                    let server = client.serverConnection.hasServer
+                        ? client.serverConnection as? any LiveActivityTokenServing : nil
+                    guard let self else { return }
+                    Task { await self.relay.serverChanged(server) }
                 }
                 self?.refresh()
             }
@@ -46,6 +54,7 @@ public final class LiveActivityCoordinator: LiveActivityObserver {
             activity = first
             lastState = nil
         }
+        observe(first)
         let extraIDs = existing.dropFirst().map(\.id)
         if !extraIDs.isEmpty {
             Task { await Self.end(ids: extraIDs) }
@@ -64,23 +73,82 @@ public final class LiveActivityCoordinator: LiveActivityObserver {
         refresh()
     }
 
-    // Called when the scene becomes active.
+    // Watches an activity's push token (sent to the server) and its end (token
+    // removed from the server). Once per activity.
+    private func observe(_ activity: Activity<DJukeboxActivityAttributes>) {
+        let id = activity.id
+        guard observers[id] == nil else { return }
+        let tokenTask = Task { [weak self] in
+            if let current = activity.pushToken {
+                await self?.relay.tokenUpdated(activityId: id, token: Self.hex(current))
+            }
+            for await data in activity.pushTokenUpdates {
+                await self?.relay.tokenUpdated(activityId: id, token: Self.hex(data))
+            }
+        }
+        let stateTask = Task { [weak self] in
+            for await state in activity.activityStateUpdates {
+                if state == .ended || state == .dismissed {
+                    await self?.activityDidEnd(id)
+                    return
+                }
+            }
+        }
+        observers[id] = [tokenTask, stateTask]
+    }
+
+    private func activityDidEnd(_ id: String) async {
+        for task in observers[id] ?? [] { task.cancel() }
+        observers[id] = nil
+        if activity?.id == id {
+            activity = nil
+            lastState = nil
+        }
+        await relay.activityEnded(activityId: id)
+    }
+
+    private static func hex(_ data: Data) -> String {
+        data.map { String(format: "%02x", $0) }.joined()
+    }
+
+    // Called when the scene becomes active, the only place an activity can be
+    // requested.
     public func appBecameActive() {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
         if adoptExistingActivity() {
-        } else if activity == nil || activity?.activityState != .active {
-            let state = currentState()
-            do {
-                activity = try Activity.request(
-                    attributes: DJukeboxActivityAttributes(),
-                    content: .init(state: state, staleDate: staleDate(for: state)),
-                    pushType: nil)
-                lastState = state
-            } catch {
-                Log.e("could not start live activity: \(error)")
+            // started without push (an older build): end it and ask again, so
+            // the server can update it
+            if let old = activity, old.pushToken == nil {
+                let id = old.id
+                activity = nil
+                lastState = nil
+                Task {
+                    await Self.end(ids: [id])
+                    await self.activityDidEnd(id)
+                    self.startActivity()
+                    self.refresh()
+                }
+                return
             }
+        } else if activity == nil || activity?.activityState != .active {
+            startActivity()
         }
         refresh()
+    }
+
+    private func startActivity() {
+        let state = currentState()
+        do {
+            let new = try Activity.request(
+                attributes: DJukeboxActivityAttributes(),
+                content: .init(state: state, staleDate: staleDate(for: state)),
+                pushType: .token)
+            activity = new
+            lastState = state
+            observe(new)
+        } catch {
+            Log.e("could not start live activity: \(error)")
+        }
     }
 
     private func currentState() -> DJukeboxActivityContentState {
@@ -109,17 +177,18 @@ public final class LiveActivityCoordinator: LiveActivityObserver {
             now: Date())
     }
 
-    // In server mode the app is suspended in the background and cannot update,
-    // so let the activity go stale shortly after the track should have ended.
     private func staleDate(for state: DJukeboxActivityContentState) -> Date? {
-        guard state.mode == .server, state.isPlaying, let end = state.trackEnd else { return nil }
-        return state.next != nil ? end : end.addingTimeInterval(5)
+        state.staleDate
     }
 
     // Push the current state now (after a lock-screen button tap).
     func refreshNow() { refresh() }
 
     private func refresh() {
+        // Local mode takes the push tokens off the server (and Server mode puts
+        // them back); the relay ignores repeats.
+        let local = browser?.playbackMode == .local
+        Task { await relay.modeChanged(local: local) }
         if activity == nil { adoptExistingActivity() }
         guard let activity else { return }
         let state = currentState()

@@ -104,6 +104,12 @@ public final class JukeboxDatabase: @unchecked Sendable {
         CREATE TABLE IF NOT EXISTS paired_clients (
           id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
           token_hash TEXT NOT NULL UNIQUE, created_at REAL NOT NULL, last_seen REAL NOT NULL);
+
+        -- the APNs push token of each running Live Activity, so the server can
+        -- update the lock screen while the app is suspended. One row per activity.
+        CREATE TABLE IF NOT EXISTS live_activity_tokens (
+          activity_id TEXT PRIMARY KEY, device_id TEXT NOT NULL,
+          token TEXT NOT NULL, updated_at REAL NOT NULL);
         """)
     }
 
@@ -163,6 +169,58 @@ public final class JukeboxDatabase: @unchecked Sendable {
                 if let hash = columnText(stmt, 0) { hashes.insert(hash) }
             }
             return hashes
+        }
+    }
+
+    // MARK: - live activity tokens
+
+    public struct LiveActivityTokenRow: Equatable, Sendable {
+        public let deviceId: String
+        public let activityId: String
+        public let token: String
+        public let updatedAt: Double
+    }
+
+    /// Stores (or replaces) the push token of one activity.
+    public func upsertLiveActivityToken(deviceId: String, activityId: String,
+                                        token: String, at time: Double) throws {
+        try queue.sync {
+            try execOnQueue("""
+              INSERT INTO live_activity_tokens (activity_id, device_id, token, updated_at)
+              VALUES (?,?,?,?)
+              ON CONFLICT(activity_id) DO UPDATE SET device_id=excluded.device_id,
+                token=excluded.token, updated_at=excluded.updated_at;
+              """, text: [activityId, deviceId, token], doubles: [time])
+        }
+    }
+
+    public func deleteLiveActivityToken(activityId: String) throws {
+        try queue.sync {
+            try execOnQueue("DELETE FROM live_activity_tokens WHERE activity_id = ?;",
+                            text: [activityId])
+        }
+    }
+
+    public func deleteLiveActivityTokens(token: String) throws {
+        try queue.sync {
+            try execOnQueue("DELETE FROM live_activity_tokens WHERE token = ?;", text: [token])
+        }
+    }
+
+    public func liveActivityTokens() throws -> [LiveActivityTokenRow] {
+        try queue.sync {
+            var rows: [LiveActivityTokenRow] = []
+            let stmt = try prepareOnQueue("""
+              SELECT device_id, activity_id, token, updated_at
+              FROM live_activity_tokens ORDER BY activity_id;
+              """)
+            defer { sqlite3_finalize(stmt) }
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                rows.append(LiveActivityTokenRow(
+                    deviceId: columnText(stmt, 0) ?? "", activityId: columnText(stmt, 1) ?? "",
+                    token: columnText(stmt, 2) ?? "", updatedAt: sqlite3_column_double(stmt, 3)))
+            }
+            return rows
         }
     }
 

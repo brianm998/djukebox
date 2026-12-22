@@ -687,6 +687,36 @@ func versionRoutes(_ open: any RoutesBuilder) throws {
     }
 }
 
+// The body of POST /liveactivity/token.
+struct LiveActivityTokenBody: Content {
+    let activityId: String
+    let token: String
+}
+
+// The client registers the push token of its running Live Activity here, so the
+// server can update the lock screen while the app is suspended.
+func liveActivityRoutes(_ protected: any RoutesBuilder) throws {
+    // curl -H Authorization:<token> -H 'content-type: application/json' -d '{"activityId":"…","token":"<hex>"}' localhost:8080/liveactivity/token
+    protected.post("liveactivity", "token") { req async throws -> Response in
+        let body = try req.content.decode(LiveActivityTokenBody.self)
+        guard !body.activityId.isEmpty, !body.token.isEmpty else { throw Abort(.badRequest) }
+        let device = PairingService.deviceId(forCredential: req.headers.first(name: "Authorization"))
+        try await offload {
+            try jukeboxDatabase.upsertLiveActivityToken(
+                deviceId: device, activityId: body.activityId, token: body.token,
+                at: Date().timeIntervalSince1970)
+        }
+        return Response(status: .ok)
+    }
+
+    // curl -X DELETE -H Authorization:<token> localhost:8080/liveactivity/token/<activityId>
+    protected.delete("liveactivity", "token", ":activityId") { req async throws -> Response in
+        guard let activityId = req.parameters.get("activityId") else { throw Abort(.badRequest) }
+        try await offload { try jukeboxDatabase.deleteLiveActivityToken(activityId: activityId) }
+        return Response(status: .ok)
+    }
+}
+
 func routes(_ app: Application) throws {
 
     // Every route that used to open with `AuthController(...).headerAuth`/`track`/
@@ -702,6 +732,7 @@ func routes(_ app: Application) throws {
     try playerRoutes(protected)
     try volumeRoutes(protected)
     try pairingRoutes(app, protected: protected)
+    try liveActivityRoutes(protected)
     try versionRoutes(app)
 }
 

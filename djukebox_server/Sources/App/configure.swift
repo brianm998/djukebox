@@ -182,6 +182,29 @@ public func configure(_ app: Application) throws {
     Log.d("pairing: \(jukeboxDatabase.count(ofTable: "paired_clients")) paired device(s); loopback is trusted without pairing")
     _ = pairingService
 
+    // Live Activity push: only when APNs is configured
+    configureLiveActivityPush(app)
+
     // register routes
     try routes(app)
+}
+
+// Starts the Live Activity pusher when every APNs variable is present;
+// otherwise logs once that it is off and makes no APNs calls.
+func configureLiveActivityPush(_ app: Application,
+                               environment: [String: String] = ProcessInfo.processInfo.environment)
+{
+    guard let settings = APNSSettings(environment: environment) else {
+        Log.i("Live Activity push is off (set DJUKEBOX_APNS_KEY_FILE, _KEY_ID and _TEAM_ID to enable)")
+        return
+    }
+    do {
+        let sender = try APNSLiveActivitySender.install(on: app, settings: settings)
+        let pusher = LiveActivityPusher(sender: sender, database: jukeboxDatabase)
+        liveActivityPusher = pusher
+        Task { await pusher.start() }
+        Log.i("Live Activity push is on (\(settings.environment.rawValue), topic \(settings.topic))")
+    } catch {
+        Log.e("Live Activity push is off: could not set up APNs: \(error)")
+    }
 }

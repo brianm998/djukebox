@@ -8,8 +8,8 @@ import DJukeboxCommon
 final class FakeAudioPlayer: AudioPlayerType, @unchecked Sendable {
     var isPaused = false
     var trackQueue: [String] = []
-    var playingTrack: AudioTrackType? { nil }
-    var playingTrackDuration: TimeInterval? { nil }
+    var playingTrack: AudioTrackType?
+    var playingTrackDuration: TimeInterval?
     var playingTrackPosition: TimeInterval?
 
     private(set) var skipCount = 0
