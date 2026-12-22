@@ -100,6 +100,10 @@ is off and carries on. Never commit the `.p8`; its path comes only from the
 environment. Use `sandbox` for development builds of the app and `production` for
 TestFlight / App Store builds.
 
+**A server that pushes to TestFlight or App Store builds needs
+`DJUKEBOX_APNS_ENV=production`.** Those builds are signed with the production
+push entitlement, so APNs refuses their tokens at the default sandbox.
+
 ## macOS notes
 
 - The first run may show prompts for **Local Network** access (Bonjour
