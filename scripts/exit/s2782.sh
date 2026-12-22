@@ -26,9 +26,12 @@ check(archive.fetch("env") == secrets.transform_values { |name| "${{ secrets.#{n
       "macOS App Store must use the dedicated key and shared team ID")
 check(job.dig("env", "DRY_RUN") == "${{ needs.version.outputs.dry_run }}", "missing resolved dry-run mode")
 
-other_jobs = jobs.reject { |id, _job| id == "macos-appstore" }
-check(!other_jobs.to_s.include?("secrets.MAC_APPSTORE_"), "dedicated key must be scoped to macOS App Store")
-{ "ios-app" => "Archive for TestFlight", "macos-app" => "Archive, sign, notarize and package",
+other_jobs = jobs.reject { |id, _job| %w[macos-appstore ios-app].include?(id) }
+check(!other_jobs.to_s.include?("secrets.MAC_APPSTORE_"), "dedicated key must be scoped to macOS App Store and iOS")
+ios_env = jobs.fetch("ios-app").fetch("steps").find { |step| step["name"] == "Archive for TestFlight" }.fetch("env")
+check(secrets.all? { |name, secret| ios_env[name] == "${{ secrets.#{secret} }}" },
+      "ios-app must use the dedicated key and shared team ID")
+{ "macos-app" => "Archive, sign, notarize and package",
   "server" => "Build, sign, notarize and package" }.each do |id, step_name|
   env = jobs.fetch(id).fetch("steps").find { |step| step["name"] == step_name }.fetch("env")
   check(secrets.keys.all? { |name| env[name] == "${{ secrets.#{name} }}" },

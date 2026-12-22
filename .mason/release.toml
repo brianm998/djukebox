@@ -14,6 +14,10 @@ secrets = [
   { name = "APPLE_CERTIFICATE_P12_BASE64", scope = "repo" },
   { name = "APPLE_CERTIFICATE_PASSWORD", scope = "repo" },
   { name = "APPLE_TEAM_ID", scope = "repo" },
+  { name = "IOS_ACTIVITY_PROFILE_BASE64", scope = "repo" },
+  { name = "IOS_APP_PROFILE_BASE64", scope = "repo" },
+  { name = "IOS_DIST_CERTIFICATE_P12_BASE64", scope = "repo" },
+  { name = "IOS_DIST_CERTIFICATE_PASSWORD", scope = "repo" },
   { name = "KEYCHAIN_PASSWORD", scope = "repo" },
   { name = "MAC_APPSTORE_API_ISSUER_ID", scope = "repo" },
   { name = "MAC_APPSTORE_API_KEY_ID", scope = "repo" },
@@ -50,7 +54,8 @@ files = [
 
 [train.build]
 input = "build"
-floor = 0
+# Build 14.1 from the old numbering is already on TestFlight for 0.1.0.
+floor = 15
 
 [train.github]
 workflows = [{ file = "release.yml", required = true }]
