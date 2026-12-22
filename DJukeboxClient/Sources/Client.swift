@@ -87,6 +87,15 @@ public class Client {
                       levelMonitor: self.levelMonitor)
     }
 
+    // A copy for one window's browse panels: its own artist/album/track selection
+    // over this client's catalog, local tracks, player and offline flag.
+    @MainActor
+    func browsingCopy() -> Client {
+        let client = copy()
+        client.trackFetcher = TrackFetcher(browsing: trackFetcher)
+        return client
+    }
+
     fileprivate init(trackFetcher: TrackFetcher,
                      historyFetcher: HistoryFetcher,
                      serverConnection: ServerType,
