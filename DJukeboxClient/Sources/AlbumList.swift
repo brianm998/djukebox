@@ -15,9 +15,14 @@ public struct AlbumList: View {
                 Text(trackFetcher.albumTitle)
                 if self.trackFetcher.albums.count > 0 {
                     Button(action: {
+                        // the list can empty between drawing and tapping
+                        guard let artist = self.trackFetcher.albums.first?.Artist else {
+                            Log.w("no artist to play")
+                            return
+                        }
                         Task {
                             do {
-                                _ = try await self.trackFetcher.audioPlayer.player?.playRandomTrack(forArtist: self.trackFetcher.albums[0].Artist)
+                                _ = try await self.trackFetcher.audioPlayer.player?.playRandomTrack(forArtist: artist)
                             } catch {
                                 Log.w("could not play random track: \(error)")
                             }
@@ -27,9 +32,14 @@ public struct AlbumList: View {
                         Text("Random")
                     }
                     Button(action: {
+                        // the list can empty between drawing and tapping
+                        guard let artist = self.trackFetcher.albums.first?.Artist else {
+                            Log.w("no artist to play")
+                            return
+                        }
                         Task {
                             do {
-                                _ = try await self.trackFetcher.audioPlayer.player?.playNewRandomTrack(forArtist: self.trackFetcher.albums[0].Artist)
+                                _ = try await self.trackFetcher.audioPlayer.player?.playNewRandomTrack(forArtist: artist)
                             } catch {
                                 Log.w("could not play new random track: \(error)")
                             }

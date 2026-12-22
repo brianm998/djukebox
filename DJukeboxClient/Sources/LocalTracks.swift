@@ -156,10 +156,17 @@ public class LocalTracks: LocalCache, LocalTrackType, @unchecked Sendable {
     // Cheaply decide whether a cached file is really audio by sniffing its first
     // bytes (an mp3 starts with an "ID3" tag or an MPEG frame sync). This rejects
     // saved HTTP error bodies (JSON/HTML/empty) without reading the whole file.
-    private func isLikelyAudioFile(atPath path: String) -> Bool {
+    func isLikelyAudioFile(atPath path: String) -> Bool {
         guard let handle = FileHandle(forReadingAtPath: path) else { return false }
         defer { try? handle.close() }
-        let head = handle.readData(ofLength: 3)
+        let head: Data
+        do {
+            // nil at end of file
+            head = try handle.read(upToCount: 3) ?? Data()
+        } catch {
+            Log.w("could not read \(path): \(error)")
+            return false
+        }
         guard head.count == 3 else { return false }
         let b = [UInt8](head)
         if b[0] == 0x49, b[1] == 0x44, b[2] == 0x33 { return true }   // "ID3"

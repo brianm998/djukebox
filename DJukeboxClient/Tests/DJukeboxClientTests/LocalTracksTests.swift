@@ -37,4 +37,9 @@ struct LocalTracksTests {
         #expect(map.allSatisfy { $0.value.SHA1 == $0.key && $0.value.Title == latestTitle[$0.key] })
         #expect(store.audioTrack(forHash: "sha0")?.Title == latestTitle["sha0"])
     }
+
+    // a directory opens for reading but every read of it fails
+    @Test func aFailedReadIsNotAudio() {
+        #expect(!makeStore().isLikelyAudioFile(atPath: FileManager.default.temporaryDirectory.path))
+    }
 }
