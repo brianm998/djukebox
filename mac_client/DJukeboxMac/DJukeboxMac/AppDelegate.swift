@@ -15,9 +15,6 @@ import DJukeboxClient
 // machine is reached over loopback (trusted, no pairing), and a server on the
 // WiFi requires this device to pair (see PairingClient / PairingStore).
 
-// @MainActor: window handle only ever touched from the main-actor app lifecycle.
-@MainActor var theWindow: NSWindow!
-
 // @main replaces the deprecated @NSApplicationMain (an error under Swift 6);
 // NSApplicationDelegate supplies the synthesized entry point.
 @main
@@ -68,7 +65,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             }
             panelController = controller
             controller.restoreWindows()
-            theWindow = controller.primaryWindow
             installMenuCommands()
         } else {
             // Classic single fixed-layout window (fallback).
@@ -76,12 +72,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
               contentRect: NSRect(x: 0, y: 0, width: 480, height: 300),
               styleMask: [.titled, .closable, .miniaturizable, .resizable],
               backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false // `window` owns it
             window.title = "DJukebox"
             window.center()
             window.setFrameAutosaveName("Main Window")
             window.contentView = NSHostingView(rootView: ContentView(browser))
             window.makeKeyAndOrderFront(nil)
-            theWindow = window
         }
 
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { keypress in
@@ -115,6 +111,17 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                 return keypress
             }
         }
+    }
+
+    // A click on the Dock icon with no window showing.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        guard !hasVisibleWindows else { return true }
+        if let panelController {
+            // false: reopened here; true lets AppKit restore a minimized window
+            return !panelController.reopenWindowsIfNoneOpen()
+        }
+        window?.makeKeyAndOrderFront(nil)
+        return true
     }
 
     func applicationWillTerminate(_ aNotification: Notification) {
@@ -214,7 +221,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     @objc private func resetLayout(_: Any?) {
         panelController?.resetToDefault()
-        theWindow = panelController?.primaryWindow
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
