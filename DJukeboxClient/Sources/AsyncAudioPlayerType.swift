@@ -44,8 +44,13 @@ public protocol AsyncAudioPlayerType {
     // auditioning of a volume adjustment. Routes to the server (remote queue) or
     // the local playback tap (local queue). No-op default for players that can't.
     func setLivePlaybackGain(decibels: Double)
+
+    // The master level changed. Only the local player needs telling; see
+    // AudioPlayerType.setMasterGain(decibels:reapply:).
+    func setMasterGain(decibels: Double, reapply: Bool)
 }
 
 public extension AsyncAudioPlayerType {
     func setLivePlaybackGain(decibels: Double) { }
+    func setMasterGain(decibels: Double, reapply: Bool) { }
 }

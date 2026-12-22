@@ -27,6 +27,11 @@ public protocol AudioPlayerType {
     // default below.
     func setLivePlaybackGain(decibels: Double)
 
+    // Tell a player that applies the master gain itself what it now is. With
+    // `reapply`, also recompute the gain of the tracks it already holds. No-op
+    // default: the server folds its own master into its playback.
+    func setMasterGain(decibels: Double, reapply: Bool)
+
     // The player's current per-channel output loudness (0...1), for the clients'
     // vacuum-tube VU meter. Best-effort: only the AVAudioEngine-based MacAudioPlayer
     // can tap and measure its own output. The Linux subprocess player reports
@@ -38,6 +43,7 @@ public protocol AudioPlayerType {
 
 public extension AudioPlayerType {
     func setLivePlaybackGain(decibels: Double) { }
+    func setMasterGain(decibels: Double, reapply: Bool) { }
     var outputLevels: AudioLevels { .unavailable }
 }
 

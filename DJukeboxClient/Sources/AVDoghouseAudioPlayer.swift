@@ -353,7 +353,8 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         trackMap[item] = sha1Hash
         observeStatus(of: item)   // before insert, which starts the load
         player.insert(item, after: nil)
-        let gain = PlaybackGain(levelMeter: levelMeter)   // fresh => unity until the saved value arrives
+        let gain = PlaybackGain(levelMeter: levelMeter)
+        gain.setDecibels(masterGainDB)   // master only, until the saved value arrives
         setGain(gain, for: item)
         attachGain(to: item, asset: asset, gain: gain)
         applySavedGain(gain, forHash: sha1Hash)
@@ -387,7 +388,23 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         }
     }
 
-    // A fresh PlaybackGain is already unity, so there's nothing to reset — just
+    // The master level last reported, so a new item starts attenuated.
+    private var masterGainDB: Double = 0
+
+    // for tests
+    var currentLinearGain: Float? { player.currentItem.flatMap { gain(for: $0) }?.linearGain }
+
+    public func setMasterGain(decibels: Double, reapply: Bool) {
+        masterGainDB = decibels
+        guard reapply else { return }
+        for item in player.items() {
+            if let gain = gain(for: item), let hash = trackMap[item] {
+                applySavedGain(gain, forHash: hash)
+            }
+        }
+    }
+
+    // A fresh PlaybackGain starts at the master level, so just
     // apply this track's saved gain to ITS OWN gain object when the server
     // responds (a few ms on the LAN). Setting it is thread-safe (locked).
     private func applySavedGain(_ gain: PlaybackGain, forHash sha1Hash: String) {

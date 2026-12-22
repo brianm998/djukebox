@@ -45,6 +45,8 @@ public final class PlaybackGain: @unchecked Sendable {
         state.withLock { $0.linearGain = linear }
     }
 
+    var linearGain: Float { state.withLock { $0.linearGain } }
+
     fileprivate func setIsFloat(_ value: Bool) {
         state.withLock { $0.isFloat = value }
     }

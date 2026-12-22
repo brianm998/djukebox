@@ -108,13 +108,18 @@ public class ServerAudioPlayer: ServerConnection, AsyncAudioPlayerType, @uncheck
     }
 
     // remote queue: audition the gain on the server's currently-playing track
+    // A drag calls this once per step; only the latest value is worth sending,
+    // and one request at a time keeps an older one from landing last.
     public func setLivePlaybackGain(decibels: Double) {
-        Task {
-            do {
-                try await self.request(path: "volume/live/\(decibels)")
-            } catch {
-                Log.w("could not set live playback gain: \(error)")
-            }
+        liveGainSender.submit(decibels)
+    }
+
+    @MainActor
+    private lazy var liveGainSender = LatestValueSender<Double> { [weak self] decibels in
+        do {
+            try await self?.request(path: "volume/live/\(decibels)")
+        } catch {
+            Log.w("could not set live playback gain: \(error)")
         }
     }
 }

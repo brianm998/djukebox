@@ -250,6 +250,10 @@ public class AsyncAudioPlayer: AsyncAudioPlayerType {
         player.setLivePlaybackGain(decibels: decibels)
     }
 
+    public func setMasterGain(decibels: Double, reapply: Bool) {
+        player.setMasterGain(decibels: decibels, reapply: reapply)
+    }
+
     public func playUntil(date: Date) async throws -> PlayingQueue {
         let now = Date()
         guard date > now else {
