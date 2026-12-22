@@ -6,21 +6,28 @@
 #   With no target, --server, --mac and --ios are built. Output goes to DIR (default dist/):
 #     --server  djukebox-server-macos-<version>.tar.gz
 #     --mac     DJukebox-<version>.dmg
-#     --ios     DJukeboxiOS-<version>.xcarchive, uploaded to TestFlight
+#     --ios     DJukeboxiOS-<version>.xcarchive and .ipa; the signed .ipa is
+#               checked and then uploaded to TestFlight
 #     --mac-appstore  DJukeboxMac-AppStore-<version>.xcarchive, uploaded to TestFlight
 #   --unsigned    server only: ad hoc signature, no notarization (not releasable)
 #
 # Environment:
 #   APPLE_API_KEY_ID, APPLE_API_ISSUER_ID and either APPLE_API_KEY_PATH (a .p8
 #       file) or APPLE_API_KEY_P8_BASE64: the App Store Connect API key, used to
-#       notarize and to sign and upload App Store builds. Without it --ios is skipped.
+#       notarize, to upload App Store builds and to sign the Mac App Store one.
+#       Without it --ios is skipped.
+#   IOS_DIST_CERTIFICATE_P12_BASE64, IOS_DIST_CERTIFICATE_PASSWORD: the Apple
+#       Distribution certificate that signs the iOS app
+#   IOS_APP_PROFILE_BASE64, IOS_ACTIVITY_PROFILE_BASE64: the App Store profiles of
+#       the iOS app and its Live Activity extension
 #   APPLE_TEAM_ID  default: DEVELOPMENT_TEAM in the Xcode project
 #   APPLE_CERTIFICATE_P12_BASE64, APPLE_CERTIFICATE_PASSWORD, KEYCHAIN_PASSWORD
 #       optional: a Developer ID Application certificate to import into a
 #       temporary keychain. Without it the login keychains are searched.
 #   VERSION        marketing and artifact version (default: scripts/version.sh)
 #   BUILD_NUMBER   CFBundleVersion (default: the Actions run number.attempt, or 1)
-#   DRY_RUN        true skips TestFlight uploads, exporting the Mac package locally
+#   DRY_RUN        true skips TestFlight uploads; the .ipa (checked) and the Mac
+#       package are still exported
 #
 # bash 3.2 compatible.
 set -euo pipefail
@@ -71,8 +78,14 @@ IOS_PROJECT="$ROOT/ios_client/DJukeboxiOS/DJukeboxiOS.xcodeproj"
 # ── Temporary keys and keychain, removed on exit ──────────────────────────────
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/djukebox-release.XXXXXX")"
 KEYCHAIN=""
+KEYCHAIN_PW=""
 OLD_KEYCHAINS=()
+INSTALLED_PROFILES=()
 cleanup() {
+  local profile
+  for profile in ${INSTALLED_PROFILES[@]+"${INSTALLED_PROFILES[@]}"}; do
+    rm -f "$profile"
+  done
   if [ -n "$KEYCHAIN" ]; then
     if [ ${#OLD_KEYCHAINS[@]} -gt 0 ]; then
       security list-keychains -d user -s "${OLD_KEYCHAINS[@]}" || true
@@ -115,22 +128,29 @@ load_api_key() {
   fi
 }
 
+# import_certificate BASE64_VAR PASSWORD_VAR
+# Imports the .p12 in $BASE64_VAR into the temporary keychain, creating the
+# keychain the first time. Does nothing when the variable is empty.
 import_certificate() {
-  [ -n "${APPLE_CERTIFICATE_P12_BASE64:-}" ] || return 0
-  local password="${KEYCHAIN_PASSWORD:-$(uuidgen)}" p12="$WORK/certificate.p12" line
-  step "Importing the certificate into a temporary keychain"
-  (umask 077; echo "$APPLE_CERTIFICATE_P12_BASE64" | base64 --decode > "$p12") \
-    || die "cannot decode APPLE_CERTIFICATE_P12_BASE64"
-  while IFS= read -r line; do
-    OLD_KEYCHAINS[${#OLD_KEYCHAINS[@]}]="$line"
-  done < <(security list-keychains -d user | sed 's/^[[:space:]]*"//; s/"[[:space:]]*$//')
-  KEYCHAIN="$WORK/build.keychain-db"
-  security create-keychain -p "$password" "$KEYCHAIN"
-  security set-keychain-settings -lut 21600 "$KEYCHAIN"
-  security unlock-keychain -p "$password" "$KEYCHAIN"
-  security import "$p12" -k "$KEYCHAIN" -P "${APPLE_CERTIFICATE_PASSWORD:-}" \
-    -T /usr/bin/codesign -T /usr/bin/security
-  security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$KEYCHAIN" >/dev/null
+  local data_var="$1" password_var="$2" p12="$WORK/certificate.p12" line
+  [ -n "${!data_var:-}" ] || return 0
+  step "Importing $data_var into a temporary keychain"
+  (umask 077; echo "${!data_var}" | base64 --decode > "$p12") \
+    || die "cannot decode $data_var"
+  if [ -z "$KEYCHAIN" ]; then
+    KEYCHAIN_PW="${KEYCHAIN_PASSWORD:-$(uuidgen)}"
+    while IFS= read -r line; do
+      OLD_KEYCHAINS[${#OLD_KEYCHAINS[@]}]="$line"
+    done < <(security list-keychains -d user | sed 's/^[[:space:]]*"//; s/"[[:space:]]*$//')
+    KEYCHAIN="$WORK/build.keychain-db"
+    security create-keychain -p "$KEYCHAIN_PW" "$KEYCHAIN"
+    security set-keychain-settings -lut 21600 "$KEYCHAIN"
+    security unlock-keychain -p "$KEYCHAIN_PW" "$KEYCHAIN"
+  fi
+  security import "$p12" -k "$KEYCHAIN" -P "${!password_var:-}" \
+    -T /usr/bin/codesign -T /usr/bin/security \
+    || die "cannot import $data_var; is $password_var right?"
+  security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PW" "$KEYCHAIN" >/dev/null
   security list-keychains -d user -s "$KEYCHAIN" ${OLD_KEYCHAINS[@]+"${OLD_KEYCHAINS[@]}"}
   rm -f "$p12"
 }
@@ -143,7 +163,7 @@ need_developer_id() {
   [ -n "$IDENTITY" ] && return 0
   load_api_key || die "notarizing needs APPLE_API_KEY_ID, APPLE_API_ISSUER_ID and the .p8 key"
   TEAM="$(team_id "$MAC_PROJECT")"
-  import_certificate
+  import_certificate APPLE_CERTIFICATE_P12_BASE64 APPLE_CERTIFICATE_PASSWORD
   local found
   found="$(security find-identity -v -p codesigning ${KEYCHAIN:+"$KEYCHAIN"} \
     | grep "\"Developer ID Application: .*($TEAM)\"" | head -1)" || true
@@ -275,6 +295,25 @@ run_logged() {
   "$@" 2>&1 | tee "$DIST/logs/$name.log"
 }
 
+# App Store Connect holds a build at "Missing Compliance" unless the app itself
+# answers the encryption question, so check what was archived before uploading.
+check_encryption_declaration() { # platform archive
+  local platform="$1" apps="$2/Products/Applications" plist value found=0
+  local contents=""
+  [ "$platform" = iOS ] || contents="Contents/"
+  for plist in "$apps"/*.app/"$contents"Info.plist; do
+    [ -f "$plist" ] || continue
+    found=1
+    # xml1 keeps the type: a string "false" is not the boolean
+    value="$(plutil -extract ITSAppUsesNonExemptEncryption xml1 -o - "$plist" 2>/dev/null)" || value=""
+    case "$value" in
+      *"<false/>"*) ;;
+      *) die "$platform archive: ITSAppUsesNonExemptEncryption must be the boolean false in $plist";;
+    esac
+  done
+  [ "$found" -eq 1 ] || die "$platform archive: no app Info.plist under $apps"
+}
+
 build_appstore() {
   local platform="$1" project="$2" scheme="$3" product="$4" log_name="$5"
   local archive="$DIST/$product-$VERSION.xcarchive" options="$WORK/$log_name-options.plist"
@@ -288,40 +327,20 @@ build_appstore() {
   step "Archiving the $platform app $VERSION ($BUILD) for TestFlight"
   rm -rf "$archive"
   mkdir -p "$DIST/logs"
-  if [ "$platform" = iOS ]; then
-    # Archive unsigned. Signing the archive makes Xcode create an Apple
-    # Development certificate on every fresh runner until the account hits its
-    # certificate limit. The export below signs with the cloud-managed
-    # distribution certificate instead.
-    run_logged "$log_name-archive" xcodebuild archive \
-      -project "$project" \
-      -scheme "$scheme" \
-      -archivePath "$archive" \
-      -destination "generic/platform=$platform" \
-      MARKETING_VERSION="$VERSION" \
-      CURRENT_PROJECT_VERSION="$BUILD" \
-      CODE_SIGN_IDENTITY="" \
-      CODE_SIGNING_REQUIRED=NO \
-      CODE_SIGNING_ALLOWED=NO \
-      DEVELOPMENT_TEAM="$team"
-  else
-    run_logged "$log_name-archive" xcodebuild archive \
-      -project "$project" \
-      -scheme "$scheme" \
-      -archivePath "$archive" \
-      -destination "generic/platform=$platform" \
-      MARKETING_VERSION="$VERSION" \
-      CURRENT_PROJECT_VERSION="$BUILD" \
-      CODE_SIGN_STYLE=Automatic \
-      DEVELOPMENT_TEAM="$team" \
-      "${auth[@]}"
-  fi
+  run_logged "$log_name-archive" xcodebuild archive \
+    -project "$project" \
+    -scheme "$scheme" \
+    -archivePath "$archive" \
+    -destination "generic/platform=$platform" \
+    MARKETING_VERSION="$VERSION" \
+    CURRENT_PROJECT_VERSION="$BUILD" \
+    CODE_SIGN_STYLE=Automatic \
+    DEVELOPMENT_TEAM="$team" \
+    "${auth[@]}"
+
+  check_encryption_declaration "$platform" "$archive"
 
   if [ "${DRY_RUN:-false}" = true ]; then
-    if [ "$platform" = iOS ]; then
-      echo "wrote $archive (TestFlight upload skipped)"
-      return
-    fi
     destination="export"
     export_dir="$DIST/$product-$VERSION"
     rm -rf "$export_dir"
@@ -356,9 +375,6 @@ EOF
       "$DIST/logs/$log_name-export.log"; then
       echo "error: Automatic Mac App Store signing requires access to Mac App Distribution and Mac Installer Distribution certificates." >&2
       echo "Use an Admin or App Manager App Store Connect API key with cloud-managed distribution certificate access. Update APPLE_API_KEY_P8_BASE64 (or APPLE_API_KEY_PATH) and APPLE_API_KEY_ID for that key." >&2
-      if [ "$platform" = iOS ]; then
-        echo "The iOS app uses the bundle ID com.brianm998.djukebox.mac and its extension com.brianm998.djukebox.mac.LiveActivity; both need App IDs that support iOS in the Apple Developer portal." >&2
-      fi
     fi
     die "$platform App Store export failed; see $DIST/logs/$log_name-export.log"
   fi
@@ -369,14 +385,272 @@ EOF
   fi
 }
 
+# ── iOS signing and the signed app ────────────────────────────────────────────
+IOS_APP_ID=com.brianm998.djukebox.mac
+IOS_ACTIVITY_ID=com.brianm998.djukebox.mac.LiveActivity
+IOS_ENTITLEMENTS="$ROOT/ios_client/DJukeboxiOS/DJukeboxiOS/DJukeboxiOS.entitlements"
+IOS_TEAM=""
+IOS_IDENTITY=""
+IOS_APP_PROFILE=""
+IOS_ACTIVITY_PROFILE=""
+
+plist_value() { # plist colon:separated:path
+  /usr/libexec/PlistBuddy -c "Print :$2" "$1" 2>/dev/null
+}
+
+entitlement_keys() {
+  plutil -convert xml1 -o - "$IOS_ENTITLEMENTS" | sed -n 's:.*<key>\(.*\)</key>.*:\1:p'
+}
+
+# check_expiry NAME DATE  (ISO 8601 UTC, which sorts as text)
+check_expiry() {
+  local now soon
+  now="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  soon="$(date -u -v+30d +%Y-%m-%dT%H:%M:%SZ)"
+  [[ "$2" > "$now" ]] || die "$1 expired on $2"
+  [[ "$2" > "$soon" ]] || echo "warning: $1 expires within 30 days, on $2" >&2
+}
+
+setup_distribution_certificate() {
+  local found pem="$WORK/distribution.pem" end
+  local name="the Apple Distribution certificate (IOS_DIST_CERTIFICATE_P12_BASE64)"
+  import_certificate IOS_DIST_CERTIFICATE_P12_BASE64 IOS_DIST_CERTIFICATE_PASSWORD
+  # without -v, so that an expired certificate is found and named
+  found="$(security find-identity -p codesigning "$KEYCHAIN" \
+    | grep "\"Apple Distribution: .*($IOS_TEAM)\"" | head -1)" || true
+  [ -n "$found" ] || die "IOS_DIST_CERTIFICATE_P12_BASE64 holds no 'Apple Distribution: … ($IOS_TEAM)' certificate with its private key"
+  IOS_IDENTITY="$(echo "$found" | awk '{print $2}')"
+  security find-certificate -a -c "Apple Distribution" -Z -p "$KEYCHAIN" | awk -v sha="$IOS_IDENTITY" '
+    /^SHA-1 hash:/ { wanted = ($3 == sha) }
+    wanted && /BEGIN CERTIFICATE/ { copy = 1 }
+    copy { print }
+    /END CERTIFICATE/ { copy = 0 }' > "$pem"
+  end="$(openssl x509 -noout -enddate -in "$pem")" || die "cannot read $name"
+  # "notAfter=Jan  2 03:04:05 2027 GMT"
+  end="$(LC_ALL=C date -j -u -f '%b %d %T %Y %Z' "${end#notAfter=}" +%Y-%m-%dT%H:%M:%SZ)" \
+    || die "cannot read the expiry date of $name"
+  check_expiry "$name" "$end"
+  security find-identity -v -p codesigning "$KEYCHAIN" | grep -q "$IOS_IDENTITY" \
+    || die "$name is not valid for code signing (revoked, or its issuer is missing)"
+  echo "signing identity: $(echo "$found" | sed 's/^[^"]*"//; s/".*$//')"
+}
+
+# install_profile SECRET BUNDLE_ID: checks the profile and installs it for this
+# run. Sets PROFILE_NAME.
+PROFILE_NAME=""
+install_profile() {
+  local secret="$1" bundle="$2" name uuid expires value key cert dir label i=0 included=0
+  local file="$WORK/$2.mobileprovision" plist="$WORK/$2.profile.plist"
+  (umask 077; echo "${!secret}" | base64 --decode > "$file") || die "cannot decode $secret"
+  security cms -D -i "$file" > "$plist" || die "$secret is not a provisioning profile"
+  name="$(plist_value "$plist" Name)" || die "$secret: the profile has no Name"
+  uuid="$(plist_value "$plist" UUID)" || die "$secret: the profile has no UUID"
+  label="profile '$name' ($secret)"
+
+  value="$(plist_value "$plist" Entitlements:application-identifier)" || value=""
+  [ "$value" = "$IOS_TEAM.$bundle" ] \
+    || die "$label is for '$value', not '$IOS_TEAM.$bundle'"
+  expires="$(plutil -extract ExpirationDate raw -o - "$plist")" || die "$label has no expiry date"
+  check_expiry "$label" "$expires"
+  if plist_value "$plist" ProvisionedDevices >/dev/null \
+      || [ "$(plist_value "$plist" ProvisionsAllDevices)" = true ] \
+      || [ "$(plist_value "$plist" Entitlements:get-task-allow)" = true ]; then
+    die "$label is not an App Store profile"
+  fi
+  if [ "$bundle" = "$IOS_APP_ID" ]; then
+    for key in $(entitlement_keys); do
+      value="$(plist_value "$plist" "Entitlements:$key")" || die "$label lacks the capability $key"
+      if [ "$key" = aps-environment ] && [ "$value" != production ]; then
+        die "$label has aps-environment '$value', not production"
+      fi
+    done
+  fi
+  while cert="$(plutil -extract "DeveloperCertificates.$i" raw -o - "$plist" 2>/dev/null)"; do
+    value="$(echo "$cert" | base64 --decode | shasum -a 1 | awk '{print toupper($1)}')"
+    [ "$value" != "$IOS_IDENTITY" ] || included=1
+    i=$((i + 1))
+  done
+  [ "$included" -eq 1 ] || die "$label does not include the Apple Distribution certificate"
+
+  # Xcode 16 moved the profile directory; older tools read the first one
+  for dir in "$HOME/Library/MobileDevice/Provisioning Profiles" \
+             "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"; do
+    mkdir -p "$dir"
+    [ ! -e "$dir/$uuid.mobileprovision" ] || continue
+    INSTALLED_PROFILES[${#INSTALLED_PROFILES[@]}]="$dir/$uuid.mobileprovision"
+    cp "$file" "$dir/$uuid.mobileprovision"
+  done
+  echo "$label: $bundle, expires $expires"
+  PROFILE_NAME="$name"
+}
+
+# Everything that can be wrong with the signing material, before any long build.
+setup_ios_signing() {
+  local secret missing=""
+  for secret in IOS_DIST_CERTIFICATE_P12_BASE64 IOS_DIST_CERTIFICATE_PASSWORD \
+                IOS_APP_PROFILE_BASE64 IOS_ACTIVITY_PROFILE_BASE64; do
+    [ -n "${!secret:-}" ] || missing="$missing $secret"
+  done
+  [ -z "$missing" ] || die "missing iOS signing secrets:$missing"
+  IOS_TEAM="$(team_id "$IOS_PROJECT")"
+  setup_distribution_certificate
+  install_profile IOS_APP_PROFILE_BASE64 "$IOS_APP_ID"
+  IOS_APP_PROFILE="$PROFILE_NAME"
+  install_profile IOS_ACTIVITY_PROFILE_BASE64 "$IOS_ACTIVITY_ID"
+  IOS_ACTIVITY_PROFILE="$PROFILE_NAME"
+}
+
+# check_signature BUNDLE BUNDLE_ID: a valid distribution signature whose
+# entitlements and embedded profile are for BUNDLE_ID. Leaves them in
+# $WORK/signed.plist and $WORK/embedded.plist.
+check_signature() {
+  local bundle="$1" id="$2" what info
+  what="$(basename "$bundle")"
+  codesign --verify --strict "$bundle" || die "$what: the signature does not verify"
+  info="$(codesign -dvv "$bundle" 2>&1)" || die "$what: not signed"
+  case "$info" in
+    *"Authority=Apple Distribution"*) ;;
+    *) die "$what: not signed with an Apple Distribution certificate";;
+  esac
+  codesign -d --entitlements - --xml "$bundle" > "$WORK/signed.plist" 2>/dev/null \
+    && [ -s "$WORK/signed.plist" ] || die "$what: the signature has no entitlements"
+  [ -f "$bundle/embedded.mobileprovision" ] || die "$what: no embedded profile"
+  security cms -D -i "$bundle/embedded.mobileprovision" > "$WORK/embedded.plist" \
+    || die "$what: cannot read the embedded profile"
+  echo "$what signed entitlements:"
+  plutil -p "$WORK/signed.plist"
+  [ "$(plist_value "$WORK/signed.plist" application-identifier)" = "$IOS_TEAM.$id" ] \
+    || die "$what: the signed application-identifier is not $IOS_TEAM.$id"
+  [ "$(plist_value "$WORK/embedded.plist" Entitlements:application-identifier)" = "$IOS_TEAM.$id" ] \
+    || die "$what: the embedded profile is not for $IOS_TEAM.$id"
+  [ "$(plist_value "$WORK/signed.plist" get-task-allow)" != true ] \
+    || die "$what: signed for debugging (get-task-allow)"
+}
+
+# The app must be signed with every entitlement of the source file. That file
+# leaves the push environment to the build configuration; here it is production.
+check_ipa() { # ipa
+  local unzipped="$WORK/ipa" app appex key expected actual bad=""
+  step "Checking the signed app in $(basename "$1")"
+  rm -rf "$unzipped"
+  mkdir -p "$unzipped"
+  unzip -q "$1" -d "$unzipped" || die "cannot unzip $1"
+  app="$(find "$unzipped/Payload" -maxdepth 1 -name '*.app' | head -1)"
+  [ -n "$app" ] || die "no app in $1"
+
+  check_signature "$app" "$IOS_APP_ID"
+  for key in $(entitlement_keys); do
+    if [ "$key" = aps-environment ]; then
+      expected=production
+    else
+      expected="$(plist_value "$IOS_ENTITLEMENTS" "$key")"
+    fi
+    actual="$(plist_value "$WORK/signed.plist" "$key")" || actual=missing
+    [ "$actual" = "$expected" ] || bad="$bad $key (signature: $actual)"
+    actual="$(plist_value "$WORK/embedded.plist" "Entitlements:$key")" || actual=missing
+    if [ "$actual" = missing ] || { [ "$key" = aps-environment ] && [ "$actual" != production ]; }; then
+      bad="$bad $key (embedded profile: $actual)"
+    fi
+  done
+  [ -z "$bad" ] || die "the signed app lacks required entitlements:$bad"
+
+  appex="$(find "$app/PlugIns" -maxdepth 1 -name '*.appex' 2>/dev/null | head -1)"
+  [ -n "$appex" ] || die "no extension in $(basename "$app")"
+  check_signature "$appex" "$IOS_ACTIVITY_ID"
+  echo "entitlement check passed"
+}
+
+xml_escape() { echo "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g'; }
+
+# Uploads the checked .ipa. altool looks for the key as AuthKey_<id>.p8.
+upload_ipa() { # ipa
+  local keys="$WORK/private_keys" log="$DIST/logs/ios-upload.log"
+  mkdir -p "$keys"
+  (umask 077; cp "$API_KEY" "$keys/AuthKey_${APPLE_API_KEY_ID}.p8")
+  step "Uploading $(basename "$1") to TestFlight"
+  API_PRIVATE_KEYS_DIR="$keys" run_logged ios-upload xcrun altool --upload-app \
+    -f "$1" -t ios --apiKey "$APPLE_API_KEY_ID" --apiIssuer "$APPLE_API_ISSUER_ID" \
+    || die "the TestFlight upload failed; see $log"
+  # altool has exited 0 for a rejected upload
+  if grep -Eq 'UPLOAD FAILED|Failed to upload|ERROR ITMS' "$log"; then
+    die "the TestFlight upload failed; see $log"
+  fi
+}
+
 build_ios() {
-  if ! load_api_key; then
+  if [ -z "$API_KEY" ]; then
     echo ""
     echo "SKIP: iOS archive and TestFlight upload: set APPLE_API_KEY_ID, APPLE_API_ISSUER_ID"
     echo "      and APPLE_API_KEY_PATH or APPLE_API_KEY_P8_BASE64."
     return 0
   fi
-  build_appstore iOS "$IOS_PROJECT" DJukeboxiOS DJukeboxiOS ios
+  local archive="$DIST/DJukeboxiOS-$VERSION.xcarchive" ipa="$DIST/DJukeboxiOS-$VERSION.ipa"
+  local options="$WORK/ios-options.plist" export_dir="$WORK/ios-export" exported
+
+  step "Archiving the iOS app $VERSION ($BUILD) for TestFlight"
+  rm -rf "$archive" "$ipa" "$export_dir"
+  mkdir -p "$DIST/logs"
+  # Signed with the targets' Release settings. No signing setting goes here
+  # (it would apply to every target) and no -allowProvisioningUpdates, so that
+  # no certificate is ever created.
+  run_logged ios-archive xcodebuild archive \
+    -project "$IOS_PROJECT" \
+    -scheme DJukeboxiOS \
+    -archivePath "$archive" \
+    -destination "generic/platform=iOS" \
+    MARKETING_VERSION="$VERSION" \
+    CURRENT_PROJECT_VERSION="$BUILD" \
+    DEVELOPMENT_TEAM="$IOS_TEAM" \
+    DJUKEBOX_APP_PROFILE="$IOS_APP_PROFILE" \
+    DJUKEBOX_ACTIVITY_PROFILE="$IOS_ACTIVITY_PROFILE"
+
+  check_encryption_declaration iOS "$archive"
+
+  cat > "$options" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>method</key>
+    <string>app-store-connect</string>
+    <key>destination</key>
+    <string>export</string>
+    <key>teamID</key>
+    <string>$IOS_TEAM</string>
+    <key>signingStyle</key>
+    <string>manual</string>
+    <key>signingCertificate</key>
+    <string>$IOS_IDENTITY</string>
+    <key>provisioningProfiles</key>
+    <dict>
+        <key>$IOS_APP_ID</key>
+        <string>$(xml_escape "$IOS_APP_PROFILE")</string>
+        <key>$IOS_ACTIVITY_ID</key>
+        <string>$(xml_escape "$IOS_ACTIVITY_PROFILE")</string>
+    </dict>
+    <key>manageAppVersionAndBuildNumber</key>
+    <false/>
+</dict>
+</plist>
+EOF
+  step "Exporting the iOS app"
+  run_logged ios-export xcodebuild -exportArchive \
+    -archivePath "$archive" \
+    -exportPath "$export_dir" \
+    -exportOptionsPlist "$options" \
+    || die "iOS App Store export failed; see $DIST/logs/ios-export.log"
+  exported="$(find "$export_dir" -maxdepth 1 -name '*.ipa' | head -1)"
+  [ -n "$exported" ] || die "no .ipa was exported"
+  cp "$exported" "$ipa"
+
+  check_ipa "$ipa"
+
+  if [ "${DRY_RUN:-false}" = true ]; then
+    echo "wrote $archive and $ipa (TestFlight upload skipped)"
+  else
+    upload_ipa "$ipa"
+    echo "wrote $archive and $ipa, and uploaded it to TestFlight"
+  fi
 }
 
 build_mac_appstore() {
@@ -389,6 +663,9 @@ if [ "$DO_MAC" -eq 1 ] || { [ "$DO_SERVER" -eq 1 ] && [ "$UNSIGNED" -eq 0 ]; }; 
   need_developer_id
 fi
 # plain if blocks: calling these from an && list would switch off set -e in them
+if [ "$DO_IOS" -eq 1 ]; then
+  if load_api_key; then setup_ios_signing; fi
+fi
 if [ "$DO_SERVER" -eq 1 ]; then build_server; fi
 if [ "$DO_MAC" -eq 1 ]; then build_mac; fi
 if [ "$DO_IOS" -eq 1 ]; then build_ios; fi
