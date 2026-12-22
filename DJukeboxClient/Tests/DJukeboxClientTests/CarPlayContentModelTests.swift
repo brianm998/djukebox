@@ -239,8 +239,10 @@ struct CarPlayContentModelTests {
         #expect(updates == [.actions, .queue, .upNext, .library])
 
         updates = []
+        // changed and changed back before the refresh runs
+        fetcher.pendingTracks = []
         fetcher.pendingTracks = [track("c1", artist: "Cher", album: "Believe")]
-        fetcher.objectWillChange.send()
+        #expect(refresher.pending != nil)
         await refresher.pending?.value
         #expect(updates.isEmpty)
         #expect(refresher.libraryBuilds == 1)

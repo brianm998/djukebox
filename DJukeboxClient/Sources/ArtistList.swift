@@ -1,7 +1,7 @@
 import SwiftUI
 
 public struct ArtistList: View {
-    @ObservedObject var trackFetcher: TrackFetcher
+    var trackFetcher: TrackFetcher
     @State private var searchQuery: String = ""
 
     public init(_ client: Client) {

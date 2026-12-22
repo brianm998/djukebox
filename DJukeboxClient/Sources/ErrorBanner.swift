@@ -30,7 +30,7 @@ func userDescription(of error: Error) -> String {
 // The one error banner, fed by the track fetcher. It goes away when tapped, or
 // by itself after a while.
 public struct ErrorBanner: View {
-    @ObservedObject var trackFetcher: TrackFetcher
+    var trackFetcher: TrackFetcher
     @Environment(\.scenePhase) private var scenePhase
 
     private struct Showing: Equatable {

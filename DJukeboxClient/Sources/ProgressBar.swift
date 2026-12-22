@@ -1,13 +1,13 @@
 import SwiftUI
 
 public struct ProgressBar: View {
-    public class State: ObservableObject {
+    public struct State {
         public init(level: Double = 0, max: Double = 1) {
             self.level = level
             self.max = max
         }
-        @Published var level: Double // 0..max
-        @Published var max: Double
+        var level: Double // 0..max
+        var max: Double
     }
 
     public init(state: ProgressBar.State, labelClosure: ((Double) -> String)?) {
@@ -15,7 +15,7 @@ public struct ProgressBar: View {
         self.labelClosure = labelClosure
     }
     
-    @ObservedObject public var state: ProgressBar.State
+    public var state: ProgressBar.State
     var labelClosure: ((Double) -> String)?
     
     public var body: some View {

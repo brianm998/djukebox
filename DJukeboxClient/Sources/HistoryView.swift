@@ -3,7 +3,7 @@ import SwiftUI
 public struct HistoryView: View {
 
     @ObservedObject var historyFetcher: HistoryFetcher
-    @ObservedObject var trackFetcher: TrackFetcher
+    var trackFetcher: TrackFetcher
     @State private var isScrolledToTop = true
 
     private static let topAnchorID = "history-top-anchor"
@@ -37,7 +37,7 @@ public struct HistoryView: View {
                     }
                 }
                 .djListChrome()
-                .onValueChange(of: historyFetcher.recent.count) { _ in
+                .onChange(of: historyFetcher.recent.count) {
                     if self.isScrolledToTop {
                         proxy.scrollTo(Self.topAnchorID, anchor: .top)
                     }

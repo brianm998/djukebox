@@ -69,7 +69,7 @@ struct PanelWindowRoot: View {
         .environmentObject(controller.dragSession)
         // Rebuild this window's browse client if the connected client is replaced,
         // even by one for the same URL: the old one's player has been shut down.
-        .onChange(of: browser.currentClient.map { ObjectIdentifier($0) }) { _ in
+        .onChange(of: browser.currentClient.map { ObjectIdentifier($0) }) {
             browseClient = nil
         }
     }

@@ -3,7 +3,7 @@ import SwiftUI
 import DJukeboxCommon
 
 // this is a view model used to update SwiftUI
-public class HistoryEntry: Comparable, Identifiable, ObservableObject, Hashable {
+public class HistoryEntry: Comparable, Identifiable, Hashable {
     let track: AudioTrack
     let when: Date
     let playedFully: Bool

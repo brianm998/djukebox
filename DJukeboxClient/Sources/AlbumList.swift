@@ -2,7 +2,7 @@ import SwiftUI
 import DJukeboxCommon
 
 public struct AlbumList: View {
-    @ObservedObject var trackFetcher: TrackFetcher
+    var trackFetcher: TrackFetcher
 
     public init(_ client: Client) {
         self.trackFetcher = client.trackFetcher

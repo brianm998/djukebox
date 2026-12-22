@@ -15,7 +15,7 @@ struct QueueRow: Identifiable {
 }
 
 public struct PlayingQueueView: View {
-    @ObservedObject var trackFetcher: TrackFetcher
+    var trackFetcher: TrackFetcher
 
     public init(trackFetcher: TrackFetcher) {
         self.trackFetcher = trackFetcher

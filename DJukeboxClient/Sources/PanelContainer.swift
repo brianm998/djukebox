@@ -85,7 +85,7 @@ public struct PanelContainer<Content: View>: View {
         GeometryReader { geo in
             Color.clear
                 .onAppear { report(geo.frame(in: .global)) }
-                .onChange(of: geo.frame(in: .global)) { report($0) }
+                .onChange(of: geo.frame(in: .global)) { _, frame in report(frame) }
         }
     }
 
