@@ -31,7 +31,7 @@ public struct ArtistList: View {
                     Text("X")
                 }
             }
-            List(trackFetcher.artists(matching: self.searchQuery)) { artist in
+            List(trackFetcher.artists(matching: self.searchQuery), id: \.Artist) { artist in
                 Text(artist.Artist)
                   .foregroundStyle((self.trackFetcher.artistCacheStatus[artist.Artist] ?? .none).color)
                   .frame(maxWidth: .infinity, alignment: .leading)

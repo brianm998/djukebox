@@ -148,6 +148,10 @@ public final class AudioTrack: Decodable,
         return nil
     }
     
+    // Identifiable by content, not by object: a refresh decodes new objects, and
+    // lists must see the same rows.
+    public var id: String { SHA1 }
+
     public static func == (lhs: AudioTrack, rhs: AudioTrack) -> Bool {
         return lhs.SHA1 == rhs.SHA1
     }
