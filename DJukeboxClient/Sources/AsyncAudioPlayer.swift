@@ -115,7 +115,7 @@ public class AsyncAudioPlayer: AsyncAudioPlayerType {
 
     public func update(with runtimeState: RuntimeState) {
         player.isPaused = runtimeState.isPaused
-        Log.i("runtimeState.playingTrackPosition \(runtimeState.playingTrackPosition)")
+        Log.i("runtimeState.playingTrackPosition \(String(describing: runtimeState.playingTrackPosition))")
         player.playingTrackPosition = runtimeState.playingTrackPosition
 
         if let playingHash = runtimeState.playingTrack {

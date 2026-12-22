@@ -171,9 +171,6 @@ public class Client {
                 await history?.noteUploaded(entry)
             })
 
-        // which queue do we play to?
-        var audioPlayer: AsyncAudioPlayerType!
-
         /*
          plays tracks locally via streaming urls on the server.
 

@@ -606,7 +606,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
     // the whole queue in under a second once the server is gone. Both failure
     // signals can arrive for one item, and other players' items post here too:
     // only an item still in trackMap counts. No play history is written for it.
-    // Main thread only.
+    @MainActor
     func itemDidFail(_ item: AVPlayerItem, error: Error? = nil) {
         guard let hash = trackMap[item] else { return }
         let error = item.error ?? error

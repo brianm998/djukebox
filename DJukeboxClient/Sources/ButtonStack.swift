@@ -422,7 +422,7 @@ public struct TrackVolumeSheet: View {
         .background(DJTheme.screenGradient)
         .tint(DJTheme.neonCyan)
         .preferredColorScheme(.dark)
-        .onChange(of: decibels) { newValue in
+        .onValueChange(of: decibels) { newValue in
             // live-audition on every step so the user hears the change while
             // dragging — but only for real drags, not the programmatic prefill
             // (which would otherwise briefly reset an already-boosted track)
@@ -431,14 +431,14 @@ public struct TrackVolumeSheet: View {
                 trackFetcher.previewVolume(decibels: newValue)
             }
         }
-        .onChange(of: trackFetcher.savedGain) { saved in
+        .onValueChange(of: trackFetcher.savedGain) { saved in
             if let value = audition.savedGainArrived(saved, dragging: userInteracting) {
                 ensureBoundsContain(value)
                 decibels = value
             }
         }
         // the sheet now shows the new track, so start over for it
-        .onChange(of: trackFetcher.currentTrack?.SHA1) { _ in open() }
+        .onValueChange(of: trackFetcher.currentTrack?.SHA1) { _ in open() }
         .onAppear {
             userInteracting = false
             open()

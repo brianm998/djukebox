@@ -37,7 +37,7 @@ public struct HistoryView: View {
                     }
                 }
                 .djListChrome()
-                .onChange(of: historyFetcher.recent.count) { _ in
+                .onValueChange(of: historyFetcher.recent.count) { _ in
                     if self.isScrolledToTop {
                         proxy.scrollTo(Self.topAnchorID, anchor: .top)
                     }

@@ -1,10 +1,9 @@
 import SwiftUI
 import DJukeboxCommon
 import DJukeboxClient
+import UniformTypeIdentifiers
 
-// nonisolated(unsafe): kUTTypePlainText is an immutable CFString system constant;
-// CFString isn't Sendable but this value is never mutated.
-nonisolated(unsafe) fileprivate let kkUTTypePlainText = kUTTypePlainText
+fileprivate let plainTextTypeIdentifier = UTType.plainText.identifier
 
 // Mirrors the iOS control: in offline mode (no server) it offers to "Scan" for
 // one; while connected it shows "Local", which drops back to offline (cached
@@ -195,15 +194,15 @@ public struct PlayingTracksView: View {
             BigButtonView(trackFetcher: trackFetcher, onScan: onScan, onGoOffline: onGoOffline)
             PlayingTrackView(trackFetcher: trackFetcher)
             PlayingQueueView(trackFetcher: trackFetcher)
-              .onDrop(of: [kkUTTypePlainText as String], delegate: dropDelegate)
+              .onDrop(of: [plainTextTypeIdentifier], delegate: dropDelegate)
             
             /*
-              .onDrop(of: [kkUTTypePlainText as String], isTargeted: nil) { providers in
+              .onDrop(of: [plainTextTypeIdentifier], isTargeted: nil) { providers in
                   for provider in providers {
                       Log.d("fuck \(provider.registeredTypeIdentifiers())")
-                      if provider.hasItemConformingToTypeIdentifier(kkUTTypePlainText as String) {
+                      if provider.hasItemConformingToTypeIdentifier(plainTextTypeIdentifier) {
                           Log.d("FUCK YES")
-                          provider.loadItem(forTypeIdentifier: kkUTTypePlainText as String) { item, error in
+                          provider.loadItem(forTypeIdentifier: plainTextTypeIdentifier) { item, error in
                               Log.d("got item \(item) error \(error)")
                           }
                       } else {
@@ -224,7 +223,7 @@ public struct PlayingTracksView: View {
 
 struct MyDropDelegate: DropDelegate {
     func validateDrop(info: DropInfo) -> Bool {
-        return info.hasItemsConforming(to: [kkUTTypePlainText as String])
+        return info.hasItemsConforming(to: [plainTextTypeIdentifier])
     }
     
     func dropEntered(info: DropInfo) {
@@ -239,10 +238,10 @@ struct MyDropDelegate: DropDelegate {
         //let gridPosition = getGridPosition(location: info.location)
         //self.active = gridPosition
         
-        if let item = info.itemProviders(for: [kkUTTypePlainText as String]).first {
-            item.loadItem(forTypeIdentifier: kkUTTypePlainText as String, options: nil) { (urlData, error) in
+        if let item = info.itemProviders(for: [plainTextTypeIdentifier]).first {
+            item.loadItem(forTypeIdentifier: plainTextTypeIdentifier, options: nil) { (urlData, error) in
                 //DispatchQueue.main.async {
-                Log.d("UrlData \(urlData)")
+                Log.d("UrlData \(String(describing: urlData))")
                     if let urlData = urlData as? String {
                         Log.d("FUCK: \(urlData)")
                     } else {
