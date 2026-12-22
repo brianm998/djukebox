@@ -32,6 +32,8 @@ public struct NaviArtistList: View {
                 .djField()
                 .padding([.horizontal, .top])
 
+            CatalogStatusView(trackFetcher: trackFetcher)
+
             List(trackFetcher.artists(matching: self.searchQuery)) { (artist: AudioTrack) in
                 NavigationLink(value: BrowseRoute.albums(artist: artist)) {
                     Text(artist.Artist)
