@@ -105,14 +105,23 @@ public class PairingClient: ObservableObject {
     private let onPaired: (String) -> Void
     private var requestId: String?
     private var pollTask: Task<Void, Never>?
-    private let session = URLSession.shared
+    private let session: URLSession
+    // bumped by start() and cancel() so responses to an abandoned attempt are ignored
+    private var attempt = 0
+    // replaceable so tests don't wait out the real interval
+    var pollInterval: Duration = .seconds(2)
+    var isPolling: Bool { pollTask != nil }
+
+    private static let expiredMessage = "This pairing request expired. Try again."
 
     public init(serverURL: String,
                 deviceName: String = PairingStore.defaultDeviceName,
+                session: URLSession = .shared,
                 onPaired: @escaping (String) -> Void)
     {
         self.serverURL = serverURL
         self.deviceName = deviceName
+        self.session = session
         self.onPaired = onPaired
     }
 
@@ -120,6 +129,8 @@ public class PairingClient: ObservableObject {
 
     /// Announce the intent to pair and begin polling for approval.
     public func start() {
+        attempt += 1
+        let current = attempt
         setPhase(.requesting)
         note = nil
         guard let url = URL(string: "\(serverURL)/pair/request"),
@@ -135,6 +146,7 @@ public class PairingClient: ObservableObject {
         Task { @MainActor in
             do {
                 let (data, _) = try await session.data(for: request)
+                guard current == self.attempt else { return }
                 guard let decoded = try? JSONDecoder().decode(PairRequestResponse.self, from: data) else {
                     self.setPhase(.failed("The server didn't accept the pairing request."))
                     return
@@ -143,6 +155,7 @@ public class PairingClient: ObservableObject {
                 self.setPhase(.waiting)
                 self.startPolling()
             } catch {
+                guard current == self.attempt else { return }
                 self.setPhase(.failed("Couldn't reach the server: \(error.localizedDescription)"))
             }
         }
@@ -167,10 +180,17 @@ public class PairingClient: ObservableObject {
         request.setValue("application/json", forHTTPHeaderField: "content-type")
         request.httpBody = body
         request.timeoutInterval = 15
+        let current = attempt
         Task { @MainActor in
             do {
                 let (data, _) = try await session.data(for: request)
-                guard let decoded = try? JSONDecoder().decode(PairClaimResponse.self, from: data) else {
+                let claim = try? JSONDecoder().decode(PairClaimResponse.self, from: data)
+                guard current == self.attempt else {
+                    // abandoned, but the server has paired us: keep the token
+                    if let token = claim?.token { PairingStore.save(token) }
+                    return
+                }
+                guard let decoded = claim else {
                     self.note = "Unexpected response from the server."
                     self.setPhase(.readyForCode)
                     return
@@ -197,9 +217,10 @@ public class PairingClient: ObservableObject {
                     self.setPhase(.denied)
                 default:
                     self.stopPolling()
-                    self.setPhase(.failed("This pairing request expired. Try again."))
+                    self.setPhase(.failed(Self.expiredMessage))
                 }
             } catch {
+                guard current == self.attempt else { return }
                 self.note = "Couldn't reach the server: \(error.localizedDescription)"
                 self.setPhase(.readyForCode)
             }
@@ -213,13 +234,20 @@ public class PairingClient: ObservableObject {
         start()
     }
 
+    /// Abandon this request: stop polling and ignore anything still in flight.
+    public func cancel() {
+        attempt += 1
+        stopPolling()
+    }
+
     // MARK: - polling
 
     private func startPolling() {
         stopPolling()
+        let interval = pollInterval
         pollTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(2))
+                try? await Task.sleep(for: interval)
                 guard !Task.isCancelled else { break }
                 self?.pollStatus()
             }
@@ -236,9 +264,21 @@ public class PairingClient: ObservableObject {
               let url = URL(string: "\(serverURL)/pair/status/\(requestId)") else { return }
         var request = URLRequest(url: url)
         request.timeoutInterval = 10
+        let current = attempt
         Task { @MainActor in
-            guard let (data, _) = try? await session.data(for: request),
-                  let decoded = try? JSONDecoder().decode(PairStatusResponse.self, from: data) else { return }
+            guard let (data, response) = try? await session.data(for: request),
+                  current == self.attempt else { return }
+            // the server forgets a request once it expires
+            if (response as? HTTPURLResponse)?.statusCode == 404 {
+                // mid-submit, the claim's own response reports the outcome
+                if self.phase == .waiting || self.phase == .readyForCode {
+                    self.stopPolling()
+                    self.note = nil
+                    self.setPhase(.failed(Self.expiredMessage))
+                }
+                return
+            }
+            guard let decoded = try? JSONDecoder().decode(PairStatusResponse.self, from: data) else { return }
             switch decoded.state {
             case "approved":
                 // don't clobber the user mid-submit

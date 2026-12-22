@@ -21,7 +21,7 @@ let historyWriter = HistoryWriter(database: jukeboxDatabase, history: history)
 let volumeAdjustments = VolumeAdjustmentProvider(database: jukeboxDatabase)
 
 // advertises this server on the local network via mDNS / Bonjour.
-// nonisolated(unsafe): assigned once from configure() at startup and only
+// nonisolated(unsafe): assigned once when the server starts listening and only
 // retained thereafter (nothing reads it back concurrently).
 nonisolated(unsafe) var serviceAdvertiser: ServiceAdvertiser?
 
@@ -171,12 +171,8 @@ public func configure(_ app: Application) throws {
     }
 
     // advertise this server on the local network so clients can find it via mDNS
-    // instead of a hardcoded IP address.
-    let advertiser = ServiceAdvertiser(name: DJukeboxVersion.serverName,
-                                       type: "_djukebox._tcp.",
-                                       port: app.http.server.configuration.port)
-    advertiser.start()
-    serviceAdvertiser = advertiser
+    // instead of a hardcoded IP address. Happens once the server has bound.
+    announceAfterBinding(app)
 
     // build pairing state (token set loaded from the database)
     Log.d("pairing: \(jukeboxDatabase.count(ofTable: "paired_clients")) paired device(s); loopback is trusted without pairing")
@@ -187,6 +183,24 @@ public func configure(_ app: Application) throws {
 
     // register routes
     try routes(app)
+}
+
+// Announces the server over mDNS each time it starts listening, with the port it
+// actually bound: `serve -p` is only applied after configure() has run.
+func announceAfterBinding(_ app: Application,
+                          announce: @escaping @Sendable (Int) -> Void = advertiseService)
+{
+    app.servers.use { app in
+        AnnouncingServer(base: app.http.server.shared, announce: announce)
+    }
+}
+
+@Sendable func advertiseService(port: Int) {
+    let advertiser = ServiceAdvertiser(name: DJukeboxVersion.serverName,
+                                       type: "_djukebox._tcp.",
+                                       port: port)
+    advertiser.start()
+    serviceAdvertiser = advertiser
 }
 
 // Starts the Live Activity pusher when every APNs variable is present;
