@@ -1,0 +1,75 @@
+import Foundation
+import DJukeboxCommon
+
+// What audio-session interruptions (calls, Siri, navigation prompts) and a lost
+// output route do to playback. NowPlayingCoordinator observes the notifications
+// and calls this; it is kept free of AVAudioSession so it can be tested on macOS.
+//
+// Only the LOCAL queue is concerned: with the remote queue the server makes the
+// sound, not the phone.
+@MainActor
+final class PlaybackInterruptions {
+
+    // weak, like NowPlayingCoordinator's: Client owns the fetcher
+    private weak var trackFetcher: TrackFetcher?
+
+    // set when an interruption paused local playback, so only that gets resumed
+    private var wasPlayingBeforeInterruption = false
+
+    init(trackFetcher: TrackFetcher) {
+        self.trackFetcher = trackFetcher
+    }
+
+    func began() async {
+        if await pauseLocalIfPlaying() {
+            wasPlayingBeforeInterruption = true
+        }
+    }
+
+    func ended(shouldResume: Bool) async {
+        let resume = shouldResume && wasPlayingBeforeInterruption
+        wasPlayingBeforeInterruption = false
+        guard resume, let local = trackFetcher?.queues[.local] else { return }
+        do {
+            _ = try await local.resumePlaying()
+        } catch {
+            Log.e("could not resume after interruption: \(error)")
+        }
+        trackFetcher?.refreshQueue()
+    }
+
+    func outputDeviceRemoved() async {
+        // an interruption ending after this must not start the speaker either
+        cancelResume()
+        _ = await pauseLocalIfPlaying()
+    }
+
+    // the user played or paused, so the end of the interruption must not override it
+    func cancelResume() {
+        wasPlayingBeforeInterruption = false
+    }
+
+    // something else resumed local playback, so there is nothing left for the
+    // end of the interruption to do (and a later user pause must stick)
+    func playbackDidChange() {
+        if trackFetcher?.queues[.local]?.isPaused == false {
+            cancelResume()
+        }
+    }
+
+    // returns true if the local queue was playing and has now been paused
+    private func pauseLocalIfPlaying() async -> Bool {
+        guard let local = trackFetcher?.queues[.local] as? AsyncAudioPlayer,
+              local.player.playingTrack != nil,
+              !local.isPaused // pausing a paused local player would resume it
+        else { return false }
+        do {
+            _ = try await local.pausePlaying()
+        } catch {
+            Log.e("could not pause local playback: \(error)")
+            return false
+        }
+        trackFetcher?.refreshQueue()
+        return true
+    }
+}
