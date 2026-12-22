@@ -22,6 +22,19 @@ public enum CarPlayMode: Equatable, Sendable {
     }
 }
 
+// CarPlay allows an audio app five templates on the stack, the tab bar included,
+// and raises an exception on a push past that.
+public enum CarPlayPushPlan: Equatable, Sendable {
+    case push, popToRootThenPush
+
+    public static let maxStackDepth = 5
+
+    // stackDepth is interfaceController.templates.count before the push
+    public static func plan(stackDepth: Int, limit: Int = maxStackDepth) -> Self {
+        stackDepth < limit ? .push : .popToRootThenPush
+    }
+}
+
 public enum CarPlayDestination: Equatable, Sendable {
     case actions, playFor, playUntil
     case letters                                  // letter index of artists

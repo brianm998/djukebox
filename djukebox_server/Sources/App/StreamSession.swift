@@ -59,7 +59,12 @@ final class StreamSession: @unchecked Sendable {
     // GET /history and merge these deltas on top.
     private let recentHistoryWindow: TimeInterval = 3600   // seed with the last hour
 
-    init(ws: WebSocket) { self.ws = ws }
+    private let stillAuthorized: @Sendable () -> Bool
+
+    init(ws: WebSocket, stillAuthorized: @escaping @Sendable () -> Bool) {
+        self.ws = ws
+        self.stillAuthorized = stillAuthorized
+    }
 
     func start() {
         // Push the current queue + recent history right away so a freshly-connected
@@ -85,8 +90,15 @@ final class StreamSession: @unchecked Sendable {
     }
 
     private func tick() {
-        let playing = !audioPlayer.isPaused && audioPlayer.playingTrack != nil
+        let state = audioPlayer.playbackState
+        let playing = !state.isPaused && state.playingTrack != nil
         tickCount &+= 1
+
+        if tickCount % 5 == 0, !stillAuthorized() {
+            stop()
+            _ = ws.close(code: .policyViolation)
+            return
+        }
 
         // levels: high-rate while playing; one final silent frame on stop
         if audioPlayer.outputLevels.available {
@@ -111,7 +123,7 @@ final class StreamSession: @unchecked Sendable {
         // position: ~2×/s while playing, to keep the progress bar moving
         if playing, tickCount % 10 == 0 {
             send(.position(PlaybackPosition(position: audioPlayer.playingTrackPosition,
-                                            duration: audioPlayer.playingTrackDuration)))
+                                            duration: state.playingTrackDuration)))
         }
 
         // history: check ~5×/s, push just the events recorded since the last push,

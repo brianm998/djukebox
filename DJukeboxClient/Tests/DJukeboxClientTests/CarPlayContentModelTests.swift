@@ -240,7 +240,7 @@ struct CarPlayContentModelTests {
 
         updates = []
         fetcher.pendingTracks = [track("c1", artist: "Cher", album: "Believe")]
-        fetcher.totalDuration = 12
+        fetcher.objectWillChange.send()
         await refresher.pending?.value
         #expect(updates.isEmpty)
         #expect(refresher.libraryBuilds == 1)
@@ -280,5 +280,20 @@ struct CarPlayContentModelTests {
         refresher.detach()
         #expect(refresher.pending == nil)
         #expect(updates.isEmpty)
+    }
+}
+
+struct CarPlayPushPlanTests {
+    @Test func pushesBelowTheDepthLimit() {
+        for depth in 1...4 {
+            #expect(CarPlayPushPlan.plan(stackDepth: depth) == .push)
+        }
+    }
+
+    // tab bar, artists, albums, tracks, Now Playing: Up Next would be the sixth
+    @Test func popsToRootAtTheDepthLimit() {
+        #expect(CarPlayPushPlan.maxStackDepth == 5)
+        #expect(CarPlayPushPlan.plan(stackDepth: 5) == .popToRootThenPush)
+        #expect(CarPlayPushPlan.plan(stackDepth: 6) == .popToRootThenPush)
     }
 }

@@ -10,6 +10,36 @@ import UIKit
 import CarPlay
 import Combine
 import DJukeboxClient
+import os
+
+private let pushLog = Logger(subsystem: Bundle.main.bundleIdentifier ?? "DJukebox", category: "CarPlay")
+
+extension CPInterfaceController {
+    // The only way this app pushes a template: it keeps the stack within
+    // CarPlay's depth limit (see CarPlayPushPlan) and logs failures.
+    func pushWithinDepthLimit(_ template: CPTemplate, label: String, animated: Bool) {
+        let push = {
+            self.pushTemplate(template, animated: animated) { success, error in
+                if !success {
+                    pushLog.error("push of \(label, privacy: .public) failed: \(String(describing: error), privacy: .public)")
+                }
+            }
+        }
+        switch CarPlayPushPlan.plan(stackDepth: templates.count) {
+        case .push:
+            push()
+        case .popToRootThenPush:
+            popToRootTemplate(animated: false) { success, error in
+                // pushing anyway would go past the limit
+                guard success else {
+                    pushLog.error("pop before \(label, privacy: .public) failed: \(String(describing: error), privacy: .public)")
+                    return
+                }
+                push()
+            }
+        }
+    }
+}
 
 @MainActor
 final class CarPlayTemplates {
@@ -76,7 +106,7 @@ final class CarPlayTemplates {
         upNextTemplate = template
         refresher.forget(.upNext)
         refresher.refresh()
-        interfaceController.pushTemplate(template, animated: true, completion: nil)
+        interfaceController.pushWithinDepthLimit(template, label: "Up Next", animated: true)
     }
 
     private func update(_ list: CarPlayList, with screen: CarPlayScreen) {
@@ -163,6 +193,6 @@ final class CarPlayTemplates {
         let screen = model.screen(for: destination)
         let template = CPListTemplate(title: screen.title, sections: sections(for: screen))
         template.emptyViewSubtitleVariants = screen.emptyMessage.map { [$0] } ?? []
-        interfaceController.pushTemplate(template, animated: true, completion: nil)
+        interfaceController.pushWithinDepthLimit(template, label: screen.title, animated: true)
     }
 }

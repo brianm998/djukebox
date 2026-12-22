@@ -34,9 +34,33 @@ func isLoopback(_ req: Request) -> Bool {
 }
 
 func isAuthorized(_ req: Request, credential: String?, pairing: PairingService) -> Bool {
-    if isLoopback(req) { return true }
+    isTrusted(loopback: isLoopback(req), credential: credential, pairing: pairing)
+}
+
+func isTrusted(loopback: Bool, credential: String?, pairing: PairingService) -> Bool {
+    if loopback { return true }
     if let credential, pairing.accepts(token: credential) { return true }
     return false
+}
+
+// The request path with any token in it blanked: the old streaming form is
+// /stream/<token>/<sha1>. (/stream alone is the WebSocket and has no token.)
+func redactedPath(_ path: String) -> String {
+    var parts = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+    let filled = parts.indices.filter { !parts[$0].isEmpty }
+    guard filled.count >= 2, parts[filled[0]].lowercased() == "stream" else { return path }
+    parts[filled[1]] = "redacted"
+    return parts.joined(separator: "/")
+}
+
+// Must be the outermost middleware, ahead of anything that logs the URL (Vapor's
+// route logging and error reporting both do). Routing has already happened, so
+// the `:auth` parameter AuthMiddleware reads is unaffected.
+struct TokenRedactionMiddleware: AsyncMiddleware {
+    func respond(to req: Request, chainingTo next: AsyncResponder) async throws -> Response {
+        req.url.path = redactedPath(req.url.path)
+        return try await next.respond(to: req)
+    }
 }
 
 // Applied to a protected route group (`app.grouped(AuthMiddleware(pairing:))`)
@@ -76,10 +100,9 @@ class AuthController {
         isAuthorized(req, credential: req.headers.first(name: "Authorization"), pairing: pairing)
     }
 
-    // Resolves `:sha1` (from the `:auth`-authed streaming route) into an
-    // AudioTrack + file path. NOT an auth check — the caller must already be on
-    // the protected group (AuthMiddleware checks the `auth` path param there).
-    // curl http://localhost:8080/stream/<token>/<sha1>
+    // Resolves `:sha1` (for the streaming routes) into an AudioTrack + file path.
+    // NOT an auth check — the caller must already be on the protected group.
+    // curl -H Authorization:<token> http://localhost:8080/audio/<sha1>
     func trackFromPath<T>(from req: Request,
                           closure: (AudioTrack, String) async throws -> T) async throws -> T
     {

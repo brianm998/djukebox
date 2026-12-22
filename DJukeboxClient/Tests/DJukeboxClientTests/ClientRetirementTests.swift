@@ -3,7 +3,8 @@ import Testing
 import DJukeboxCommon
 @testable import DJukeboxClient
 
-// Holds every download until open() is called, then answers with a small mp3.
+// Holds every download until open() is called, then answers with a small mp3
+// (or 401 if the request lacks the client's token).
 private final class GatedServer: Sendable {
     private let gate: AsyncStream<Void>
     private let opener: AsyncStream<Void>.Continuation
@@ -12,11 +13,13 @@ private final class GatedServer: Sendable {
 
     func open() { opener.finish() }
 
-    func fetch(_ url: URL) async throws -> (URL, URLResponse) {
+    func fetch(_ request: URLRequest) async throws -> (URL, URLResponse) {
         for await _ in gate {}
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try Data("ID3 audio".utf8).write(to: file)
-        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        let status = request.value(forHTTPHeaderField: "Authorization") == "tok" ? 200 : 401
+        let response = HTTPURLResponse(url: request.url!, statusCode: status,
+                                       httpVersion: nil, headerFields: nil)!
         return (file, response)
     }
 }
