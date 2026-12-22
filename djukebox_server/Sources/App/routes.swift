@@ -317,67 +317,18 @@ func playerRoutes(_ protected: any RoutesBuilder) throws {
         throw Abort(.notFound)
     }
 
-    // Play a randomly selected track that hasn't been played before
+    // Play a randomly selected track that hasn't been played before, or, when
+    // they all have, one of those played longest ago (see NewRandomPick)
     // curl -H Authorization:<token> localhost:8080/newrand
     protected.get("newrand") { req -> AudioTrack in
-        var possibleTracks: [String] = []
-        for hash in trackFinder.tracks.keys {
-            if !history.hasPlay(for: hash),
-               !history.hasSkip(for: hash),
-               !isInQueue(hash)
-            {
-                possibleTracks.append(hash)
-            }
-        }
-        if(possibleTracks.count <= 0) {
-            Log.w("you've listened to all of your tracks already")
-            throw Abort(.notFound)
-        }
-
-        Log.d("have \(possibleTracks.count) possible new tracks")
-
-        let hash = possibleTracks[Int.random(in: 0..<possibleTracks.count)]
-        if let audioTrack = trackFinder.audioTrack(forHash: hash) as? AudioTrack {
-            audioPlayer.play(sha1Hash: hash)
-            return audioTrack
-        } else {
-            throw Abort(.notFound)
-        }
+        return try playNewRandom(from: Array(trackFinder.tracks.keys))
     }
 
-    // Play a randomly selected track by a given credit
+    // The same, for a given credit
     // curl -H Authorization:<token> localhost:8080/newrand/Queen
     protected.get("newrand", ":credit") { req -> AudioTrack in
-        if let credit = req.parameters.get("credit") {
-            let array = trackFinder.tracks(forCredit: credit)
-
-            var sha1Hash: String?
-            var max = 100
-            while sha1Hash == nil,
-                  max > 0
-            {
-                max -= 1
-                let random = Int.random(in: 0..<array.count)
-                let hash = Array(array.keys)[random]
-                if !history.hasPlay(for: hash),
-                   !history.hasSkip(for: hash),
-                   !isInQueue(hash)
-                {
-                    sha1Hash = hash
-                }
-            }
-            if let sha1Hash {
-                if let audioTrack = trackFinder.audioTrack(forHash: sha1Hash) as? AudioTrack {
-                    audioPlayer.play(sha1Hash: sha1Hash)
-                    return audioTrack
-                } else {
-                    throw Abort(.notFound)
-                }
-            } else {
-                throw Abort(.notFound)
-            }
-        }
-        throw Abort(.notFound)
+        guard let credit = req.parameters.get("credit") else { throw Abort(.notFound) }
+        return try playNewRandom(from: Array(trackFinder.tracks(forCredit: credit).keys))
     }
 
     // clear the playing queue, leaving only the currently playing song in place
@@ -575,6 +526,20 @@ func playerRoutes(_ protected: any RoutesBuilder) throws {
         }
 
         return false
+    }
+
+    @Sendable func playNewRandom(from hashes: [String]) throws -> AudioTrack {
+        let lastHeard = history.lastHeard()
+        guard let hash = NewRandomPick.pick(from: hashes,
+                                            lastHeard: { lastHeard[$0] },
+                                            isUsable: { !isInQueue($0) }),
+              let audioTrack = trackFinder.audioTrack(forHash: hash) as? AudioTrack
+        else {
+            Log.w("no track available for new random")
+            throw Abort(.notFound)
+        }
+        audioPlayer.play(sha1Hash: hash)
+        return audioTrack
     }
 }
 

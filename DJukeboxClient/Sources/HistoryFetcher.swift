@@ -89,6 +89,19 @@ public class HistoryFetcher: ObservableObject {
             || pendingHistory?.hasPendingHistory(sha1: hash, fullyPlayed: false) == true
     }
     
+    /// The time of the latest play or skip of every track that has one,
+    /// including those not yet uploaded.
+    func lastHeard() -> [String: Double] {
+        var latest = pendingHistory?.latestPendingHistoryTimes() ?? [:]
+        for events in [all.plays, all.skips] {
+            for (hash, times) in events {
+                guard let time = times.max() else { continue }
+                latest[hash] = max(latest[hash] ?? time, time)
+            }
+        }
+        return latest
+    }
+
     func updateRecent() {
         let previousHistoryDate = Date(timeIntervalSinceNow: -self.recentHistoryDurationSeconds)
         let recent = self.all.recentHistory(startingAt: previousHistoryDate)

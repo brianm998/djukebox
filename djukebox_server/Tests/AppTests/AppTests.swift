@@ -504,6 +504,25 @@ final class AppTests: XCTestCase {
         }
     }
 
+    // The only test that gives A, B and C a history.
+    func testNewRandomWithEverythingPlayedQueuesTheLeastRecentlyPlayed() async throws {
+        try await withApp { tester, player in
+            let token = try await self.pairedToken(tester)
+            App.history.recordPlay(of: self.trackA, at: 300.0)
+            App.history.recordSkip(of: self.trackB, at: 100.0)
+            App.history.recordPlay(of: self.trackC, at: 200.0)
+
+            for path in ["newrand", "newrand/Queen", "newrand"] {
+                let res = try await self.send(tester, .GET, path, token: token)
+                XCTAssertEqual(res.status, .ok)
+            }
+            XCTAssertEqual(player.trackQueue, [self.trackB, self.trackC, self.trackA])
+
+            let none = try await self.send(tester, .GET, "newrand", token: token)
+            XCTAssertEqual(none.status, .notFound)
+        }
+    }
+
     func testPostedSkipIsRecordedAsSkip() async throws {
         try await withApp { tester, _ in
             let token = try await self.pairedToken(tester)

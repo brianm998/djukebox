@@ -54,6 +54,20 @@ public final class History: @unchecked Sendable {
     public func hasPlay(for hash: String) -> Bool { withLock { _plays[hash] != nil } }
     public func hasSkip(for hash: String) -> Bool { withLock { _skips[hash] != nil } }
 
+    /// The time of the latest play or skip of every track that has one.
+    public func lastHeard() -> [String: Double] {
+        withLock {
+            var latest: [String: Double] = [:]
+            for events in [_plays, _skips] {
+                for (hash, times) in events {
+                    guard let time = times.max() else { continue }
+                    latest[hash] = max(latest[hash] ?? time, time)
+                }
+            }
+            return latest
+        }
+    }
+
     public func recordSkip(of hash: String, at time: Double) {
         withLock { _skips[hash, default: []].append(time); _version += 1 }
     }
