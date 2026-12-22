@@ -32,6 +32,9 @@ public protocol AudioPlayerType {
     var playbackState: PlaybackState { get }
 
     func play(sha1Hash: String)
+    // Queue several tracks, in order. A player that is used from several threads
+    // must add them in one step; the default below adds them one at a time.
+    func play(sha1Hashes: [String])
     func stopPlaying(sha1Hash: String, atIndex index: Int)
     func skip()
     func pause()
@@ -60,6 +63,9 @@ public protocol AudioPlayerType {
 }
 
 public extension AudioPlayerType {
+    func play(sha1Hashes: [String]) {
+        for hash in sha1Hashes { play(sha1Hash: hash) }
+    }
     func setLivePlaybackGain(decibels: Double) { }
     func setMasterGain(decibels: Double, reapply: Bool) { }
     var outputLevels: AudioLevels { .unavailable }

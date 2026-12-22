@@ -18,23 +18,29 @@ public class ServerAudioPlayer: ServerConnection, AsyncAudioPlayerType, @uncheck
     }
 
 
-    // XXX should query server on startup, in case it's already paused (need new api for that)
+    // The server's pause state as last seen: from each queue it sends (another
+    // device may have paused it), or from a pause/resume made here.
     public var isPaused = false
+
+    public func noteQueue(_ queue: PlayingQueue) {
+        isPaused = queue.isPaused
+    }
 
     public func playTrack(withHash hash: String) async throws -> AudioTrack {
         try await self.requestJson(atPath: "play/\(hash)")
     }
 
+    // One request for the whole list, so the server queues it in order, or none of it.
     public func playTracks(_ tracks: [AudioTrack]) async throws -> Bool {
         guard tracks.count > 0 else { return false }
-        // call the server's play/{hash} endpoint for every track, concurrently
-        try await withThrowingTaskGroup(of: Void.self) { group in
+        let body = try JSONEncoder().encode(tracks.map { $0.SHA1 })
+        do {
+            try await self.post(body: body, toPath: "play")
+        } catch ServerConnectionError.badStatus(404, _) {
+            // a server too old for POST /play: one at a time, to keep the order
             for track in tracks {
-                group.addTask {
-                    _ = try await self.playTrack(withHash: track.SHA1)
-                }
+                _ = try await self.playTrack(withHash: track.SHA1)
             }
-            try await group.waitForAll()
         }
         return true
     }

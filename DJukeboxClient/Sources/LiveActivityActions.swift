@@ -139,7 +139,7 @@ public final class LiveActivityActions: LiveActivityActionHandling {
     private func isPaused(_ fetcher: TrackFetcher, _ live: PlayingQueue?) -> Bool {
         switch fetcher.queueType {
         case .local: return fetcher.queues[.local]?.isPaused ?? true
-        // ServerAudioPlayer.isPaused is a cache; the queue carries the truth
+        // the queue just read is newer than anything cached
         case .remote: return (live ?? fetcher.playingQueue)?.isPaused ?? true
         }
     }

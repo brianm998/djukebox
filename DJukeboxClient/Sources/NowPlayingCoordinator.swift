@@ -161,8 +161,7 @@ public final class NowPlayingCoordinator {
         case .local:
             return trackFetcher.queues[.local]?.isPaused ?? true
         case .remote:
-            // ServerAudioPlayer.isPaused is a cache the server pushes never
-            // update; the playing queue carries the real state
+            // the playing queue carries the server's state
             return trackFetcher.playingQueue?.isPaused ?? true
         }
     }
