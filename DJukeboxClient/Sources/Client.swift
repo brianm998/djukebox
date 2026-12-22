@@ -127,10 +127,14 @@ public class Client {
          token: String,
          initialQueueType initialQueue: PlayingQueueType,
          restoring state: RuntimeState?,
+         session: URLSession = .shared,
+         onUnauthorized: (@Sendable () -> Void)? = nil,
          makeLocalTracks: (TrackCatalog) -> LocalTracks)
     {
         // the server connection for tracks and history
-        self.serverConnection = ServerConnection(toUrl: serverURL, withToken: token)
+        self.serverConnection = ServerConnection(toUrl: serverURL, withToken: token,
+                                                 session: session,
+                                                 onUnauthorized: onUnauthorized)
 
         // an observable view object for showing lots of track based info
         let fetcher = TrackFetcher(withServer: serverConnection)
@@ -213,7 +217,9 @@ public class Client {
          an audio player that subclasses the ServerConnection to use apis to manage a server queue
          */
         trackFetcher.add(queueType: .remote,
-                         withPlayer: ServerAudioPlayer(toUrl: serverURL, withToken: token))
+                         withPlayer: ServerAudioPlayer(toUrl: serverURL, withToken: token,
+                                                       session: session,
+                                                       onUnauthorized: onUnauthorized))
 
         // after the players are added, before initialize() enqueues a restored
         // track, so that track starts at the saved master level
