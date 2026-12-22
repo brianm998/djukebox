@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Testing
 import DJukeboxCommon
@@ -98,6 +99,89 @@ struct AVDoghouseAudioPlayerQueueTests {
 
         #expect(player.trackQueue == ["d"])
         #expect(player.player.items().count == 1)
+    }
+
+    // Two real (silent, 10s) tracks, restored the way AsyncAudioPlayer.update
+    // does it: paused, position first, then the playing and pending tracks.
+    private func makeRestored(at position: TimeInterval) throws -> (AVDoghouseAudioPlayer, URL) {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 8000, channels: 1))
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 80_000))
+        buffer.frameLength = buffer.frameCapacity
+        try #require(buffer.floatChannelData)[0].update(repeating: 0, count: Int(buffer.frameLength))
+        var files: [String: URL] = [:]
+        for name in ["a", "b"] {
+            let url = dir.appendingPathComponent("\(name).wav")
+            try AVAudioFile(forWriting: url, settings: format.settings).write(from: buffer)
+            files[name] = url
+        }
+        let catalog = TrackCatalog(serverURL: "", authHeaderValue: "local")
+        catalog.setLocalTracks(FakeLocalTracks(files))
+        let player = AVDoghouseAudioPlayer(trackFinder: catalog,
+                                           historyWriter: FakeHistoryWriter())
+        player.isPaused = true
+        player.playingTrackPosition = position
+        player.play(sha1Hash: "a")
+        player.play(sha1Hash: "b")
+        return (player, dir)
+    }
+
+    private func waitFor(_ condition: () -> Bool) async throws {
+        for _ in 0..<100 where !condition() {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
+    @Test func skipDropsTheRestoredPosition() throws {
+        let (player, dir) = try makeRestored(at: 5)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        player.skip()
+
+        #expect(player.playingTrack?.SHA1 == "b")
+        #expect(player.seekTime == nil)
+    }
+
+    @Test func clearDropsTheRestoredPosition() throws {
+        let (player, dir) = try makeRestored(at: 5)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        player.clearQueue()
+        player.play(sha1Hash: "b")
+
+        #expect(player.playingTrack?.SHA1 == "b")
+        #expect(player.seekTime == nil)
+    }
+
+    @Test func playResumesAtTheRestoredPosition() async throws {
+        let (player, dir) = try makeRestored(at: 5)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        defer { player.clearQueue() }
+
+        player.resume()
+        try await waitFor { player.seekTime == nil }
+
+        #expect(player.playingTrack?.SHA1 == "a")
+        #expect(try #require(player.playingTrackPosition) >= 4.9)
+    }
+
+    // the seek for "a" may still be retrying when "b" takes its place
+    @Test func skipWhileTheSeekIsPendingStartsTheNextTrackAtTheBeginning() async throws {
+        let (player, dir) = try makeRestored(at: 8)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        defer { player.clearQueue() }
+
+        player.resume()
+        await withCheckedContinuation { done in
+            DispatchQueue.main.async { done.resume() }   // after startPlayer's block
+        }
+        player.skip()
+        try await Task.sleep(for: .seconds(1))
+
+        #expect(player.playingTrack?.SHA1 == "b")
+        #expect(try #require(player.playingTrackPosition) < 4)
     }
 
     @Test func moveAndStopWithAnEmptyAVQueuePlayerActOnTheShownTrack() async throws {

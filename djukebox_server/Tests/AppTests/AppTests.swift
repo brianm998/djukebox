@@ -514,6 +514,16 @@ final class AppTests: XCTestCase {
         }
     }
 
+    func testOutOfRangeMoveIsBadRequestAndLeavesQueue() async throws {
+        try await withQueue { tester, player, token in
+            for indexes in ["-1/0", "3/0", "0/-1", "0/3", "1/2"] {
+                let res = try await self.send(tester, .GET, "move/\(self.trackA)/\(indexes)", token: token)
+                XCTAssertEqual(res.status, .badRequest, indexes)
+            }
+            XCTAssertEqual(player.trackQueue, [self.trackA, self.trackB, self.trackC])
+        }
+    }
+
     func testStopClearsQueue() async throws {
         try await withQueue { tester, _, token in
             let stop = try await self.send(tester, .GET, "stop", token: token)
@@ -559,6 +569,25 @@ final class AppTests: XCTestCase {
         }
     }
 
+    // The only test that gives A, B and C a history.
+    func testNewRandomWithEverythingPlayedQueuesTheLeastRecentlyPlayed() async throws {
+        try await withApp { tester, player in
+            let token = try await self.pairedToken(tester)
+            App.history.recordPlay(of: self.trackA, at: 300.0)
+            App.history.recordSkip(of: self.trackB, at: 100.0)
+            App.history.recordPlay(of: self.trackC, at: 200.0)
+
+            for path in ["newrand", "newrand/Queen", "newrand"] {
+                let res = try await self.send(tester, .GET, path, token: token)
+                XCTAssertEqual(res.status, .ok)
+            }
+            XCTAssertEqual(player.trackQueue, [self.trackB, self.trackC, self.trackA])
+
+            let none = try await self.send(tester, .GET, "newrand", token: token)
+            XCTAssertEqual(none.status, .notFound)
+        }
+    }
+
     func testPostedSkipIsRecordedAsSkip() async throws {
         try await withApp { tester, _ in
             let token = try await self.pairedToken(tester)
@@ -574,6 +603,77 @@ final class AppTests: XCTestCase {
             XCTAssertNil(since.plays[hash])
             XCTAssertEqual(try jukeboxDatabase.loadHistory().skips[hash], [Double(time)])
         }
+    }
+
+    func testRepeatedPostCountsOnce() async throws {
+        try await withApp { tester, _ in
+            let token = try await self.pairedToken(tester)
+            let hash = UUID().uuidString
+            let time = 1_700_000_200
+            let version = App.history.version
+            for fullyPlayed in [true, true, false, false] {
+                let post = try await self.send(tester, .POST, "history", token: token,
+                                               body: HistoryEntry(hash: hash, time: time,
+                                                                  fullyPlayed: fullyPlayed))
+                XCTAssertEqual(post.status, .ok)
+            }
+
+            let all = try await self.history(tester, "history", token: token)
+            XCTAssertEqual(all.plays[hash], [Double(time)])
+            XCTAssertEqual(all.skips[hash], [Double(time)])
+            XCTAssertEqual(App.history.version, version + 2)
+        }
+    }
+
+    /// One client listens on /stream while another uploads a play made hours ago.
+    /// Real TCP from 127.0.0.1, so neither needs a token.
+    func testOldUploadedPlayIsPushedToStream() async throws {
+        let app = try await Application.make(.testing)
+        do {
+            audioPlayer = FakeAudioPlayer()
+            try configure(app)
+            try await app.server.start(address: .hostname("127.0.0.1", port: 0))
+            let port = try XCTUnwrap(app.http.server.shared.localAddress?.port)
+
+            let (frames, continuation) = AsyncStream.makeStream(of: String.self)
+            try await WebSocket.connect(to: "ws://127.0.0.1:\(port)/stream",
+                                        on: app.eventLoopGroup) { ws in
+                ws.onText { _, text in continuation.yield(text) }
+            }
+            let timeout = Task {
+                try await Task.sleep(for: .seconds(10))
+                continuation.finish()
+            }
+            defer { timeout.cancel() }
+
+            let hash = UUID().uuidString
+            let time = Int(Date().timeIntervalSince1970) - 2 * 3600
+            var pushed: [Double]?
+            var posted = false
+            for await text in frames {
+                let frame = try JSONDecoder().decode(StreamFrame.self, from: Data(text.utf8))
+                guard let update = frame.history else { continue }
+                if !posted {
+                    // the seed frame: the session is now listening
+                    posted = true
+                    let res = try await app.client.post("http://127.0.0.1:\(port)/history") {
+                        try $0.content.encode(HistoryEntry(hash: hash, time: time,
+                                                           fullyPlayed: true))
+                    }
+                    XCTAssertEqual(res.status, .ok)
+                } else if let times = update.plays[hash] {
+                    pushed = times
+                    break
+                }
+            }
+            XCTAssertEqual(pushed, [Double(time)])
+        } catch {
+            await app.server.shutdown()
+            try? await app.asyncShutdown()
+            throw error
+        }
+        await app.server.shutdown()
+        try await app.asyncShutdown()
     }
 
     func testHistorySinceNonNumberIsNotFound() async throws {

@@ -37,15 +37,9 @@ let pairingService = PairingService(database: jukeboxDatabase,
 
 // nonisolated(unsafe) var: only so tests can swap in a fake that never plays
 // audio; the server itself never reassigns it.
-#if os(Linux)
-nonisolated(unsafe) var audioPlayer: any AudioPlayerType & Sendable = LinuxAudioPlayer(trackFinder: trackFinder,
-                                                                                       historyWriter: historyWriter,
-                                                                                       volumeSource: volumeAdjustments)
-#else
 nonisolated(unsafe) var audioPlayer: any AudioPlayerType & Sendable = MacAudioPlayer(trackFinder: trackFinder,
                                                                                      historyWriter: historyWriter,
                                                                                      volumeSource: volumeAdjustments)
-#endif
 
 // where the music (and its *.json sidecars) live
 let musicDir = ProcessInfo.processInfo.environment["DJUKEBOX_MUSIC_DIR"] ?? "/qp/mp3/"
@@ -60,7 +54,8 @@ let databasePath = ProcessInfo.processInfo.environment["DJUKEBOX_DB_PATH"] ?? "d
 // Writes play/skip events through to the database (the store of record) first,
 // then updates the in-RAM history mirror. A failed database write propagates so
 // callers (POST /history, the audio player) can report it; the in-RAM mirror is
-// only touched on success and is rebuilt from the database on the next restart.
+// only touched when a row was added (not for a repeat of a stored event, such as
+// a retried upload) and is rebuilt from the database on the next restart.
 // @unchecked Sendable: immutable references to two collaborators that are
 // themselves internally synchronized (JukeboxDatabase's serial queue, History's lock).
 public final class HistoryWriter: HistoryWriterType, @unchecked Sendable {
@@ -73,13 +68,15 @@ public final class HistoryWriter: HistoryWriterType, @unchecked Sendable {
     }
 
     public func writePlay(of sha1: String, at date: Date) throws {
-        try database.recordPlay(of: sha1, at: date.timeIntervalSince1970)
-        history.recordPlay(of: sha1, at: date)
+        if try database.recordPlay(of: sha1, at: date.timeIntervalSince1970) {
+            history.recordPlay(of: sha1, at: date)
+        }
     }
 
     public func writeSkip(of sha1: String, at date: Date) throws {
-        try database.recordSkip(of: sha1, at: date.timeIntervalSince1970)
-        history.recordSkip(of: sha1, at: date)
+        if try database.recordSkip(of: sha1, at: date.timeIntervalSince1970) {
+            history.recordSkip(of: sha1, at: date)
+        }
     }
 }
 
