@@ -62,7 +62,7 @@ public class ServerAudioPlayer: ServerConnection, AsyncAudioPlayerType, @uncheck
     }
 
     public func playRandomTrack(forArtist artist: String) async throws -> AudioTrack {
-        try await self.requestJson(atPath: "rand/\(artist)")
+        try await self.requestJson(atPath: "rand/\(Self.pathComponent(artist))")
     }
 
     public func playNewRandomTrack() async throws -> AudioTrack {
@@ -70,7 +70,7 @@ public class ServerAudioPlayer: ServerConnection, AsyncAudioPlayerType, @uncheck
     }
 
     public func playNewRandomTrack(forArtist artist: String) async throws -> AudioTrack {
-        try await self.requestJson(atPath: "newrand/\(artist)")
+        try await self.requestJson(atPath: "newrand/\(Self.pathComponent(artist))")
     }
 
     public func clearPlayingQueue() async throws -> Bool {
