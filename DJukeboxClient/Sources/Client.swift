@@ -187,7 +187,10 @@ public class Client {
                                                let currentMasterGainDB = await MainActor.run { fetcher?.masterGainDB ?? 0 }
                                                return (db ?? 0) + currentMasterGainDB
                                            },
-                                           levelMeter: levelMeter)
+                                           levelMeter: levelMeter,
+                                           serverIsReachable: {
+                                               (try? await server.serverVersion()) != nil
+                                           })
         trackFetcher.add(queueType: .local,
                          withPlayer: AsyncAudioPlayer(player: player,
                                                       fetcher: trackFetcher,

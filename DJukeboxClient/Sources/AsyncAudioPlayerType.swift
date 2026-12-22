@@ -48,9 +48,13 @@ public protocol AsyncAudioPlayerType {
     // The master level changed. Only the local player needs telling; see
     // AudioPlayerType.setMasterGain(decibels:reapply:).
     func setMasterGain(decibels: Double, reapply: Bool)
+
+    // Why the queue has stopped by itself, to show the user; nil if it hasn't.
+    var playbackProblem: PlaybackProblem? { get }
 }
 
 public extension AsyncAudioPlayerType {
+    var playbackProblem: PlaybackProblem? { nil }
     func setLivePlaybackGain(decibels: Double) { }
     func setMasterGain(decibels: Double, reapply: Bool) { }
 }
