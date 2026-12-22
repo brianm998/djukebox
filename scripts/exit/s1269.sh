@@ -8,13 +8,22 @@ fail() { echo "s1269: $*" >&2; exit 1; }
 
 version=$(scripts/version.sh)
 
-for project in ios_client/DJukeboxiOS/DJukeboxiOS mac_client/DJukeboxMac/DJukeboxMac; do
-    pbxproj="$project.xcodeproj/project.pbxproj"
-    # the app target's Debug and Release configurations
-    [[ $(grep -c "MARKETING_VERSION = $version;" "$pbxproj") -eq 2 ]] || fail "$pbxproj: MARKETING_VERSION"
-    [[ $(grep -c "CURRENT_PROJECT_VERSION = " "$pbxproj") -eq 2 ]] || fail "$pbxproj: CURRENT_PROJECT_VERSION"
-    grep -qF '<string>$(MARKETING_VERSION)</string>' "$project/Info.plist" || fail "$project/Info.plist: short version"
-    grep -qF '<string>$(CURRENT_PROJECT_VERSION)</string>' "$project/Info.plist" || fail "$project/Info.plist: build number"
+# pbxproj, then the number of target configurations in it: Debug and Release of
+# the app, and on iOS of the Live Activity extension too
+check_project() {
+    local pbxproj=$1 configs=$2
+    [[ $(grep -c "MARKETING_VERSION = " "$pbxproj") -eq $configs ]] || fail "$pbxproj: MARKETING_VERSION count"
+    [[ $(grep -c "MARKETING_VERSION = $version;" "$pbxproj") -eq $configs ]] || fail "$pbxproj: MARKETING_VERSION"
+    [[ $(grep -c "CURRENT_PROJECT_VERSION = " "$pbxproj") -eq $configs ]] || fail "$pbxproj: CURRENT_PROJECT_VERSION"
+}
+check_project ios_client/DJukeboxiOS/DJukeboxiOS.xcodeproj/project.pbxproj 4
+check_project mac_client/DJukeboxMac/DJukeboxMac.xcodeproj/project.pbxproj 2
+
+for plist in ios_client/DJukeboxiOS/DJukeboxiOS/Info.plist \
+             ios_client/DJukeboxiOS/DJukeboxLiveActivity/Info.plist \
+             mac_client/DJukeboxMac/DJukeboxMac/Info.plist; do
+    grep -qF '<string>$(MARKETING_VERSION)</string>' "$plist" || fail "$plist: short version"
+    grep -qF '<string>$(CURRENT_PROJECT_VERSION)</string>' "$plist" || fail "$plist: build number"
 done
 
 tmp=$(mktemp -d)

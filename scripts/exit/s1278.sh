@@ -69,4 +69,27 @@ out=$("$root/scripts/install_launch_agent.sh" --new-db --sign-identity X --dry-r
 out=$("$installer" --new-db --dry-run "$tmp/out")
 [[ "$out" == *"swift build"* && "$out" == *"(identity: -)"* ]] || fail "source install changed: $out"
 
+# a failed universal build fails the release, unless --allow-arm64-only
+mkdir "$tmp/stub"
+cat > "$tmp/stub/swift" <<'STUB'
+#!/bin/sh
+echo "$*" >> "$SWIFT_CALLS"
+exit 1
+STUB
+chmod +x "$tmp/stub/swift"
+# the options to add; leaves the output in $out and the swift calls in $tmp/calls
+failed_build() {
+    rm -f "$tmp/calls"
+    out=$(PATH="$tmp/stub:$PATH" SWIFT_CALLS="$tmp/calls" \
+        ./release_darwin.sh --server --unsigned --dist "$tmp/dist" "$@" 2>&1) \
+        && fail "release_darwin.sh $*: passed with a failing build"
+    return 0
+}
+failed_build
+[[ "$out" == *"universal server build failed"* ]] || fail "universal failure: $out"
+[[ $(wc -l < "$tmp/calls") -eq 1 ]] || fail "built again after the universal build failed"
+failed_build --allow-arm64-only
+[[ $(wc -l < "$tmp/calls") -eq 2 ]] || fail "--allow-arm64-only did not retry"
+sed -n 2p "$tmp/calls" | grep -q x86_64 && fail "--allow-arm64-only retried with x86_64"
+
 echo "s1278: ok"
