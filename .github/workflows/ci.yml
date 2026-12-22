@@ -26,9 +26,10 @@ jobs:
   version:
     name: Version
     runs-on: ubuntu-latest
+    timeout-minutes: 5
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Check MARKETING_VERSION matches scripts/version.sh
         run: |
@@ -57,7 +58,7 @@ jobs:
     timeout-minutes: 45
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
 
       - name: Select Xcode ${{ env.XCODE_VERSION }}
         run: sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
@@ -73,7 +74,7 @@ jobs:
         uses: actions/cache@v5
         with:
           path: DJukeboxCommon/.build
-          key: ci-common-${{ steps.toolchain.outputs.id }}-${{ hashFiles('DJukeboxCommon/Package.resolved') }}
+          key: ci-common-${{ steps.toolchain.outputs.id }}-${{ hashFiles('DJukeboxCommon/Package.swift') }}
           restore-keys: ci-common-${{ steps.toolchain.outputs.id }}-
 
       - name: "DJukeboxCommon: build"
@@ -123,7 +124,7 @@ jobs:
         uses: actions/cache@v5
         with:
           path: DJukeboxClient/.build
-          key: ci-client-${{ steps.toolchain.outputs.id }}-${{ hashFiles('DJukeboxClient/Package.resolved') }}
+          key: ci-client-${{ steps.toolchain.outputs.id }}-${{ hashFiles('DJukeboxClient/Package.swift', 'DJukeboxCommon/Package.swift') }}
           restore-keys: ci-client-${{ steps.toolchain.outputs.id }}-
 
       - name: "DJukeboxClient: build"
