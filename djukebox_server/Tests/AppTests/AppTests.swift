@@ -361,9 +361,9 @@ final class AppTests: XCTestCase {
     func testNewRandomWithEverythingPlayedQueuesTheLeastRecentlyPlayed() async throws {
         try await withApp { tester, player in
             let token = try await self.pairedToken(tester)
-            history.recordPlay(of: self.trackA, at: 300.0)
-            history.recordSkip(of: self.trackB, at: 100.0)
-            history.recordPlay(of: self.trackC, at: 200.0)
+            App.history.recordPlay(of: self.trackA, at: 300.0)
+            App.history.recordSkip(of: self.trackB, at: 100.0)
+            App.history.recordPlay(of: self.trackC, at: 200.0)
 
             for path in ["newrand", "newrand/Queen", "newrand"] {
                 let res = try await self.send(tester, .GET, path, token: token)

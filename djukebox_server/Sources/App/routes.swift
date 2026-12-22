@@ -320,20 +320,6 @@ func playerRoutes(_ protected: any RoutesBuilder) throws {
         return try playNewRandom(from: Array(trackFinder.tracks(forCredit: credit).keys))
     }
 
-    @Sendable func playNewRandom(from hashes: [String]) throws -> AudioTrack {
-        let lastHeard = history.lastHeard()
-        guard let hash = NewRandomPick.pick(from: hashes,
-                                            lastHeard: { lastHeard[$0] },
-                                            isUsable: { !isInQueue($0) }),
-              let audioTrack = trackFinder.audioTrack(forHash: hash) as? AudioTrack
-        else {
-            Log.w("no track available for new random")
-            throw Abort(.notFound)
-        }
-        audioPlayer.play(sha1Hash: hash)
-        return audioTrack
-    }
-
     // clear the playing queue, leaving only the currently playing song in place
     // curl -H Authorization:<token> localhost:8080/stop
     protected.get("stop") { req -> Response in
@@ -523,6 +509,20 @@ func playerRoutes(_ protected: any RoutesBuilder) throws {
         }
 
         return false
+    }
+
+    @Sendable func playNewRandom(from hashes: [String]) throws -> AudioTrack {
+        let lastHeard = history.lastHeard()
+        guard let hash = NewRandomPick.pick(from: hashes,
+                                            lastHeard: { lastHeard[$0] },
+                                            isUsable: { !isInQueue($0) }),
+              let audioTrack = trackFinder.audioTrack(forHash: hash) as? AudioTrack
+        else {
+            Log.w("no track available for new random")
+            throw Abort(.notFound)
+        }
+        audioPlayer.play(sha1Hash: hash)
+        return audioTrack
     }
 }
 
