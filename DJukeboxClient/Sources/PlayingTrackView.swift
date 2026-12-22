@@ -2,7 +2,7 @@ import SwiftUI
 
 // shows the currently playing track with a progress bar
 public struct PlayingTrackView: View {
-    @ObservedObject var trackFetcher: TrackFetcher
+    var trackFetcher: TrackFetcher
 
     public init(trackFetcher: TrackFetcher) {
         self.trackFetcher = trackFetcher
@@ -44,7 +44,7 @@ public struct PlayingTrackView: View {
 }
 
 private struct PlayingProgressBar: View {
-    @ObservedObject var progress: PlaybackProgress
+    var progress: PlaybackProgress
 
     var body: some View {
         ProgressBar(state: progress.bar ?? ProgressBar.State()) { amount in

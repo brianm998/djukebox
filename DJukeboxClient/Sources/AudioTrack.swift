@@ -4,7 +4,7 @@ import DJukeboxCommon
 // copied from the server
 // Sendable: immutable (all stored properties are `let`), so it is safe to pass
 // between the URLSession callback threads and the main thread.
-public final class PlayingQueue: Decodable, Identifiable, ObservableObject, Sendable {
+public final class PlayingQueue: Decodable, Identifiable, Sendable {
     public let isPaused: Bool
     public let tracks: [AudioTrack]
     public let playingTrackDuration: TimeInterval?
@@ -24,7 +24,7 @@ public final class PlayingQueue: Decodable, Identifiable, ObservableObject, Send
 
 // copied from the server
 // Sendable: immutable (all stored properties are `let`).
-public final class PlayingHistory: Decodable, Identifiable, ObservableObject, Sendable {
+public final class PlayingHistory: Decodable, Identifiable, Sendable {
     let plays: [String: [Double]]
     let skips: [String: [Double]]
 
@@ -109,7 +109,6 @@ public final class AudioTrack: Decodable,
                          Comparable,
                          Hashable,
                          Encodable,
-                         ObservableObject,
                          AudioTrackType,
                          Sendable
 {

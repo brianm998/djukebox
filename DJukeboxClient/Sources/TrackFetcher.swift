@@ -1,5 +1,6 @@
 import Combine
 import Foundation
+import Observation
 import SwiftUI
 import DJukeboxCommon
 
@@ -48,12 +49,13 @@ public enum CatalogLoadState: Equatable, Sendable {
 // What moves while a track plays. Kept apart from TrackFetcher so that a tick
 // redraws only the views showing it, not every list observing the fetcher.
 @MainActor
-public final class PlaybackProgress: ObservableObject {
+@Observable
+public final class PlaybackProgress {
     // nil while nothing with a known duration is playing
-    @Published public private(set) var bar: ProgressBar.State?
+    public private(set) var bar: ProgressBar.State?
     // time left in the whole queue, and when that will have played
-    @Published public private(set) var totalDuration: TimeInterval = 0
-    @Published public private(set) var completionTime = Date()
+    public private(set) var totalDuration: TimeInterval = 0
+    public private(set) var completionTime = Date()
 
     func setBar(position: TimeInterval?, duration: TimeInterval?) {
         if let duration, duration.isFinite, duration > 0,
@@ -100,33 +102,36 @@ final class CatalogIndex {
     }
 }
 
-// this is a view model used to update SwiftUI
+// this is a view model used to update SwiftUI. It is @Observable, so a view is
+// redrawn only when a value it read changes; bookkeeping no view reads is
+// @ObservationIgnored.
 //
 // @MainActor: this is a SwiftUI view model. It used to also have to be the
 // client's TrackFinderType (a non-isolated DJukeboxCommon protocol the audio
 // players call off the main thread), which meant it couldn't be @MainActor and
-// every @Published mutation had to be manually routed to the main thread via
+// every mutation had to be manually routed to the main thread via
 // DispatchQueue.main.async. F30 split that non-isolated lookup surface out into
 // TrackCatalog (see TrackCatalog.swift); TrackFetcher now delegates its
 // TrackFinderType conformance to an owned `catalog` and is free to be a normal
 // @MainActor view model. Non-isolated consumers (AVDoghouseAudioPlayer,
 // LocalTracks) hold `catalog` directly instead of holding TrackFetcher.
 @MainActor
-public class TrackFetcher: ObservableObject {
+@Observable
+public class TrackFetcher {
     // Set on a window's browse fetcher (init(browsing:)), which keeps only its own
     // artist/album/track selection: the catalog, the local cache, the player and
     // the offline flag are all this other fetcher's. Nil on the app's own.
     private let source: TrackFetcher?
-    private var sourceSubscriptions: Set<AnyCancellable> = []
+    @ObservationIgnored private var sourceSubscriptions: Set<AnyCancellable> = []
     // sent once a (re)loaded catalog is in place
     private let catalogDidUpdate = PassthroughSubject<Void, Never>()
     // sent when downloads have added tracks to an offline catalog
     private let catalogDidGrow = PassthroughSubject<[AudioTrack], Never>()
 
     // Downloads finished but not yet published; see trackWasCached.
-    private var newlyCached: [AudioTrack] = []
-    private(set) var cachePublishTask: Task<Void, Never>?
-    var cachePublishDelay: Duration = .milliseconds(250)
+    @ObservationIgnored private var newlyCached: [AudioTrack] = []
+    @ObservationIgnored private(set) var cachePublishTask: Task<Void, Never>?
+    @ObservationIgnored var cachePublishDelay: Duration = .milliseconds(250)
 
     // Totals behind artistCacheStatus / albumCacheStatus, so that one download
     // can be counted without going over the catalog again.
@@ -138,10 +143,10 @@ public class TrackFetcher: ObservableObject {
             return cached >= total ? .full : .partial
         }
     }
-    private var artistTallies: [String: Tally] = [:]
-    private var albumTallies: [String: Tally] = [:]
+    @ObservationIgnored private var artistTallies: [String: Tally] = [:]
+    @ObservationIgnored private var albumTallies: [String: Tally] = [:]
     // every catalog entry of each SHA1 that has more than one
-    private var duplicateEntries: [String: [AudioTrack]] = [:]
+    @ObservationIgnored private var duplicateEntries: [String: [AudioTrack]] = [:]
 
     var allTracks: [AudioTrack] {
         get { source?.allTracks ?? ownAllTracks }
@@ -156,12 +161,15 @@ public class TrackFetcher: ObservableObject {
 
     private var index: CatalogIndex {
         if let source { return source.index }
+        // ownIndex isn't observed (a view's read may build it), so this is
+        // what redraws a browse list when the catalog changes
+        _ = ownCatalogRevision
         if let ownIndex { return ownIndex }
         let index = CatalogIndex(ownAllTracks)
         ownIndex = index
         return index
     }
-    private var ownIndex: CatalogIndex?
+    @ObservationIgnored private var ownIndex: CatalogIndex?
 
     // changes whenever the track list does
     var catalogRevision: Int { source?.catalogRevision ?? ownCatalogRevision }
@@ -200,9 +208,6 @@ public class TrackFetcher: ObservableObject {
             }
             let oldValue = ownUseLocalContentOnly
             ownUseLocalContentOnly = newValue
-            // not @Published (it's computed), so nudge observers directly — the
-            // offline/local UI keys off this flag
-            objectWillChange.send()
             refreshTracks()
             if oldValue != newValue {
                 onLocalContentOnlyChange?(newValue)
@@ -213,7 +218,7 @@ public class TrackFetcher: ObservableObject {
 
     // called when useLocalContentOnly actually changes; the owning Client uses
     // it to close the /stream socket while offline and reopen it afterwards
-    public var onLocalContentOnlyChange: (@MainActor (Bool) -> Void)?
+    @ObservationIgnored public var onLocalContentOnlyChange: (@MainActor (Bool) -> Void)?
 
     var runtimeState: RuntimeState {
         return RuntimeState(isPaused: self.audioPlayer.player?.isPaused ?? false,
@@ -224,7 +229,7 @@ public class TrackFetcher: ObservableObject {
                             pendingTracks: self.pendingTracks.map { $0.SHA1 })
     }
 
-    fileprivate var initialRuntimeState: RuntimeState?
+    @ObservationIgnored fileprivate var initialRuntimeState: RuntimeState?
 
     // true while a saved local queue is still waiting for the track list
     var isAwaitingSavedState: Bool { initialRuntimeState != nil }
@@ -258,8 +263,8 @@ public class TrackFetcher: ObservableObject {
         let paused = (audioPlayer.player?.isPaused ?? false) ? "paused" : "playing"
         return [paused, currentTrack?.SHA1 ?? ""] + pendingTracks.map { $0.SHA1 }
     }
-    private var lastPersistedShape: [String] = []
-    private var lastPersisted: ContinuousClock.Instant?
+    @ObservationIgnored private var lastPersistedShape: [String] = []
+    @ObservationIgnored private var lastPersisted: ContinuousClock.Instant?
 
     // how stale the saved position may get while nothing else changes
     static let positionSaveInterval: Duration = .seconds(10)
@@ -274,8 +279,8 @@ public class TrackFetcher: ObservableObject {
     // after a track change isn't lost; the periodic save covers the position
     // Off until the owning Client turns it on, so a bare TrackFetcher (previews,
     // tests) never writes the real state file.
-    var persistsOnQueueChange = false
-    var stateFileURL: URL?
+    @ObservationIgnored var persistsOnQueueChange = false
+    @ObservationIgnored var stateFileURL: URL?
 
     fileprivate func persistIfQueueChanged() {
         guard persistsOnQueueChange, queueType == .local, currentShape != lastPersistedShape else { return }
@@ -342,7 +347,7 @@ public class TrackFetcher: ObservableObject {
     }
     
     // what is shown on the artists list
-    @Published public var artists: [AudioTrack] = [] // XXX use different model objects for artists and albums
+    public var artists: [AudioTrack] = [] // XXX use different model objects for artists and albums
 
     public func artists(matching queryString: String) -> [AudioTrack] {
         if queryString.count == 0 {
@@ -363,10 +368,10 @@ public class TrackFetcher: ObservableObject {
     }
     
     // what is shown on the albums list
-    @Published public var albums: [AudioTrack] = []
+    public var albums: [AudioTrack] = []
 
     // what is shown on the tracks list
-    @Published public var tracks: [AudioTrack] = []
+    public var tracks: [AudioTrack] = []
 
     // Local-cache tint maps for the browse lists (recomputeCacheStatus). Keyed by
     // artist name and by albumStatusKey(artist:album:); cachedTrackSHA1s is the flat
@@ -374,37 +379,50 @@ public class TrackFetcher: ObservableObject {
     // of cached tracks changes. These are derived from the CURRENT catalog, so in
     // offline mode — where the catalog is exactly the cached tracks — every row is
     // fully cached (green).
-    @Published public var artistCacheStatus: [String: CacheStatus] = [:]
-    @Published public var albumCacheStatus: [String: CacheStatus] = [:]
-    @Published public var cachedTrackSHA1s: Set<String> = []
+    // A window's browse fetcher shows its source's.
+    public var artistCacheStatus: [String: CacheStatus] {
+        get { source?.artistCacheStatus ?? ownArtistCacheStatus }
+        set { ownArtistCacheStatus = newValue }
+    }
+    private var ownArtistCacheStatus: [String: CacheStatus] = [:]
+    public var albumCacheStatus: [String: CacheStatus] {
+        get { source?.albumCacheStatus ?? ownAlbumCacheStatus }
+        set { ownAlbumCacheStatus = newValue }
+    }
+    private var ownAlbumCacheStatus: [String: CacheStatus] = [:]
+    public var cachedTrackSHA1s: Set<String> {
+        get { source?.cachedTrackSHA1s ?? ownCachedTrackSHA1s }
+        set { ownCachedTrackSHA1s = newValue }
+    }
+    private var ownCachedTrackSHA1s: Set<String> = []
 
     // the text at the top of the albums list
-    @Published public var albumTitle: String
+    public var albumTitle: String
 
     // the text at the top of the tracks list
-    @Published public var trackTitle: String
+    public var trackTitle: String
 
     // the last failed user action, for the error banner
-    @Published public private(set) var userError: UserError?
+    public private(set) var userError: UserError?
 
     // why the queue being watched has stopped by itself, if it has
-    @Published public var playbackProblem: PlaybackProblem?
+    public var playbackProblem: PlaybackProblem?
 
     // currentTrack is the first item in the playing queue, if any
-    @Published public var currentTrack: AudioTrack?
+    public var currentTrack: AudioTrack?
 
     // pendingTracks contains of the rest of the playing queue from the server
-    @Published public var pendingTracks: [AudioTrack] = []
+    public var pendingTracks: [AudioTrack] = []
 
     // this is the direct PlayingQueue json object we get from the server.
-    // Not @Published: it carries the position, so it changes on every tick.
+    // Not observed: it carries the position, so it changes on every tick.
     public var playingQueue: PlayingQueue? { playingQueueUpdates.value }
     // every queue received, changed or not, without redrawing any view
     // (AudioLevelMonitor wakes on it)
     let playingQueueUpdates = CurrentValueSubject<PlayingQueue?, Never>(nil)
 
     // whether the queue being watched is paused
-    @Published public private(set) var isPaused = false
+    public private(set) var isPaused = false
 
     // position and time remaining; views showing them observe this object
     public let progress: PlaybackProgress
@@ -415,35 +433,43 @@ public class TrackFetcher: ObservableObject {
     
     let server: ServerType
 
-    @Published public var audioPlayer: ViewObservableAudioPlayer
+    public var audioPlayer: ViewObservableAudioPlayer
 
-    @Published public var queueType: PlayingQueueType = .local
-    
-    @Published public private(set) var loadState: CatalogLoadState = .idle
-    private var loadTask: Task<Void, Never>?
+    public var queueType: PlayingQueueType {
+        get { source?.queueType ?? ownQueueType }
+        set { ownQueueType = newValue }
+    }
+    private var ownQueueType: PlayingQueueType = .local
+
+    public private(set) var loadState: CatalogLoadState {
+        get { source?.loadState ?? ownLoadState }
+        set { ownLoadState = newValue }
+    }
+    private var ownLoadState: CatalogLoadState = .idle
+    @ObservationIgnored private var loadTask: Task<Void, Never>?
     // doubles after each failed load, up to the maximum (tests shorten these)
-    var initialRetryDelay: Duration = .seconds(1)
-    var maxRetryDelay: Duration = .seconds(60)
+    @ObservationIgnored var initialRetryDelay: Duration = .seconds(1)
+    @ObservationIgnored var maxRetryDelay: Duration = .seconds(60)
 
     // called after the track list is (re)loaded; HistoryFetcher uses it to
     // resolve entries that arrived before their tracks
-    var onCatalogUpdate: (@MainActor () -> Void)?
+    @ObservationIgnored var onCatalogUpdate: (@MainActor () -> Void)?
 
-    var desiredArtist: String?
-    var desiredAlbum: String?
+    @ObservationIgnored var desiredArtist: String?
+    @ObservationIgnored var desiredAlbum: String?
 
     // the artist whose album list is currently shown in the mac/iPad middle column,
     // remembered so it can be re-derived when the catalog changes (e.g. going local)
-    var shownAlbumsArtist: String?
+    @ObservationIgnored var shownAlbumsArtist: String?
 
     var queues: [PlayingQueueType: AsyncAudioPlayerType] = [:]
 
 #if os(iOS)
     // lock-screen / remote-command integration; owned by Client
-    weak var nowPlaying: NowPlayingCoordinator?
+    @ObservationIgnored weak var nowPlaying: NowPlayingCoordinator?
     // second observer (owned by AppPlayback, outlives the client); re-attached
     // to each new client's fetcher by the coordinator
-    weak var liveActivityObserver: LiveActivityObserver?
+    @ObservationIgnored weak var liveActivityObserver: LiveActivityObserver?
 #endif
 
     private func refreshNowPlaying() {
@@ -474,22 +500,6 @@ public class TrackFetcher: ObservableObject {
         self.audioPlayer = source.audioPlayer
         self.progress = source.progress
 
-        // each of these delivers the current value right away, then every change
-        source.$queueType
-            .sink { [weak self] in self?.queueType = $0 }
-            .store(in: &sourceSubscriptions)
-        source.$artistCacheStatus
-            .sink { [weak self] in self?.artistCacheStatus = $0 }
-            .store(in: &sourceSubscriptions)
-        source.$albumCacheStatus
-            .sink { [weak self] in self?.albumCacheStatus = $0 }
-            .store(in: &sourceSubscriptions)
-        source.$cachedTrackSHA1s
-            .sink { [weak self] in self?.cachedTrackSHA1s = $0 }
-            .store(in: &sourceSubscriptions)
-        source.$loadState
-            .sink { [weak self] in self?.loadState = $0 }
-            .store(in: &sourceSubscriptions)
         source.catalogDidUpdate
             .sink { [weak self] in self?.adoptCatalog() }
             .store(in: &sourceSubscriptions)
@@ -529,12 +539,14 @@ public class TrackFetcher: ObservableObject {
         let message = error.map { "\(what). \(userDescription(of: $0))" } ?? "\(what)."
         Log.w(message)
         userError = UserError(message: message)
+        errorMessages.send(message)
     }
 
     // each new failure, for a screen that doesn't show the banner (CarPlay)
     public var newErrorMessages: AnyPublisher<String, Never> {
-        $userError.dropFirst().compactMap { $0?.message }.eraseToAnyPublisher()
+        errorMessages.eraseToAnyPublisher()
     }
+    private let errorMessages = PassthroughSubject<String, Never>()
 
     public func dismissError() {
         userError = nil
@@ -628,7 +640,7 @@ public class TrackFetcher: ObservableObject {
         lastSearch = (searchQuery, revision, results)
         return results
     }
-    private var lastSearch: (query: String, revision: Int, results: [AudioTrack])?
+    @ObservationIgnored private var lastSearch: (query: String, revision: Int, results: [AudioTrack])?
     
     // updates the ui to show the current set of tracks we have
     fileprivate func update(with tracks: [AudioTrack]) {
@@ -675,7 +687,7 @@ public class TrackFetcher: ObservableObject {
     }
     
     // set while a load the user asked for has yet to succeed or fail
-    private var reportLoadFailure = false
+    @ObservationIgnored private var reportLoadFailure = false
 
     // The Refresh button: unlike other loads, a failure also raises the banner.
     public func refreshTracksForUser() {
@@ -980,10 +992,10 @@ public class TrackFetcher: ObservableObject {
     // MARK: - master volume
 
     // The single top-level master gain (dB, <= 0 = a reduction from full volume).
-    // Published so the master control reflects it; it composes with the per-track/
+    // Observed so the master control reflects it; it composes with the per-track/
     // album/artist gain (previewVolume folds it into every audition, the server
     // folds it into server playback, and Client folds it into local playback).
-    @Published public var masterGainDB: Double = 0
+    public var masterGainDB: Double = 0
 
     private let masterReductionLimit = 30.0   // reduction-only: -30 dB … 0 dB (full)
 
@@ -1012,13 +1024,13 @@ public class TrackFetcher: ObservableObject {
     }
 
     // a level set here that the server hasn't accepted yet
-    private(set) var isMasterGainPending = false
+    @ObservationIgnored private(set) var isMasterGainPending = false
     // bumped by each local change, so an older fetch can't overwrite it
-    private var masterGainRevision = 0
+    @ObservationIgnored private var masterGainRevision = 0
 
     private var canReachServer: Bool { server.hasServer && !useLocalContentOnly }
 
-    private var madeMasterGainSender: LatestValueSender<Double>?
+    @ObservationIgnored private var madeMasterGainSender: LatestValueSender<Double>?
 
     var masterGainSender: LatestValueSender<Double> {
         if let sender = madeMasterGainSender { return sender }
@@ -1083,18 +1095,18 @@ public class TrackFetcher: ObservableObject {
         if canReachServer { masterGainSender.submit(masterGainDB) }
     }
 
-    // The currently-playing track's saved gain (dB), published for the volume
+    // The currently-playing track's saved gain (dB), observed by the volume
     // control to pre-fill from. refreshCurrentTrackGain() fetches it from the
     // server and updates this on the main thread (views observe it); we avoid
     // threading a caller closure across the async boundary (Swift 6 data-race).
-    @Published public var currentTrackGainDB: Double = 0
+    public var currentTrackGainDB: Double = 0
 
     // the last saved gain fetched, for the volume sheet
-    @Published public private(set) var savedGain: SavedGain?
+    public private(set) var savedGain: SavedGain?
 
     // the sha1 currentTrackGainDB was last fetched for, so update(playingQueue:)
     // only re-fetches when the playing track actually changes
-    private var lastGainSha1: String?
+    @ObservationIgnored private var lastGainSha1: String?
 
     public func refreshSavedGain(forHash hash: String) {
         // Offline / local-only: saved gains live on the server, so there is
@@ -1218,7 +1230,7 @@ public class TrackFetcher: ObservableObject {
     // Rebuild artistCacheStatus / albumCacheStatus / cachedTrackSHA1s from the
     // current catalog (allTracks) and the set of locally cached tracks. Main-queue
     // only: allTracks and localTracks.downloadedTrackMap are both mutated there, and
-    // the @Published results publish on the main thread. One O(allTracks) pass; it
+    // the results are observed on the main thread. One O(allTracks) pass; it
     // runs on catalog reload, clear and reconcile. A single download is counted by
     // publishNewlyCached instead.
     fileprivate func recomputeCacheStatus() {

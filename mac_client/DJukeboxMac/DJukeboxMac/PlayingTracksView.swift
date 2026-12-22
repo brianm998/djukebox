@@ -9,7 +9,7 @@ fileprivate let plainTextTypeIdentifier = UTType.plainText.identifier
 // one; while connected it shows "Local", which drops back to offline (cached
 // tracks only). Going offline always forces local playback.
 public struct OfflineScanButton: View {
-    @ObservedObject var trackFetcher: TrackFetcher
+    var trackFetcher: TrackFetcher
     let onScan: () -> Void
     let onGoOffline: () -> Void
 
@@ -43,7 +43,7 @@ public struct OfflineScanButton: View {
 
 // hidden while nothing is queued
 public struct VerticalPlayingTimeRemainingView: View {
-    @ObservedObject var progress: PlaybackProgress
+    var progress: PlaybackProgress
 
     public init(trackFetcher: TrackFetcher) {
         self.progress = trackFetcher.progress
@@ -60,7 +60,7 @@ public struct VerticalPlayingTimeRemainingView: View {
 }
 
 public struct BigButtonView: View {
-    @ObservedObject var trackFetcher: TrackFetcher
+    var trackFetcher: TrackFetcher
     let onScan: () -> Void
     let onGoOffline: () -> Void
 
@@ -174,7 +174,7 @@ public struct BigButtonView: View {
 }
     
 public struct PlayingTracksView: View {
-    @ObservedObject var trackFetcher: TrackFetcher
+    var trackFetcher: TrackFetcher
     let onScan: () -> Void
     let onGoOffline: () -> Void
 

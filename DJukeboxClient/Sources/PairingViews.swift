@@ -100,7 +100,7 @@ public struct PairingEntryView: View {
                 .frame(maxWidth: 220)
                 .textFieldStyle(.plain)
                 .djField()
-                .onValueChange(of: code) { newValue in
+                .onChange(of: code) { _, newValue in
                     code = groupedPairingCode(newValue)
                 }
 

@@ -7,7 +7,7 @@ import DJukeboxCommon
 
 public struct TrackList: View {
     var client: Client
-    @ObservedObject var trackFetcher: TrackFetcher
+    var trackFetcher: TrackFetcher
 
     public init(_ client: Client) {
         self.client = client
@@ -55,7 +55,7 @@ public struct TrackList: View {
 
 public struct TrackList: View {
     var client: Client
-    @ObservedObject var trackFetcher: TrackFetcher
+    var trackFetcher: TrackFetcher
 
     public init(_ client: Client) {
         self.client = client

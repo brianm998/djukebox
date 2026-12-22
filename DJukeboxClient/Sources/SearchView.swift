@@ -1,7 +1,7 @@
 import SwiftUI
 
 public struct SearchView: View {
-    @ObservedObject var trackFetcher: TrackFetcher
+    var trackFetcher: TrackFetcher
     @State private var searchQuery: String = "" 
     // kept here so that redrawing doesn't search again
     @State private var results: [AudioTrack] = []

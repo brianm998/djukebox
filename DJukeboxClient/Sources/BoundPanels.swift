@@ -13,7 +13,7 @@ import SwiftUI
 import DJukeboxCommon
 
 public struct BoundAlbumList: View {
-    @ObservedObject var trackFetcher: TrackFetcher
+    var trackFetcher: TrackFetcher
     let artist: String
 
     public init(_ client: Client, artist: String) {
@@ -41,7 +41,7 @@ public struct BoundAlbumList: View {
 }
 
 public struct BoundTrackList: View {
-    @ObservedObject var trackFetcher: TrackFetcher
+    var trackFetcher: TrackFetcher
     let artist: String
     let album: String?
 

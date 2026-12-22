@@ -4,7 +4,7 @@ import DJukeboxCommon
 fileprivate let ios_button_size: CGFloat = 60
 
 public struct PlayButton: View {
-    @ObservedObject var trackFetcher: TrackFetcher
+    var trackFetcher: TrackFetcher
     
     public init(trackFetcher: TrackFetcher) {
         self.trackFetcher = trackFetcher
@@ -29,7 +29,7 @@ public struct PlayButton: View {
 }
 
 public struct PauseButton: View {
-    @ObservedObject var trackFetcher: TrackFetcher
+    var trackFetcher: TrackFetcher
     
     public init(trackFetcher: TrackFetcher) {
         self.trackFetcher = trackFetcher
@@ -54,7 +54,7 @@ public struct PauseButton: View {
 }
 
 public struct SkipCurrentTrackButton: View {
-    @ObservedObject var trackFetcher: TrackFetcher
+    var trackFetcher: TrackFetcher
 
     public init(trackFetcher: TrackFetcher) {
         self.trackFetcher = trackFetcher
@@ -82,7 +82,7 @@ public struct SkipCurrentTrackButton: View {
 }
 
 public struct PlayRandomTrackButton: View {
-    @ObservedObject var trackFetcher: TrackFetcher
+    var trackFetcher: TrackFetcher
     
     public init(trackFetcher: TrackFetcher) {
         self.trackFetcher = trackFetcher
@@ -98,7 +98,7 @@ public struct PlayRandomTrackButton: View {
 }
 
 public struct PlayNewRandomTrackButton: View {
-    @ObservedObject var trackFetcher: TrackFetcher
+    var trackFetcher: TrackFetcher
     
     public init(trackFetcher: TrackFetcher) {
         self.trackFetcher = trackFetcher
@@ -114,7 +114,7 @@ public struct PlayNewRandomTrackButton: View {
 }
 
 public struct ShuffleQueueButton: View {
-    @ObservedObject var trackFetcher: TrackFetcher
+    var trackFetcher: TrackFetcher
     
     public init(trackFetcher: TrackFetcher) {
         self.trackFetcher = trackFetcher
@@ -130,7 +130,7 @@ public struct ShuffleQueueButton: View {
 }
 
 public struct ClearQueueButton: View {
-    @ObservedObject var trackFetcher: TrackFetcher
+    var trackFetcher: TrackFetcher
     
     public init(trackFetcher: TrackFetcher) {
         self.trackFetcher = trackFetcher
@@ -145,7 +145,7 @@ public struct ClearQueueButton: View {
 }
 
 public struct RefreshTracksFromServerButton: View {
-    @ObservedObject var trackFetcher: TrackFetcher
+    var trackFetcher: TrackFetcher
     
     public init(trackFetcher: TrackFetcher) {
         self.trackFetcher = trackFetcher
@@ -159,7 +159,7 @@ public struct RefreshTracksFromServerButton: View {
 }
 
 public struct RefreshQueueButton: View {
-    @ObservedObject var trackFetcher: TrackFetcher
+    var trackFetcher: TrackFetcher
 
     public init(trackFetcher: TrackFetcher) {
         self.trackFetcher = trackFetcher
@@ -173,7 +173,7 @@ public struct RefreshQueueButton: View {
 }
 
 public struct PlayUntilButton: View {
-    @ObservedObject var trackFetcher: TrackFetcher
+    var trackFetcher: TrackFetcher
     @State private var showingPicker = false
 
     public init(trackFetcher: TrackFetcher) {
@@ -191,7 +191,7 @@ public struct PlayUntilButton: View {
 // "Play until a wall-clock time" picker, factored out of PlayUntilButton so it can
 // also be presented from a menu (a .sheet attached inside a macOS Menu won't fire).
 public struct PlayUntilSheet: View {
-    @ObservedObject var trackFetcher: TrackFetcher
+    var trackFetcher: TrackFetcher
     @Binding var isPresented: Bool
     @State private var selectedTime = Date()
 
@@ -234,7 +234,7 @@ public struct PlayUntilSheet: View {
 }
 
 public struct PlayForButton: View {
-    @ObservedObject var trackFetcher: TrackFetcher
+    var trackFetcher: TrackFetcher
     @State private var showingPicker = false
 
     public init(trackFetcher: TrackFetcher) {
@@ -252,7 +252,7 @@ public struct PlayForButton: View {
 // "Play for a duration" picker, factored out of PlayForButton for the same reason
 // as PlayUntilSheet — so a menu item can present it.
 public struct PlayForSheet: View {
-    @ObservedObject var trackFetcher: TrackFetcher
+    var trackFetcher: TrackFetcher
     @Binding var isPresented: Bool
     @State private var hours = 1
     @State private var minutes = 0
@@ -340,7 +340,7 @@ struct VolumeAudition {
 // currently-playing track (server-side); picking a scope persists it. The slider
 // pre-fills with the track's saved gain, and Cancel reverts the live audition.
 public struct TrackVolumeSheet: View {
-    @ObservedObject var trackFetcher: TrackFetcher
+    var trackFetcher: TrackFetcher
     @Binding var isPresented: Bool
     @State private var decibels: Double = 0
     @State private var userInteracting = false
@@ -422,7 +422,7 @@ public struct TrackVolumeSheet: View {
         .background(DJTheme.screenGradient)
         .tint(DJTheme.neonCyan)
         .preferredColorScheme(.dark)
-        .onValueChange(of: decibels) { newValue in
+        .onChange(of: decibels) { _, newValue in
             // live-audition on every step so the user hears the change while
             // dragging — but only for real drags, not the programmatic prefill
             // (which would otherwise briefly reset an already-boosted track)
@@ -431,14 +431,14 @@ public struct TrackVolumeSheet: View {
                 trackFetcher.previewVolume(decibels: newValue)
             }
         }
-        .onValueChange(of: trackFetcher.savedGain) { saved in
+        .onChange(of: trackFetcher.savedGain) { _, saved in
             if let value = audition.savedGainArrived(saved, dragging: userInteracting) {
                 ensureBoundsContain(value)
                 decibels = value
             }
         }
         // the sheet now shows the new track, so start over for it
-        .onValueChange(of: trackFetcher.currentTrack?.SHA1) { _ in open() }
+        .onChange(of: trackFetcher.currentTrack?.SHA1) { open() }
         .onAppear {
             userInteracting = false
             open()
@@ -556,7 +556,7 @@ public func masterVolumeLabel(_ decibels: Double) -> String {
 // artist gain. Dragging auditions live; releasing persists it to the server.
 // Shared by the Mac/iPad button rows and the iPhone controls.
 public struct MasterVolumeControl: View {
-    @ObservedObject var trackFetcher: TrackFetcher
+    var trackFetcher: TrackFetcher
     private let floor: Double = -30   // reduction-only: -30 dB … 0 dB (full, right end)
 
     public init(trackFetcher: TrackFetcher) {
@@ -600,7 +600,7 @@ public struct MasterVolumeControl: View {
 // Boosts the volume of the currently-playing track (Mac / iPad). Opens the shared
 // TrackVolumeSheet. On iPhone the same sheet is reached from the "Actions" menu.
 public struct TrackVolumeButton: View {
-    @ObservedObject var trackFetcher: TrackFetcher
+    var trackFetcher: TrackFetcher
     @State private var showingPicker = false
 
     public init(trackFetcher: TrackFetcher) {

@@ -61,10 +61,6 @@ public actor ServerStreamSocket {
     // Frames are delivered here; the owner (Client) consumes them with
     // `for await`. A "drop the meter to rest" frame (levels: .unavailable) is
     // pushed on disconnect/failure, replacing the old direct onLevels? call.
-    // AsyncStream.makeStream() needs macOS 14/iOS 17; the floor here is
-    // macOS 13/iOS 16, so build the stream with the older init(_:) instead,
-    // capturing its continuation via a local var that the buildingClosure sets
-    // synchronously before AsyncStream's initializer returns.
     public nonisolated let frames: AsyncStream<StreamFrame>
     private let continuation: AsyncStream<StreamFrame>.Continuation
 
@@ -80,9 +76,7 @@ public actor ServerStreamSocket {
         var req = URLRequest(url: url)
         req.setValue(token, forHTTPHeaderField: "Authorization")
         self.request = req
-        var cont: AsyncStream<StreamFrame>.Continuation!
-        self.frames = AsyncStream<StreamFrame> { cont = $0 }
-        self.continuation = cont
+        (self.frames, self.continuation) = AsyncStream.makeStream(of: StreamFrame.self)
     }
 
     // Open the connection (idempotent) and keep it open, reconnecting if dropped.

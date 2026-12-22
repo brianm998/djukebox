@@ -6,7 +6,7 @@ public struct NaviAlbumList: View {
     // Observe the fetcher and derive the album list from the live catalog, keyed
     // by artist name, rather than freezing a snapshot at navigation time — otherwise
     // a catalog change (e.g. switching to local/offline) can't refresh this view.
-    @ObservedObject var trackFetcher: TrackFetcher
+    var trackFetcher: TrackFetcher
     let artist: String
     let title: String
 

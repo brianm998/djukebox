@@ -3,7 +3,7 @@ import SwiftUI
 // Says that the track list is loading, or that it failed and will be retried.
 // Takes no space otherwise.
 public struct CatalogStatusView: View {
-    @ObservedObject var trackFetcher: TrackFetcher
+    var trackFetcher: TrackFetcher
 
     public init(trackFetcher: TrackFetcher) {
         self.trackFetcher = trackFetcher

@@ -1,5 +1,5 @@
 import Foundation
-import Combine
+import Observation
 import DJukeboxCommon
 
 // Platform-neutral content for the CarPlay screens (no `import CarPlay`, so it
@@ -345,8 +345,8 @@ public enum CarPlayList: Hashable, Sendable {
     case queue, upNext, library, actions
 }
 
-// Decides when a CarPlay list needs updating. The track fetcher publishes several
-// times a second during local playback, so changes are coalesced, a list is only
+// Decides when a CarPlay list needs updating. What the screens read from the track
+// fetcher can change several times at once, so changes are coalesced, a list is only
 // updated when its screen differs from the one shown, and the library is only
 // rebuilt when the catalog or the downloads change.
 @MainActor
@@ -355,7 +355,8 @@ public final class CarPlayRefresher {
     private let delay: Duration
     private let apply: @MainActor (CarPlayList, CarPlayScreen) -> Void
     private var shown: [CarPlayList: CarPlayScreen] = [:]
-    private var subscriptions: Set<AnyCancellable> = []
+    // bumped by attach and detach, so an earlier fetcher's changes are ignored
+    private var generation = 0
     private var libraryStale = true
     private(set) var libraryBuilds = 0
     // the scheduled refresh, if any
@@ -372,21 +373,6 @@ public final class CarPlayRefresher {
         stopObserving()
         model.trackFetcher = trackFetcher
         libraryStale = true
-        if let trackFetcher {
-            // these publish before the value changes, so only take note here
-            // and read the values in the scheduled refresh
-            trackFetcher.objectWillChange
-                .sink { [weak self] _ in MainActor.assumeIsolated { self?.scheduleRefresh() } }
-                .store(in: &subscriptions)
-            // a catalog reload always publishes the artists
-            trackFetcher.$artists
-                .sink { [weak self] _ in MainActor.assumeIsolated { self?.libraryStale = true } }
-                .store(in: &subscriptions)
-            trackFetcher.$cachedTrackSHA1s
-                .removeDuplicates()
-                .sink { [weak self] _ in MainActor.assumeIsolated { self?.libraryStale = true } }
-                .store(in: &subscriptions)
-        }
         refresh()
     }
 
@@ -400,16 +386,38 @@ public final class CarPlayRefresher {
         shown[list] = nil
     }
 
+    // Each read is observed until it first changes; the refresh that follows
+    // reads, and so observes, again.
     public func refresh() {
-        show(model.screen(for: .actions), on: .actions)
-        let queue = model.queueScreen()
-        show(queue, on: .queue)
-        show(queue, on: .upNext)
+        let generation = self.generation
+        withObservationTracking {
+            show(model.screen(for: .actions), on: .actions)
+            let queue = model.queueScreen()
+            show(queue, on: .queue)
+            show(queue, on: .upNext)
+        } onChange: { [weak self] in
+            // the fetcher is @MainActor, so its changes are made there. This runs
+            // before the value changes, so only take note here.
+            MainActor.assumeIsolated { self?.changed(since: generation, library: false) }
+        }
         if libraryStale {
             libraryStale = false
             libraryBuilds += 1
-            show(model.screen(for: .letters), on: .library)
+            withObservationTracking {
+                // a catalog reload always sets the artists
+                _ = model.trackFetcher?.artists
+                _ = model.trackFetcher?.cachedTrackSHA1s
+                show(model.screen(for: .letters), on: .library)
+            } onChange: { [weak self] in
+                MainActor.assumeIsolated { self?.changed(since: generation, library: true) }
+            }
         }
+    }
+
+    private func changed(since generation: Int, library: Bool) {
+        guard generation == self.generation else { return }
+        if library { libraryStale = true }
+        scheduleRefresh()
     }
 
     private func scheduleRefresh() {
@@ -423,7 +431,7 @@ public final class CarPlayRefresher {
     }
 
     private func stopObserving() {
-        subscriptions = []
+        generation += 1
         pending?.cancel()
         pending = nil
     }

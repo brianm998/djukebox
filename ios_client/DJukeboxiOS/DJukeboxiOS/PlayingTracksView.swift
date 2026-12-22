@@ -4,7 +4,7 @@ import DJukeboxClient
 // Replaces the old "Offline" toggle. In offline mode (no server) it offers to
 // "Scan" for one; while connected it shows "Local", which drops back to offline.
 public struct OfflineScanButton: View {
-    @ObservedObject var trackFetcher: TrackFetcher
+    var trackFetcher: TrackFetcher
     let onScan: () -> Void
     let onGoOffline: () -> Void
 
@@ -36,7 +36,7 @@ public struct OfflineScanButton: View {
 
 // hidden while nothing is queued
 public struct VerticalPlayingTimeRemainingView: View {
-    @ObservedObject var progress: PlaybackProgress
+    var progress: PlaybackProgress
 
     public init(trackFetcher: TrackFetcher) {
         self.progress = trackFetcher.progress
@@ -54,7 +54,7 @@ public struct VerticalPlayingTimeRemainingView: View {
 
 // hidden while nothing is queued
 public struct HorizontalPlayingTimeRemainingView: View {
-    @ObservedObject var progress: PlaybackProgress
+    var progress: PlaybackProgress
 
     public init(trackFetcher: TrackFetcher) {
         self.progress = trackFetcher.progress
@@ -73,7 +73,7 @@ public struct HorizontalPlayingTimeRemainingView: View {
 
 // used on the iPad
 public struct BigButtonView: View {
-    @ObservedObject var trackFetcher: TrackFetcher
+    var trackFetcher: TrackFetcher
     let onScan: () -> Void
     let onGoOffline: () -> Void
 
@@ -154,7 +154,7 @@ public struct BigButtonView: View {
 }
 
 public struct SmallButtonView: View {
-    @ObservedObject var trackFetcher: TrackFetcher
+    var trackFetcher: TrackFetcher
     let onScan: () -> Void
     let onGoOffline: () -> Void
     @State private var showingActionSheet = false
@@ -293,7 +293,7 @@ public struct SmallButtonView: View {
 }
 
 public struct PlayingTracksView: View {
-    @ObservedObject var trackFetcher: TrackFetcher
+    var trackFetcher: TrackFetcher
     let server: ServerType
     let onScan: () -> Void
     let onGoOffline: () -> Void

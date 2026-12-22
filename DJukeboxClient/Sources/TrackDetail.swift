@@ -2,8 +2,8 @@ import SwiftUI
 import DJukeboxCommon
 
 public struct TrackDetail: View {
-    @ObservedObject var track: AudioTrack
-    @ObservedObject var trackFetcher: TrackFetcher
+    var track: AudioTrack
+    var trackFetcher: TrackFetcher
 
     var showDuration = true
     var playOnTap = true

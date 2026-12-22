@@ -16,7 +16,7 @@ public enum BrowseRoute: Hashable {
 }
 
 public struct NaviArtistList: View {
-    @ObservedObject var trackFetcher: TrackFetcher
+    var trackFetcher: TrackFetcher
     var client: Client
     @State private var searchQuery: String = ""
 

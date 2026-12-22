@@ -1,26 +1,48 @@
-import Combine
 import Foundation
+import Observation
 import Testing
 import DJukeboxCommon
 @testable import DJukeboxClient
 
-// What a refresh publishes (each publish redraws every observing view), the
+// What a refresh changes (a view is redrawn when something it read changes), the
 // indexed browsing and search, and how often the position is saved.
 @MainActor
 struct RedrawTests {
-    private final class Publishes {
-        var fetcher = 0
-        var progress = 0
-        private var subscriptions: Set<AnyCancellable> = []
+    // Whether anything `read` read has since changed, as SwiftUI would see it
+    // for a view whose body reads that.
+    private final class Redraw: @unchecked Sendable {
+        private(set) var needed = false
 
         @MainActor
-        init(_ trackFetcher: TrackFetcher) {
-            trackFetcher.objectWillChange
-                .sink { [unowned self] _ in self.fetcher += 1 }
-                .store(in: &subscriptions)
-            trackFetcher.progress.objectWillChange
-                .sink { [unowned self] _ in self.progress += 1 }
-                .store(in: &subscriptions)
+        init(_ read: () -> Void) {
+            withObservationTracking(read) { [weak self] in self?.needed = true }
+        }
+    }
+
+    // what the artist, album and song lists read
+    private func browseLists(_ fetcher: TrackFetcher) -> Redraw {
+        Redraw {
+            _ = fetcher.artists(matching: "")
+            _ = (fetcher.albums, fetcher.tracks, fetcher.albumTitle, fetcher.trackTitle)
+            _ = fetcher.albums(forArtist: "Artist")
+            _ = fetcher.tracks(forArtist: "Artist", album: "Album")
+            _ = (fetcher.artistCacheStatus, fetcher.albumCacheStatus, fetcher.cachedTrackSHA1s)
+            _ = (fetcher.allTracks.count, fetcher.loadState, fetcher.useLocalContentOnly)
+            _ = (fetcher.queueType, fetcher.catalogRevision, fetcher.userError)
+        }
+    }
+
+    // what the playing and queue views read, apart from the progress
+    private func queueViews(_ fetcher: TrackFetcher) -> Redraw {
+        Redraw {
+            _ = (fetcher.currentTrack, fetcher.pendingTracks, fetcher.isPaused)
+            _ = (fetcher.playbackProblem, fetcher.savedGain, fetcher.currentTrackGainDB)
+        }
+    }
+
+    private func progressViews(_ fetcher: TrackFetcher) -> Redraw {
+        Redraw {
+            _ = (fetcher.progressBarLevel?.level, fetcher.totalDuration, fetcher.completionTime)
         }
     }
 
@@ -34,44 +56,80 @@ struct RedrawTests {
     }
 
     @Test(arguments: [false, true])
-    func anIdenticalRefreshPublishesNothing(paused: Bool) {
+    func anIdenticalRefreshChangesNothing(paused: Bool) {
         let fetcher = makeFetcher()
         fetcher.update(playingQueue: queue(position: 10, paused: paused))
-        let publishes = Publishes(fetcher)
+        let queued = queueViews(fetcher)
+        let progress = progressViews(fetcher)
 
         fetcher.update(playingQueue: queue(position: 10, paused: paused))
         fetcher.updateProgress(position: 10, duration: 60)
 
-        #expect(publishes.fetcher == 0)
-        #expect(publishes.progress == 0)
+        #expect(!queued.needed)
+        #expect(!progress.needed)
     }
 
-    @Test func aProgressTickOnlyPublishesProgress() {
-        let fetcher = makeFetcher()
+    @Test func playbackProgressDoesNotRedrawTheBrowseLists() {
+        let fetcher = makeFetcher(tracks: [makeTrack("a"), makeTrack("b")])
         fetcher.update(playingQueue: queue(position: 10))
-        let publishes = Publishes(fetcher)
+        let window = TrackFetcher(browsing: fetcher)
+        let lists = browseLists(fetcher)
+        let windowLists = browseLists(window)
+        let queued = queueViews(fetcher)
+        let progress = progressViews(fetcher)
 
         fetcher.update(playingQueue: queue(position: 11))
         fetcher.updateProgress(position: 12, duration: 60)
 
-        #expect(publishes.fetcher == 0)
-        #expect(publishes.progress > 0)
+        #expect(progress.needed)
+        #expect(!lists.needed)
+        #expect(!windowLists.needed)
+        #expect(!queued.needed)
         #expect(fetcher.progressBarLevel?.level == 12)
         #expect(fetcher.playingQueue?.playingTrackPosition == 11)
     }
 
-    @Test func pauseAndQueueChangesArePublished() {
+    @Test func pauseAndQueueChangesRedrawTheQueueViewsOnly() {
         let fetcher = makeFetcher()
         fetcher.update(playingQueue: queue(position: 10))
-        let publishes = Publishes(fetcher)
+        let lists = browseLists(fetcher)
 
+        var queued = queueViews(fetcher)
         fetcher.update(playingQueue: queue(position: 10, paused: true))
         #expect(fetcher.isPaused)
-        #expect(publishes.fetcher == 1)
+        #expect(queued.needed)
 
+        queued = queueViews(fetcher)
         fetcher.update(playingQueue: queue(position: 10, paused: true, hashes: ["a", "c"]))
         #expect(fetcher.pendingTracks.map(\.SHA1) == ["c"])
-        #expect(publishes.fetcher == 2)
+        #expect(queued.needed)
+        #expect(!lists.needed)
+    }
+
+    // a list that only asks for one artist's albums, as the iPhone's does
+    @Test func aCatalogChangeRedrawsAListThatOnlyLooksUpAlbums() {
+        let fetcher = makeFetcher(tracks: [makeTrack("a")])
+        _ = fetcher.albums(forArtist: "Artist")   // the index is already built
+        let albums = Redraw { _ = fetcher.albums(forArtist: "Artist") }
+
+        fetcher.allTracks = [makeTrack("a"), makeTrack("b")]
+
+        #expect(albums.needed)
+    }
+
+    @Test func aWindowsListsFollowTheSharedState() {
+        let fetcher = makeFetcher(tracks: [makeTrack("a")])
+        let window = TrackFetcher(browsing: fetcher)
+        let tint = Redraw { _ = window.cachedTrackSHA1s }
+        let offline = Redraw { _ = window.useLocalContentOnly }
+
+        fetcher.cachedTrackSHA1s = ["a"]
+        #expect(tint.needed)
+        #expect(window.cachedTrackSHA1s == ["a"])
+
+        fetcher.useLocalContentOnly = true
+        #expect(offline.needed)
+        #expect(window.useLocalContentOnly)
     }
 
     @Test func searchAndBrowsingFollowTheCatalog() {
