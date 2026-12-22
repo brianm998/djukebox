@@ -40,6 +40,8 @@ final class AppTests: XCTestCase {
             if let log { app.logger = log.logger }
             try configure(app)
             await waitForLibraryScan()
+            // the tests share one pairing service, and its requests are limited
+            await pairingService.removeAllRequests()
             let tester = try app.testable(method: loopback
                                             ? .running(hostname: "127.0.0.1", port: 0)
                                             : .inMemory)
@@ -966,6 +968,84 @@ final class AppTests: XCTestCase {
 
             // still serving
             _ = try await requestPairing(tester)
+        }
+    }
+
+    // MARK: - other web pages and devices
+
+    func testForeignOriginOrHostIsRefused() async throws {
+        // loopback, so only the new check stands between these and the route
+        try await withApp(loopback: true) { tester, _ in
+            func status(_ headers: [(String, String)]) async throws -> HTTPStatus {
+                var result: HTTPStatus?
+                try await tester.test(.GET, "stop", headers: HTTPHeaders(headers),
+                                      afterResponse: { res async in result = res.status })
+                return try XCTUnwrap(result)
+            }
+            let plain = try await status([])
+            XCTAssertEqual(plain, .ok)
+            for headers in [[("Origin", "http://evil.example")],
+                            [("Origin", "null")],
+                            [("Sec-Fetch-Site", "cross-site")],
+                            [("Sec-Fetch-Site", "same-site")]] {
+                let refused = try await status(headers)
+                XCTAssertEqual(refused, .forbidden, "\(headers)")
+            }
+        }
+    }
+
+    func testForeignRequestRules() {
+        let check = ForeignRequestMiddleware(
+          environment: ["DJUKEBOX_ALLOWED_HOSTS": "mac.tail.ts.net, other.example"],
+          machineName: "Studio.example.org")
+        for host in ["127.0.0.1:8080", "192.168.1.5", "[::1]:8080", "localhost:8080",
+                     "studio:8080", "Studio.local.:8080", "studio.example.org",
+                     "mac.tail.ts.net:8080", "other.example"] {
+            XCTAssertNil(check.refusal(of: ["Host": host]), host)
+            XCTAssertNil(check.refusal(of: ["Host": host, "Origin": "http://\(host)"]), host)
+        }
+        for host in ["evil.example", "evil.example:8080", "127.0.0.1.evil.example",
+                     "0.0.0.0:8080", "[::]:8080", ""] {
+            XCTAssertNotNil(check.refusal(of: ["Host": host]), host)
+        }
+        XCTAssertNotNil(check.refusal(of: ["Host": "127.0.0.1:8080", "Origin": "http://127.0.0.1:3000"]))
+        XCTAssertNil(check.refusal(of: ["Host": "localhost", "Sec-Fetch-Site": "none"]))
+    }
+
+    func testRequestsFromOneAddressDoNotRemoveAnothers() async throws {
+        try await withApp { _, _ in
+            let service = PairingService(database: jukeboxDatabase, tokenHashes: [])
+            let other = await service.createRequest(name: "mine", from: "192.168.1.2")
+            let mine = try XCTUnwrap(other)
+            var accepted = 0
+            for _ in 0..<20 {
+                if await service.createRequest(name: "flood", from: "192.168.1.3") != nil {
+                    accepted += 1
+                }
+            }
+            XCTAssertEqual(accepted, PairingService.maxPendingPerAddress)
+
+            // fill the table from further addresses; then new ones are refused
+            for i in 0..<20 {
+                _ = await service.createRequest(name: "flood", from: "10.0.0.\(i)")
+            }
+            let late = await service.createRequest(name: "late", from: "192.168.1.4")
+            XCTAssertNil(late)
+            let pending = await service.pending()
+            XCTAssertEqual(pending.count, PairingService.maxPendingRequests)
+            let state = await service.status(id: mine)
+            XCTAssertEqual(state, .requested)
+        }
+    }
+
+    func testTooManyPairingRequestsAreRefused() async throws {
+        try await withApp(loopback: true) { tester, _ in
+            for _ in 0..<PairingService.maxPendingPerAddress {
+                _ = try await requestPairing(tester)
+            }
+            let res = try await send(tester, .POST, "pair/request",
+                                     body: PairRequestBody(name: "one more"))
+            XCTAssertEqual(res.status, .tooManyRequests)
         }
     }
 

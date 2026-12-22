@@ -201,6 +201,9 @@ public func configure(_ app: Application) throws {
     // keep tokens out of the log; ahead of the default logging middleware
     app.middleware.use(TokenRedactionMiddleware(), at: .beginning)
 
+    // refuse web pages and rebound host names, before any route runs
+    app.middleware.use(ForeignRequestMiddleware())
+
     // register routes
     try routes(app)
 }
