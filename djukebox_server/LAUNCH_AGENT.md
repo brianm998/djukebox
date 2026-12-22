@@ -56,7 +56,13 @@ server logs the path and exits non-zero, and launchd retries every 10 seconds.
 ## Upgrade
 
 Pull/update the checkout and run the installer again. It is safe to repeat; it
-rebuilds, unloads the old agent, replaces the binary and loads it again.
+rebuilds, copies and signs the new version beside the old one, then unloads the
+old agent, swaps the files and loads it again. The `DJUKEBOX_APNS_*` values in
+the installed plist are kept. Pass `--port`, `--db` and the other options again:
+they are not remembered.
+
+If anything fails, the previous version is left (or put back) and reloaded,
+including when the new one does not listen on its port within 60 seconds.
 
 ## Status, restart, logs
 
@@ -84,8 +90,10 @@ With the iOS app in server mode the app is suspended in the background, so the
 server updates the lock-screen Live Activity itself: it sends an APNs push on
 every track change, pause or queue edit. It needs an APNs auth key (.p8) for the
 Apple developer team. One key works for every app on the team, in sandbox and
-production. Set these in the launchd plist (commented-out examples are in
-`launchd/com.brianm998.djukebox.plist.template`) or the environment:
+production. Set these in the installed plist,
+`~/Library/LaunchAgents/com.brianm998.djukebox.plist` (commented-out examples are
+in `launchd/com.brianm998.djukebox.plist.template`; running the installer again
+keeps the values), or in the environment of a server started by hand:
 
 | Variable | Meaning |
 | --- | --- |
