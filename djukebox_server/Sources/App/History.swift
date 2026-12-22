@@ -10,9 +10,10 @@ public final class History: @unchecked Sendable {
 
     private var _plays: [String: [Double]] = [:]
     private var _skips: [String: [Double]] = [:]
-    // Bumped on every recorded play/skip so the /stream push can detect that the
-    // history changed and broadcast it, instead of clients polling /history.
-    private var _version = 0
+    // Every play/skip recorded since startup, in the order it was recorded. The
+    // /stream push reads it by position, not by event time: an upload from a
+    // device that was offline carries an old time but is still new to the others.
+    private var _recorded: [(hash: String, time: Double, fullyPlayed: Bool)] = []
     private let lock = NSLock()
 
     private func withLock<T>(_ body: () -> T) -> T {
@@ -23,7 +24,24 @@ public final class History: @unchecked Sendable {
     public var plays: [String: [Double]] { withLock { _plays } }
 
     /// Monotonic counter that increments whenever a play/skip is recorded.
-    public var version: Int { withLock { _version } }
+    public var version: Int { withLock { _recorded.count } }
+
+    /// The plays/skips recorded after `version`, however old their times are,
+    /// with the version that includes them.
+    func changes(after version: Int) -> (history: PlayingHistory, version: Int) {
+        withLock {
+            var plays: [String: [Double]] = [:]
+            var skips: [String: [Double]] = [:]
+            for event in _recorded.dropFirst(version) {
+                if event.fullyPlayed {
+                    plays[event.hash, default: []].append(event.time)
+                } else {
+                    skips[event.hash, default: []].append(event.time)
+                }
+            }
+            return (PlayingHistory(plays: plays, skips: skips), _recorded.count)
+        }
+    }
 
     var all: PlayingHistory { withLock { PlayingHistory(plays: _plays, skips: _skips) } }
 
@@ -69,7 +87,10 @@ public final class History: @unchecked Sendable {
     }
 
     public func recordSkip(of hash: String, at time: Double) {
-        withLock { _skips[hash, default: []].append(time); _version += 1 }
+        withLock {
+            _skips[hash, default: []].append(time)
+            _recorded.append((hash: hash, time: time, fullyPlayed: false))
+        }
     }
 
     public func recordSkip(of hash: String, at time: Date) {
@@ -77,7 +98,10 @@ public final class History: @unchecked Sendable {
     }
 
     public func recordPlay(of hash: String, at time: Double) {
-        withLock { _plays[hash, default: []].append(time); _version += 1 }
+        withLock {
+            _plays[hash, default: []].append(time)
+            _recorded.append((hash: hash, time: time, fullyPlayed: true))
+        }
     }
 
     public func recordPlay(of hash: String, at time: Date) {
