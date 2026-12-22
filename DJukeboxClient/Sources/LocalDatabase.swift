@@ -206,6 +206,20 @@ public final class LocalDatabase: @unchecked Sendable {
         }
     }
 
+    /// The time of the latest pending play or skip of each track that has one.
+    public func latestPendingHistoryTimes() -> [String: Double] {
+        queue.sync {
+            guard let stmt = prepare("SELECT sha1, MAX(time) FROM pending_history GROUP BY sha1;")
+            else { return [:] }
+            defer { sqlite3_finalize(stmt) }
+            var times: [String: Double] = [:]
+            while sqlite3_step(stmt) == SQLITE_ROW {
+                if let sha1 = text(stmt, 0) { times[sha1] = Double(sqlite3_column_int64(stmt, 1)) }
+            }
+            return times
+        }
+    }
+
     /// Renames columns left over from before the Credit/Artist rename (formerly
     /// Artist/Band). Idempotent and safe to run on every launch: a fresh
     /// `CREATE TABLE` already has the new names, so this simply won't find the

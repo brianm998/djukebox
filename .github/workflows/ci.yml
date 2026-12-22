@@ -48,9 +48,12 @@ jobs:
           done
           exit $status
 
-  # ── Vapor server: build + test ────────────────────────────────────────────
-  server:
-    name: Server
+  # ── Apple: every macOS build and test, in one job ─────────────────────────
+  # One job on purpose: `xcode-27` runners are scarce and shared, so each push
+  # asks for one runner instead of five. A component still runs when an earlier
+  # one has failed, and any failure fails the job.
+  apple:
+    name: Apple builds and tests
     runs-on: xcode-27
     timeout-minutes: 45
 
@@ -65,95 +68,69 @@ jobs:
         id: toolchain
         run: echo "id=$(xcodebuild -version | awk '/Build version/ {print $3}')" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/cache@v5
-        with:
-          path: djukebox_server/.build
-          key: ci-server-${{ steps.toolchain.outputs.id }}-${{ hashFiles('djukebox_server/Package.resolved') }}
-          restore-keys: ci-server-${{ steps.toolchain.outputs.id }}-
-
-      - name: Build
-        run: swift build
-        working-directory: djukebox_server
-
-      - name: Test
-        run: swift test
-        working-directory: djukebox_server
-
-  # ── DJukeboxCommon Swift package: build + test ─────────────────────────────
-  common:
-    name: DJukeboxCommon
-    runs-on: xcode-27
-    timeout-minutes: 30
-
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Select Xcode ${{ env.XCODE_VERSION }}
-        run: sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
-
-      # .build holds compiler-specific modules, so the cache is per toolchain.
-      - name: Toolchain id for the cache key
-        id: toolchain
-        run: echo "id=$(xcodebuild -version | awk '/Build version/ {print $3}')" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/cache@v5
+      # ── DJukeboxCommon: build + test
+      - name: "DJukeboxCommon: cache"
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        uses: actions/cache@v5
         with:
           path: DJukeboxCommon/.build
           key: ci-common-${{ steps.toolchain.outputs.id }}-${{ hashFiles('DJukeboxCommon/Package.swift') }}
           restore-keys: ci-common-${{ steps.toolchain.outputs.id }}-
 
-      - name: Build
+      - name: "DJukeboxCommon: build"
+        id: common-build
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: swift build
         working-directory: DJukeboxCommon
 
-      - name: Test
+      - name: "DJukeboxCommon: test"
+        if: ${{ !cancelled() && steps.common-build.outcome == 'success' }}
         run: swift test
         working-directory: DJukeboxCommon
 
-  # ── DJukeboxClient Swift package: build + test ─────────────────────────────
-  client:
-    name: DJukeboxClient
-    runs-on: xcode-27
-    timeout-minutes: 30
+      # ── Server: build + test
+      - name: "Server: cache"
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        uses: actions/cache@v5
+        with:
+          path: djukebox_server/.build
+          key: ci-server-${{ steps.toolchain.outputs.id }}-${{ hashFiles('djukebox_server/Package.resolved') }}
+          restore-keys: ci-server-${{ steps.toolchain.outputs.id }}-
 
-    steps:
-      - uses: actions/checkout@v6
+      - name: "Server: build"
+        id: server-build
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: swift build
+        working-directory: djukebox_server
 
-      - name: Select Xcode ${{ env.XCODE_VERSION }}
-        run: sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
+      - name: "Server: test"
+        if: ${{ !cancelled() && steps.server-build.outcome == 'success' }}
+        run: swift test
+        working-directory: djukebox_server
 
-      # .build holds compiler-specific modules, so the cache is per toolchain.
-      - name: Toolchain id for the cache key
-        id: toolchain
-        run: echo "id=$(xcodebuild -version | awk '/Build version/ {print $3}')" >> "$GITHUB_OUTPUT"
-
-      - uses: actions/cache@v5
+      # ── DJukeboxClient: build + test
+      - name: "DJukeboxClient: cache"
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        uses: actions/cache@v5
         with:
           path: DJukeboxClient/.build
           key: ci-client-${{ steps.toolchain.outputs.id }}-${{ hashFiles('DJukeboxClient/Package.swift', 'DJukeboxCommon/Package.swift') }}
           restore-keys: ci-client-${{ steps.toolchain.outputs.id }}-
 
-      - name: Build
+      - name: "DJukeboxClient: build"
+        id: client-build
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: swift build
         working-directory: DJukeboxClient
 
-      - name: Test
+      - name: "DJukeboxClient: test"
+        if: ${{ !cancelled() && steps.client-build.outcome == 'success' }}
         run: swift test
         working-directory: DJukeboxClient
 
-  # ── iOS app: build for simulator (no signing) ─────────────────────────────
-  ios:
-    name: iOS App
-    runs-on: xcode-27
-    timeout-minutes: 30
-
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Select Xcode ${{ env.XCODE_VERSION }}
-        run: sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
-
-      - name: Build
+      # ── iOS app: build for simulator (no signing)
+      - name: "iOS App: build"
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: |
           xcodebuild build \
             -project DJukeboxiOS.xcodeproj \
@@ -164,19 +141,9 @@ jobs:
             CODE_SIGNING_ALLOWED=NO
         working-directory: ios_client/DJukeboxiOS
 
-  # ── macOS app: build check (no signing) ──────────────────────────────────
-  macos-app:
-    name: macOS App
-    runs-on: xcode-27
-    timeout-minutes: 30
-
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Select Xcode ${{ env.XCODE_VERSION }}
-        run: sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
-
-      - name: Build
+      # ── macOS app: build check (no signing)
+      - name: "macOS App: build"
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: |
           xcodebuild build \
             -project DJukeboxMac.xcodeproj \

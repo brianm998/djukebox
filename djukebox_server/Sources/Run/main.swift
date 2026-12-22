@@ -1,10 +1,6 @@
 import App
 import Vapor
-#if canImport(Darwin)
 @preconcurrency import Darwin
-#else
-@preconcurrency import Glibc
-#endif
 
 // line-buffer stdout so logs reach a redirected file promptly
 setLineBuffered()
