@@ -39,6 +39,14 @@ final class FakeAudioPlayer: AudioPlayerType {
     var retainedFetcher: TrackFetcher?
 
     func play(sha1Hash: String) { trackQueue.append(sha1Hash) }
+    var liveGains: [Double] = []
+    var masterGains: [Double] = []
+    var reapplies = 0
+    func setLivePlaybackGain(decibels: Double) { liveGains.append(decibels) }
+    func setMasterGain(decibels: Double, reapply: Bool) {
+        masterGains.append(decibels)
+        if reapply { reapplies += 1 }
+    }
     var stoppedIndexes: [Int] = []
     var moves: [[Int]] = []   // [fromIndex, toIndex]
 

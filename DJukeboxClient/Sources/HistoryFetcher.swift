@@ -49,7 +49,11 @@ public class HistoryFetcher: ObservableObject {
     }
 
     func decrementHistoryAge() {
-        self.recentHistoryDurationSeconds -= 60*60 
+        let shorter = max(0, self.recentHistoryDurationSeconds - 60*60)
+        // setting it refetches the whole history, so not when already at zero
+        if shorter != self.recentHistoryDurationSeconds {
+            self.recentHistoryDurationSeconds = shorter
+        }
     }
 
     func incrementHistoryAge() {

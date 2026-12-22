@@ -122,10 +122,14 @@ public class Client {
          token: String,
          initialQueueType initialQueue: PlayingQueueType,
          restoring state: RuntimeState?,
+         session: URLSession = .shared,
+         onUnauthorized: (@Sendable () -> Void)? = nil,
          makeLocalTracks: (TrackCatalog) -> LocalTracks)
     {
         // the server connection for tracks and history
-        self.serverConnection = ServerConnection(toUrl: serverURL, withToken: token)
+        self.serverConnection = ServerConnection(toUrl: serverURL, withToken: token,
+                                                 session: session,
+                                                 onUnauthorized: onUnauthorized)
 
         // an observable view object for showing lots of track based info
         let fetcher = TrackFetcher(withServer: serverConnection)
@@ -185,13 +189,15 @@ public class Client {
                                                // Called from AVDoghouseAudioPlayer's own Task (it's
                                                // non-isolated, so it awaits us rather than reading
                                                // fetcher.masterGainDB, which is @MainActor, F30).
-                                               let currentMasterGainDB = await MainActor.run { fetcher?.masterGainDB ?? 0 }
-                                               // No server offline: skip the per-track saved-gain lookup
-                                               // (there is nothing to fetch) and just apply master.
+                                               // No server, or offline: skip the per-track saved-gain
+                                               // lookup and just apply master.
+                                               let offline = await MainActor.run { fetcher?.useLocalContentOnly ?? false }
                                                var db: Double? = nil
-                                               if server.hasServer {
+                                               if server.hasServer && !offline {
                                                    db = try? await server.savedGain(forHash: hash)
                                                }
+                                               // read last: it may have changed during the lookup
+                                               let currentMasterGainDB = await MainActor.run { fetcher?.masterGainDB ?? 0 }
                                                return (db ?? 0) + currentMasterGainDB
                                            },
                                            levelMeter: levelMeter,
@@ -206,7 +212,13 @@ public class Client {
          an audio player that subclasses the ServerConnection to use apis to manage a server queue
          */
         trackFetcher.add(queueType: .remote,
-                         withPlayer: ServerAudioPlayer(toUrl: serverURL, withToken: token))
+                         withPlayer: ServerAudioPlayer(toUrl: serverURL, withToken: token,
+                                                       session: session,
+                                                       onUnauthorized: onUnauthorized))
+
+        // after the players are added, before initialize() enqueues a restored
+        // track, so that track starts at the saved master level
+        fetcher.masterGainStore = MasterGainStore(defaults: .standard)
 
         // Drives the VU meter: reads the local tap's meter for local playback, or
         // the levels pushed over /stream for remote playback (it consults
@@ -272,9 +284,10 @@ public class Client {
         // The stream is only open while online. Decided after initialize(), which
         // may restore offline mode, so that case never attempts a connection.
         // Coming back online also uploads what was recorded meanwhile.
-        fetcher.onLocalContentOnlyChange = { [weak self] localOnly in
+        fetcher.onLocalContentOnlyChange = { [weak self, weak fetcher] localOnly in
             self?.setStream(connected: !localOnly)
             if !localOnly {
+                fetcher?.refreshMasterGain()   // sends a change made offline
                 historyWriter.drainPending()
             }
         }

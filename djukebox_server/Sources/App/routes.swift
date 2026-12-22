@@ -106,6 +106,35 @@ public struct AudioTrack: Content, AudioTrackType {
     }
 }
 
+extension AudioTrack {
+    // in an extension, so the memberwise initialiser is kept
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        func optional(_ key: CodingKeys) throws -> String? {
+            try values.decodeIfPresent(String.self, forKey: key)
+        }
+        let filename = try values.decode(String.self, forKey: .Filename)
+        self.init(
+          Credit: try values.decode(String.self, forKey: .Credit),
+          Artist: try values.decode(String.self, forKey: .Artist),
+          Album: try optional(.Album),
+          Conductor: try optional(.Conductor),
+          // a sidecar with no Title is listed under its file name
+          Title: try optional(.Title) ?? filename,
+          Filename: filename,
+          SHA1: try values.decode(String.self, forKey: .SHA1),
+          Duration: try optional(.Duration),
+          AudioBitrate: try optional(.AudioBitrate),
+          SampleRate: try optional(.SampleRate),
+          TrackNumber: try optional(.TrackNumber),
+          Genre: try optional(.Genre),
+          Year: try optional(.Year),
+          OriginalDate: try optional(.OriginalDate))
+    }
+}
+
+extension IngestReport: Content {}
+
 public struct PlayingQueue: Content {
     let isPaused: Bool
     let tracks: [AudioTrack]
@@ -228,10 +257,19 @@ func trackServingRoutes(_ protected: any RoutesBuilder) throws {
         guard let path else { throw Abort(.badRequest) }
 
         Log.d("finding at path \(path)")
-        try await offload {
-            jukeboxDatabase.ingest(directory: path, into: trackFinder)
+        let report: IngestReport
+        do {
+            report = try await offload {
+                try jukeboxDatabase.ingest(directory: path, into: trackFinder)
+            }
+        } catch JukeboxDatabaseError.notADirectory {
+            throw Abort(.notFound, reason: "not a readable directory")
         }
-        return Response(status: .ok)
+        // nothing but failures is a failed ingest
+        let failed = report.ingested == 0 && !report.failures.isEmpty
+        let response = Response(status: failed ? .unprocessableEntity : .ok)
+        try response.content.encode(report)
+        return response
     }
 }
 

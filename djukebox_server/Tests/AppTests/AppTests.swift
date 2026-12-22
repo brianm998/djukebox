@@ -39,6 +39,7 @@ final class AppTests: XCTestCase {
             audioPlayer = player
             if let log { app.logger = log.logger }
             try configure(app)
+            await waitForLibraryScan()
             let tester = try app.testable(method: loopback
                                             ? .running(hostname: "127.0.0.1", port: 0)
                                             : .inMemory)
@@ -205,6 +206,87 @@ final class AppTests: XCTestCase {
                 XCTAssertNotEqual(res.headers.first(name: .eTag), etag)
                 XCTAssertTrue(try res.content.decode([AudioTrack].self).contains { $0.SHA1 == added })
             }
+        }
+    }
+
+    func testServerAnswersBeforeTheScanFinishes() async throws {
+        // make sure the fixtures are stored
+        try await withApp { _, _ in }
+
+        let added = String(repeating: "9", count: 40)
+        let music = URL(fileURLWithPath: musicDir, isDirectory: true)
+        let sidecar = ["Artist": "Queen", "Band": "Queen", "Title": "late",
+                       "Filename": "late.mp3", "SHA1": added]
+        let files = [music.appendingPathComponent("late.json"),
+                     music.appendingPathComponent("late.mp3")]
+        try JSONEncoder().encode(sidecar).write(to: files[0])
+        try Data().write(to: files[1])
+        defer { for file in files { try? FileManager.default.removeItem(at: file) } }
+        trackFinder.tracks = [:]
+
+        let app = try await Application.make(.testing)
+        libraryScanQueue.suspend()
+        var held = true
+        do {
+            audioPlayer = FakeAudioPlayer()
+            try configure(app)
+            let tester = try app.testable()
+            let token = try await self.pairedToken(tester)
+            var res = try await self.send(tester, .GET, "tracks", token: token)
+            var hashes = try res.content.decode([AudioTrack].self).map(\.SHA1)
+            XCTAssertTrue(hashes.contains(self.trackA))
+            XCTAssertFalse(hashes.contains(added))
+
+            libraryScanQueue.resume()
+            held = false
+            await waitForLibraryScan()
+            res = try await self.send(tester, .GET, "tracks", token: token)
+            hashes = try res.content.decode([AudioTrack].self).map(\.SHA1)
+            XCTAssertTrue(hashes.contains(added))
+        } catch {
+            if held { libraryScanQueue.resume() }
+            try? await app.asyncShutdown()
+            throw error
+        }
+        try await app.asyncShutdown()
+    }
+
+    func testFailedIngestReturnsAnErrorStatus() async throws {
+        let dir = try makeTrackDirectory([])
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try Data("not json".utf8).write(to: dir.appendingPathComponent("bad.json"))
+
+        try await withApp { tester, _ in
+            let token = try await self.pairedToken(tester)
+            func ingest(_ path: String) async throws -> XCTHTTPResponse {
+                var headers = HTTPHeaders()
+                headers.add(name: "Authorization", value: token)
+                headers.add(name: "Path", value: path)
+                var response: XCTHTTPResponse?
+                try await tester.test(.GET, "discover", headers: headers) { res async in
+                    response = res
+                }
+                return try XCTUnwrap(response)
+            }
+
+            let missing = try await ingest(dir.path + "/nowhere")
+            XCTAssertEqual(missing.status, .notFound)
+
+            let allBad = try await ingest(dir.path)
+            XCTAssertEqual(allBad.status, .unprocessableEntity)
+            XCTAssertEqual(try allBad.content.decode(IngestReport.self).failures.count, 1)
+
+            let good = String(repeating: "8", count: 40)
+            let sidecar = ["Artist": "Queen", "Band": "Queen", "Title": "good",
+                           "Filename": "good.mp3", "SHA1": good]
+            try JSONEncoder().encode(sidecar).write(to: dir.appendingPathComponent("good.json"))
+            try Data().write(to: dir.appendingPathComponent("good.mp3"))
+            let partly = try await ingest(dir.path)
+            XCTAssertEqual(partly.status, .ok)
+            let report = try partly.content.decode(IngestReport.self)
+            XCTAssertEqual(report.ingested, 1)
+            XCTAssertEqual(report.failures.count, 1)
+            XCTAssertNotNil(trackFinder.audioTrack(forHash: good))
         }
     }
 

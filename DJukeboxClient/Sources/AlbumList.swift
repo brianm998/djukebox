@@ -50,7 +50,7 @@ public struct AlbumList: View {
                     }
                 }
             }
-            List(trackFetcher.albums) { artist in
+            List(trackFetcher.albums, id: \.Album) { artist in
                 Text(artist.Album ?? "Singles") // XXX constant
                   .foregroundStyle((self.trackFetcher.albumCacheStatus[TrackFetcher.albumStatusKey(artist: artist.Artist, album: artist.Album)] ?? .none).color)
                   .frame(maxWidth: .infinity, alignment: .leading)

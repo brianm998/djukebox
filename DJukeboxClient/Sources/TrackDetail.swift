@@ -23,7 +23,7 @@ public struct TrackDetail: View {
         HStack(alignment: .center) {
             if layoutIsLarge() {
                 Button(action: {
-                           self.trackFetcher.showAlbums(forArtist: self.track.Credit)
+                           self.trackFetcher.showAlbums(forArtist: self.track.Artist)
                        }) {
                     Text(track.Credit).underline().foregroundStyle(DJTheme.neonCyan)
                 }.buttonStyle(.plain)
@@ -41,7 +41,7 @@ public struct TrackDetail: View {
             } else {
                 VStack(alignment: .leading) {
                     Button(action: {
-                               self.trackFetcher.showAlbums(forArtist: self.track.Credit)
+                               self.trackFetcher.showAlbums(forArtist: self.track.Artist)
                            }) {
                         Text(track.Credit).foregroundStyle(DJTheme.neonCyan)
                     }.buttonStyle(.plain)

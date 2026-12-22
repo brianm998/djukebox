@@ -1,5 +1,6 @@
 #if os(iOS)
 import Foundation
+import Combine
 import DJukeboxCommon
 import DJukeboxLiveActivityShared
 
@@ -16,7 +17,7 @@ public final class AppPlayback: ObservableObject {
     private var started = false
     // True while a CarPlay scene is connected.
     public private(set) var isCarPlayConnected = false
-    private var carPlayTask: Task<Void, Never>?
+    private var carPlayClients: AnyCancellable?
 
     private init() {
 #if canImport(ActivityKit)
@@ -48,28 +49,17 @@ public final class AppPlayback: ObservableObject {
 #endif
     }
 
-    // CarPlay connected: play on the phone. If no client is up yet (startup or
-    // the Bonjour fallback is still running), apply it once one arrives, as
-    // long as CarPlay is still connected.
-    public func carPlayConnected() {
+    // CarPlay connected: play on the phone. `attach` gets each client to show,
+    // including ones that connect or replace it later in the drive.
+    public func carPlayConnected(attach: @escaping @MainActor (Client) -> Void) {
         isCarPlayConnected = true
         ensureStarted()
-        carPlayTask?.cancel()
-        carPlayTask = Task { [weak self] in
-            while let self, self.isCarPlayConnected, !Task.isCancelled {
-                if let client = await self.connectedClient(timeout: 30) {
-                    guard self.isCarPlayConnected, !Task.isCancelled else { return }
-                    DJukeboxClient.carPlayDidConnect(client.trackFetcher)
-                    return
-                }
-            }
-        }
+        carPlayClients = followClientsForCarPlay(of: browser, attach: attach)
     }
 
     public func carPlayDisconnected() {
         isCarPlayConnected = false
-        carPlayTask?.cancel()
-        carPlayTask = nil
+        carPlayClients = nil
     }
 
     // Waits until a client is connected, or nil after `timeout` seconds.
