@@ -34,6 +34,7 @@ struct BrowseFetcherTests {
         let browse = TrackFetcher(browsing: shared)
 
         #expect(browse.useLocalContentOnly)
+        #expect(browse.loadState == .loaded)
         #expect(browse.artists.map(\.Artist) == ["Artist"])
         #expect(browse.albums(forArtist: "Artist").count == 1)
         #expect(browse.tracks(forArtist: "Artist").map(\.SHA1).sorted() == ["a", "b"])
@@ -48,12 +49,14 @@ struct BrowseFetcherTests {
         first.showAlbums(forArtist: "Artist")
         first.showTracks(for: makeTrack("a"))
         #expect(first.tracks.isEmpty)
+        #expect(first.loadState == .idle)
 
         shared.localTracks = makeLocalTracks(["a", "b"])
         shared.useLocalContentOnly = true
 
         #expect(first.tracks.map(\.SHA1).sorted() == ["a", "b"])
         #expect(first.albums.count == 1)
+        #expect(first.loadState == .loaded)
         #expect(first.artistCacheStatus["Artist"] == .full)
         #expect(second.allTracks.count == 2)
         #expect(second.artists.count == 1)
