@@ -45,4 +45,41 @@ struct CarPlayPlaybackPolicyTests {
         carPlayDidConnect(fetcher)
         #expect(fetcher.queueType == .local)
     }
+
+    // a fresh browser has generation 0, and connect() doesn't bump it
+    private func connect(_ browser: ServerBrowser) {
+        browser.connect(toURL: "http://127.0.0.1:1", token: "t", gen: 0)
+    }
+
+    @Test func lateClientIsAttachedInLocalMode() {
+        let browser = ServerBrowser(initialQueueType: .remote)
+        var attached: [Client] = []
+        let following = followClientsForCarPlay(of: browser) { attached.append($0) }
+        #expect(attached.isEmpty)
+        // nothing times out: whenever the client arrives, it is attached
+        connect(browser)
+        #expect(attached.count == 1)
+        #expect(attached.first === browser.currentClient)
+        #expect(attached.first?.trackFetcher.queueType == .local)
+        following.cancel()
+    }
+
+    @Test func replacementClientIsAttachedInLocalMode() {
+        let browser = ServerBrowser(initialQueueType: .remote)
+        connect(browser)
+        var attached: [Client] = []
+        let following = followClientsForCarPlay(of: browser) { attached.append($0) }
+        #expect(attached.count == 1)
+        connect(browser)
+        #expect(attached.count == 2)
+        #expect(attached.last !== attached.first)
+        #expect(attached.last === browser.currentClient)
+        #expect(attached.last?.trackFetcher.queueType == .local)
+
+        // CarPlay gone: later clients are left as they come
+        following.cancel()
+        connect(browser)
+        #expect(attached.count == 2)
+        #expect(browser.currentClient?.trackFetcher.queueType == .remote)
+    }
 }

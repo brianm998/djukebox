@@ -17,7 +17,6 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
 
     private(set) var interfaceController: CPInterfaceController?
     private(set) var client: Client?
-    private var clientTask: Task<Void, Never>?
     private var templates: CarPlayTemplates?
     private var configuration: CPSessionConfiguration?
     private var mode: CarPlayMode = .parked
@@ -39,12 +38,10 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             self.mode = .parked // The tab bar is now visible.
             self.applyLimits(configuration.limitedUserInterfaces)
         }
-        AppPlayback.shared.carPlayConnected()
-        clientTask = Task { [weak self] in
-            let client = await AppPlayback.shared.connectedClient(timeout: 20)
-            guard let self, !Task.isCancelled else { return }
+        AppPlayback.shared.carPlayConnected { [weak self] client in
+            guard let self else { return }
             self.client = client
-            self.templates?.attach(trackFetcher: client?.trackFetcher)
+            self.templates?.attach(trackFetcher: client.trackFetcher)
         }
     }
 
@@ -53,8 +50,6 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         CPNowPlayingTemplate.shared.remove(self)
         configuration = nil
         AppPlayback.shared.carPlayDisconnected()
-        clientTask?.cancel()
-        clientTask = nil
         client = nil
         templates?.detach()
         templates = nil
