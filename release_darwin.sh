@@ -275,6 +275,25 @@ run_logged() {
   "$@" 2>&1 | tee "$DIST/logs/$name.log"
 }
 
+# App Store Connect holds a build at "Missing Compliance" unless the app itself
+# answers the encryption question, so check what was archived before uploading.
+check_encryption_declaration() { # platform archive
+  local platform="$1" apps="$2/Products/Applications" plist value found=0
+  local contents=""
+  [ "$platform" = iOS ] || contents="Contents/"
+  for plist in "$apps"/*.app/"$contents"Info.plist; do
+    [ -f "$plist" ] || continue
+    found=1
+    # xml1 keeps the type: a string "false" is not the boolean
+    value="$(plutil -extract ITSAppUsesNonExemptEncryption xml1 -o - "$plist" 2>/dev/null)" || value=""
+    case "$value" in
+      *"<false/>"*) ;;
+      *) die "$platform archive: ITSAppUsesNonExemptEncryption must be the boolean false in $plist";;
+    esac
+  done
+  [ "$found" -eq 1 ] || die "$platform archive: no app Info.plist under $apps"
+}
+
 build_appstore() {
   local platform="$1" project="$2" scheme="$3" product="$4" log_name="$5"
   local archive="$DIST/$product-$VERSION.xcarchive" options="$WORK/$log_name-options.plist"
@@ -316,6 +335,8 @@ build_appstore() {
       DEVELOPMENT_TEAM="$team" \
       "${auth[@]}"
   fi
+
+  check_encryption_declaration "$platform" "$archive"
 
   if [ "${DRY_RUN:-false}" = true ]; then
     if [ "$platform" = iOS ]; then
