@@ -1,6 +1,7 @@
 #!/bin/bash
 # The release script refuses an App Store archive that does not declare
 # ITSAppUsesNonExemptEncryption = false. No credentials, Xcode build or upload.
+# The iOS archive needs signing stubs: s3639.sh checks its refusal.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
@@ -45,7 +46,7 @@ release() { # target dry_run plist_entry
     ./release_darwin.sh "$1" --dist "$dir/dist" > "$dir/output" 2>&1
 }
 
-for target in --ios --mac-appstore; do
+for target in --mac-appstore; do
   for dry_run in true false; do
     for entry in "" "$key<true/>" "$key<string>false</string>"; do
       if release "$target" "$dry_run" "$entry"; then
