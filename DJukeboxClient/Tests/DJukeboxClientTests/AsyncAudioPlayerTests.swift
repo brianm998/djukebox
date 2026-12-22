@@ -108,6 +108,20 @@ struct AsyncAudioPlayerTests {
         withExtendedLifetime(fetcher) {}
     }
 
+    @Test func newRandomWithEverythingPlayedQueuesTheLeastRecentlyPlayed() async throws {
+        let tracks = ["a", "b", "c", "d"].map { makeTrack($0) }
+        let (player, fake, fetcher) = makePlayer(tracks: tracks, unplayable: ["d"])
+        player.history.ingest(PlayingHistory(plays: ["a": [100, 400], "b": [200], "d": [1]],
+                                             skips: ["c": [300]]))
+
+        _ = try await player.playNewRandomTrack()   // b: d has no file
+        _ = try await player.playNewRandomTrack()   // c: b is queued now
+        _ = try await player.playNewRandomTrack(forArtist: tracks[0].Artist)
+
+        #expect(fake.trackQueue == ["b", "c", "a"])
+        withExtendedLifetime(fetcher) {}
+    }
+
     @Test func localOnlyRejectsStreamURLsForRandomAndTimedPlayback() async throws {
         let (player, fake, fetcher) = makePlayer(tracks: [makeTrack("a")])
         fetcher.localTracks = FakeLocalTracks(["a": URL(string: "https://example.invalid/stream/a")!])

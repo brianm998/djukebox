@@ -8,7 +8,6 @@
 
 import UIKit
 import CarPlay
-import Combine
 import DJukeboxClient
 
 @MainActor
@@ -20,7 +19,9 @@ final class CarPlayTemplates {
     private let libraryTemplate: CPListTemplate
     private let actionsTemplate: CPListTemplate
     let root: CPTabBarTemplate
-    private var observer: AnyCancellable?
+    private lazy var refresher = CarPlayRefresher(model: model) { [weak self] list, screen in
+        self?.update(list, with: screen)
+    }
 
     init(interfaceController: CPInterfaceController) {
         self.interfaceController = interfaceController
@@ -37,22 +38,15 @@ final class CarPlayTemplates {
         actionsTemplate.tabTitle = "Actions"
         actionsTemplate.tabImage = UIImage(systemName: "play.circle") ?? UIImage()
         root = CPTabBarTemplate(templates: [queueTemplate, libraryTemplate, actionsTemplate])
-        refresh()
+        refresher.refresh()
     }
 
     func attach(trackFetcher: TrackFetcher?) {
-        model.trackFetcher = trackFetcher
-        observer = trackFetcher?.objectWillChange
-            .receive(on: DispatchQueue.main)   // after the change has landed
-            .sink { [weak self] _ in
-                MainActor.assumeIsolated { self?.refresh() }
-            }
-        refresh()
+        refresher.attach(trackFetcher: trackFetcher)
     }
 
     func detach() {
-        observer = nil
-        model.trackFetcher = nil
+        refresher.detach()
     }
 
     func pushQueue() {
@@ -60,19 +54,19 @@ final class CarPlayTemplates {
         // The tab bar already owns queueTemplate. Push a separate list and
         // let the navigation stack keep it alive until the user goes back.
         let template = CPListTemplate(title: "Queue", sections: [])
-        apply(model.queueScreen(), to: template)
         upNextTemplate = template
+        refresher.forget(.upNext)
+        refresher.refresh()
         interfaceController.pushTemplate(template, animated: true, completion: nil)
     }
 
-    private func refresh() {
-        apply(model.screen(for: .actions), to: actionsTemplate)
-        let queue = model.queueScreen()
-        apply(queue, to: queueTemplate)
-        if let upNextTemplate {
-            apply(queue, to: upNextTemplate)
+    private func update(_ list: CarPlayList, with screen: CarPlayScreen) {
+        switch list {
+        case .queue: apply(screen, to: queueTemplate)
+        case .upNext: if let upNextTemplate { apply(screen, to: upNextTemplate) }
+        case .library: apply(screen, to: libraryTemplate)
+        case .actions: apply(screen, to: actionsTemplate)
         }
-        apply(model.screen(for: .letters), to: libraryTemplate)
     }
 
     private func apply(_ screen: CarPlayScreen, to template: CPListTemplate) {

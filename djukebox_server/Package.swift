@@ -14,7 +14,7 @@ let package = Package(
         .package(path: "../DJukeboxCommon")
     ],
     targets: [
-        // system sqlite3 (ships in the macOS/iOS SDKs; libsqlite3-dev on Linux).
+        // system sqlite3 (ships in the macOS/iOS SDKs).
         // No external package / network fetch; nothing touches Package.resolved.
         .systemLibrary(name: "CSQLite"),
         .target(name: "App", dependencies: [
