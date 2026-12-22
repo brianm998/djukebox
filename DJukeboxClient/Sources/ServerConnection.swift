@@ -148,6 +148,17 @@ public class ServerConnection: ObservableObject, ServerType, @unchecked Sendable
         return data
     }
 
+    // Escapes a value for use as one path component: "/", "?" and "#" in an
+    // artist's name must not end it.
+    static func pathComponent(_ value: String) throws -> String {
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "/")
+        guard let escaped = value.addingPercentEncoding(withAllowedCharacters: allowed) else {
+            throw URLError(.badURL)
+        }
+        return escaped
+    }
+
     internal func request(path: String) async throws {
         _ = try await send(makeRequest(path: path))
     }
@@ -188,11 +199,7 @@ public class ServerConnection: ObservableObject, ServerType, @unchecked Sendable
 
     // DELETE /liveactivity/token/:activityId
     public func deleteLiveActivityToken(activityId: String) async throws {
-        var allowed = CharacterSet.urlPathAllowed
-        allowed.remove(charactersIn: "/")
-        guard let escaped = activityId.addingPercentEncoding(withAllowedCharacters: allowed) else {
-            throw URLError(.badURL)
-        }
+        let escaped = try Self.pathComponent(activityId)
         _ = try await send(makeRequest(path: "liveactivity/token/\(escaped)",
                                        method: "DELETE", timeout: 30.0))
     }

@@ -360,6 +360,7 @@ public class TrackFetcher: ObservableObject {
     
     // updates the ui to show the current set of tracks we have
     fileprivate func update(with tracks: [AudioTrack]) {
+        localTracks?.adoptMetadata(from: tracks)
         var artistMap: [String:AudioTrack] = [:]
         var sha1Map: [String:AudioTrack] = [:]
         for track in tracks {
