@@ -22,6 +22,9 @@ public struct StreamFrame: Decodable, Sendable {
     public let queue: PlayingQueue?
     public let position: StreamPositionFrame?
     public let history: PlayingHistory?
+
+    // made by ServerStreamSocket itself, never sent by the server
+    static let connectedType = "connected"
 }
 
 // Client end of the server's /stream WebSocket: instead of polling /levels,
@@ -185,10 +188,18 @@ public actor ServerStreamSocket {
     // Runs on the actor. Replaces the old recursive `t.receive { }` callback
     // chain with a plain loop over the async receive() API.
     private func readLoop(on t: URLSessionWebSocketTask) async {
+        var announced = false
         while shouldConnect && task === t {
             do {
                 let message = try await t.receive()
                 retryDelay = Self.initialRetryDelay
+                // the server speaks first, so this is when we know we're
+                // (re)connected; the owner fetches what it missed
+                if !announced, task === t {
+                    announced = true
+                    continuation.yield(StreamFrame(type: StreamFrame.connectedType, levels: nil,
+                                                   queue: nil, position: nil, history: nil))
+                }
                 if case .string(let text) = message,
                    let data = text.data(using: .utf8),
                    let frame = try? JSONDecoder().decode(StreamFrame.self, from: data) {

@@ -2,6 +2,7 @@
 import XCTVapor
 import NIOCore
 import NIOPosix
+import NIOConcurrencyHelpers
 import DJukeboxCommon
 
 // Keep every test that touches server state in this one class: its class-level
@@ -124,6 +125,116 @@ final class AppTests: XCTestCase {
         let res = try await send(tester, .GET, path, token: token)
         XCTAssertEqual(res.status, .ok)
         return try res.content.decode(MasterVolume.self).decibels
+    }
+
+    /// Writes a sidecar and audio file for a new track into a fresh directory.
+    private func makeTrackDirectory(_ hashes: [String], duration: String? = nil) throws -> URL {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+          .appendingPathComponent("djukebox-discover-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        for hash in hashes {
+            var sidecar = ["Artist": "Queen", "Band": "Queen", "Title": hash,
+                           "Filename": "\(hash).mp3", "SHA1": hash]
+            sidecar["Duration"] = duration
+            try JSONEncoder().encode(sidecar).write(to: dir.appendingPathComponent("\(hash).json"))
+            try Data().write(to: dir.appendingPathComponent("\(hash).mp3"))
+        }
+        return dir
+    }
+
+    private func discover(_ tester: any XCTApplicationTester,
+                          _ dir: URL, token: String) async throws
+    {
+        var headers = HTTPHeaders()
+        headers.add(name: "Authorization", value: token)
+        headers.add(name: "Path", value: dir.path)
+        try await tester.test(.GET, "discover", headers: headers) { res async throws in
+            XCTAssertEqual(res.status, .ok)
+        }
+    }
+
+    // MARK: - catalog
+
+    func testTracksAreEncodedOnceAndMatchingETagIs304() async throws {
+        try await withApp { tester, _ in
+            let token = try await self.pairedToken(tester)
+            let first = try await self.send(tester, .GET, "tracks", token: token)
+            XCTAssertEqual(first.status, .ok)
+            let etag = try XCTUnwrap(first.headers.first(name: .eTag))
+            let encodes = catalogCache.encodeCount
+
+            let second = try await self.send(tester, .GET, "tracks", token: token)
+            XCTAssertEqual(second.status, .ok)
+            XCTAssertEqual(second.body.string, first.body.string)
+            XCTAssertEqual(catalogCache.encodeCount, encodes)
+
+            for value in [etag, "W/\(etag)", "\"other\", \(etag)"] {
+                var headers = HTTPHeaders()
+                headers.add(name: "Authorization", value: token)
+                headers.add(name: .ifNoneMatch, value: value)
+                try await tester.test(.GET, "tracks", headers: headers) { res async throws in
+                    XCTAssertEqual(res.status, .notModified)
+                    XCTAssertEqual(res.body.readableBytes, 0)
+                }
+            }
+            XCTAssertEqual(catalogCache.encodeCount, encodes)
+        }
+    }
+
+    func testNewTrackAppearsAfterRescan() async throws {
+        let added = String(repeating: "d", count: 40)
+        let dir = try makeTrackDirectory([added])
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        try await withApp { tester, _ in
+            let token = try await self.pairedToken(tester)
+            let before = try await self.send(tester, .GET, "tracks", token: token)
+            let etag = try XCTUnwrap(before.headers.first(name: .eTag))
+            XCTAssertFalse(try before.content.decode([AudioTrack].self).contains { $0.SHA1 == added })
+
+            try await self.discover(tester, dir, token: token)
+
+            var headers = HTTPHeaders()
+            headers.add(name: "Authorization", value: token)
+            headers.add(name: .ifNoneMatch, value: etag)
+            try await tester.test(.GET, "tracks", headers: headers) { res async throws in
+                XCTAssertEqual(res.status, .ok)
+                XCTAssertNotEqual(res.headers.first(name: .eTag), etag)
+                XCTAssertTrue(try res.content.decode([AudioTrack].self).contains { $0.SHA1 == added })
+            }
+        }
+    }
+
+    // MARK: - playuntil
+
+    func testPlayUntilNonFiniteTimeIsBadRequest() async throws {
+        try await withApp { tester, player in
+            let token = try await self.pairedToken(tester)
+            for time in ["inf", "-inf", "nan", "soon"] {
+                let res = try await self.send(tester, .GET, "playuntil/\(time)", token: token)
+                XCTAssertEqual(res.status, .badRequest, time)
+            }
+            XCTAssertEqual(player.trackQueue, [])
+        }
+    }
+
+    // two 13 hour tracks, so only one fits inside the 24 hour horizon
+    func testPlayUntilDistantTimeIsCapped() async throws {
+        let long = [String(repeating: "e", count: 40), String(repeating: "f", count: 40)]
+        let dir = try makeTrackDirectory(long, duration: "13:00:00 (approx)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        try await withApp { tester, player in
+            let token = try await self.pairedToken(tester)
+            try await self.discover(tester, dir, token: token)
+            let res = try await self.send(tester, .GET, "playuntil/1e300", token: token)
+            XCTAssertEqual(res.status, .ok)
+            XCTAssertEqual(player.trackQueue.count, 1)
+
+            // what is already queued counts, and is not queued twice
+            _ = try await self.send(tester, .GET, "playuntil/1e300", token: token)
+            XCTAssertEqual(player.trackQueue.count, 1)
+        }
     }
 
     // MARK: - loopback
@@ -258,6 +369,32 @@ final class AppTests: XCTestCase {
         XCTAssertThrowsError(try checkMusicDirectory(empty))
 
         XCTAssertNoThrow(try checkMusicDirectory(tmp))
+    }
+
+    // MARK: - announcement
+
+    // `serve -p` is applied after configure() has run, so the announced port has
+    // to come from the bound server. Port 0 makes the system pick one.
+    func testAnnouncesThePortFromTheServeOptions() async throws {
+        let environment = Environment(name: "testing",
+                                      arguments: ["Run", "serve", "-H", "127.0.0.1", "-p", "0"])
+        let app = try await Application.make(environment)
+        let announced = NIOLockedValueBox<[Int]>([])
+        do {
+            audioPlayer = FakeAudioPlayer()
+            try configure(app)
+            announceAfterBinding(app) { port in announced.withLockedValue { $0.append(port) } }
+            XCTAssertEqual(announced.withLockedValue { $0 }, [], "announced before binding")
+
+            try await app.startup()
+
+            let bound = try XCTUnwrap(app.http.server.shared.localAddress?.port)
+            XCTAssertEqual(announced.withLockedValue { $0 }, [bound])
+        } catch {
+            try? await app.asyncShutdown()
+            throw error
+        }
+        try await app.asyncShutdown()
     }
 
     // MARK: - auth

@@ -174,18 +174,20 @@ public struct StreamFrame: Content {
 // differently. See AuthController.swift for the middleware itself.
 func trackServingRoutes(_ protected: any RoutesBuilder) throws {
 
-    // Json list of all known tracks
+    // Json list of all known tracks. Encoded once per catalog change and served
+    // with an ETag; a matching If-None-Match gets 304 and no body.
     // curl -H Authorization:<token> localhost:8080/tracks
-    // NOTE (F32 scoping): despite being named in the audit's callout list, this
-    // only copies TrackFinder's in-RAM, NSLock-guarded dictionary (see
-    // TrackFinder.swift) — no JukeboxDatabase or filesystem call — so there's no
-    // blocking work here worth suspending for; left as a plain sync handler.
-    protected.get("tracks") { req -> [AudioTrack] in
-        var ret: [AudioTrack] = []
-        for (track, _) in trackFinder.tracks.values {
-            if let track = track as? AudioTrack {  ret.append(track) }
+    protected.get("tracks") { req async throws -> Response in
+        let catalog = try await catalogCache.current()
+        var headers = HTTPHeaders()
+        headers.replaceOrAdd(name: .eTag, value: catalog.etag)
+        // clients may keep the body but must ask again before using it
+        headers.replaceOrAdd(name: .cacheControl, value: "no-cache")
+        if catalog.matches(ifNoneMatch: req.headers[.ifNoneMatch]) {
+            return Response(status: .notModified, headers: headers)
         }
-        return ret
+        headers.contentType = .json
+        return Response(status: .ok, headers: headers, body: .init(data: catalog.body))
     }
 
     // stream a track by hash, with auth on the path
@@ -230,20 +232,19 @@ func trackServingRoutes(_ protected: any RoutesBuilder) throws {
 
 func historyRoutes(_ protected: any RoutesBuilder) throws {
     // json content of played tracks
-    // NOTE (F32 scoping): history.all/.since only read the in-RAM, NSLock-guarded
-    // `History` mirror (see History.swift) — no DB or filesystem I/O — so these
-    // two GETs are left as plain synchronous handlers, same as /queue.
-    protected.get("history") { req -> PlayingHistory in
-        return history.all
+    // The whole history is large, so it is copied, filtered and encoded off the
+    // event loop.
+    protected.get("history") { req async throws -> Response in
+        try await historyResponse { history.all }
     }
 
     // json content of played tracks
-    protected.get("history",  ":since") { req -> PlayingHistory in
+    protected.get("history",  ":since") { req async throws -> Response in
         if let sinceString = req.parameters.get("since"),
            let since = Double(sinceString)
         {
             let date = Date(timeIntervalSince1970: since)
-            return history.since(time: date)
+            return try await historyResponse { history.since(time: date) }
         }
         throw Abort(.notFound)
     }
@@ -269,6 +270,16 @@ func historyRoutes(_ protected: any RoutesBuilder) throws {
     }
 
 }
+
+private func historyResponse(_ load: @escaping @Sendable () -> PlayingHistory) async throws -> Response {
+    let data = try await offload { try JSONEncoder().encode(load()) }
+    var headers = HTTPHeaders()
+    headers.contentType = .json
+    return Response(status: .ok, headers: headers, body: .init(data: data))
+}
+
+// the furthest ahead /playuntil will fill the queue
+private let playUntilHorizon: TimeInterval = 24 * 60 * 60
 
 func playerRoutes(_ protected: any RoutesBuilder) throws {
 
@@ -502,7 +513,8 @@ func playerRoutes(_ protected: any RoutesBuilder) throws {
         ws.onClose.whenComplete { _ in session.stop() }
     }
 
-    // Fill the queue with random tracks up to (but not exceeding) the given Unix timestamp.
+    // Fill the queue with random tracks up to (but not exceeding) the given Unix timestamp,
+    // looking at most `playUntilHorizon` ahead.
     // curl -H Authorization:<token> localhost:8080/playuntil/1750000000
     // NOTE (F32 scoping): despite being named in the audit's callout list, this
     // handler only touches in-RAM audioPlayer/trackFinder state (no JukeboxDatabase
@@ -510,22 +522,27 @@ func playerRoutes(_ protected: any RoutesBuilder) throws {
     // no blocking work here worth suspending for; left as a plain sync handler.
     protected.get("playuntil", ":timestamp") { req -> PlayingQueue in
         guard let timestampStr = req.parameters.get("timestamp"),
-              let targetTimestamp = Double(timestampStr)
+              let targetTimestamp = Double(timestampStr),
+              targetTimestamp.isFinite
         else { throw Abort(.badRequest) }
 
         let targetDate = Date(timeIntervalSince1970: targetTimestamp)
         let now = Date()
         guard targetDate > now else { return listQueue() }
 
-        let secondsUntilTarget = targetDate.timeIntervalSince(now)
+        let secondsUntilTarget = min(targetDate.timeIntervalSince(now), playUntilHorizon)
 
         var queuedDuration: TimeInterval = 0
+        // read once: each read copies the queue, and membership is checked per candidate
+        let queue = audioPlayer.trackQueue
+        var queued = Set(queue)
         if let playingTrack = audioPlayer.playingTrack {
+            queued.insert(playingTrack.SHA1)
             let trackDuration = audioPlayer.playingTrackDuration ?? playingTrack.timeInterval ?? 0
             let position = audioPlayer.playingTrackPosition ?? 0
             queuedDuration += max(0, trackDuration - position)
         }
-        for hash in audioPlayer.trackQueue {
+        for hash in queue {
             if let track = trackFinder.audioTrack(forHash: hash),
                let duration = track.timeInterval
             {
@@ -539,7 +556,7 @@ func playerRoutes(_ protected: any RoutesBuilder) throws {
         let candidates = Array(trackFinder.tracks.keys).shuffled()
         for hash in candidates {
             guard timeToFill > 0 else { break }
-            if !isInQueue(hash),
+            if !queued.contains(hash),
                let track = trackFinder.audioTrack(forHash: hash),
                let duration = track.timeInterval,
                duration > 0,

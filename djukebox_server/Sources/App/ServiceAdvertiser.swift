@@ -14,7 +14,7 @@ import DJukeboxCommon
  NetService used by the client's ServerBrowser/NWBrowser)? NWListener's normal
  model is to *own a real listening socket* — the port it advertises is the port
  it itself binds. Here the real HTTP listening socket already belongs to Vapor/
- SwiftNIO (see configure.swift, `app.http.server.configuration.port`); this
+ SwiftNIO (see AnnouncingServer.swift); this
  class only needs to *announce* that already-bound port over mDNS, the way
  legacy NetService's `NetService(domain:type:name:port:)` does (it publishes
  PTR/SRV/TXT records for an arbitrary port without binding any socket itself).
