@@ -160,6 +160,17 @@ public final class AudioTrack: Decodable,
         hasher.combine(SHA1)
     }
 
+    // == is identity by hash; this compares everything that can be shown
+    func hasSameContent(as other: AudioTrack) -> Bool {
+        SHA1 == other.SHA1 && Title == other.Title && Artist == other.Artist
+            && Album == other.Album && Duration == other.Duration
+            && TrackNumber == other.TrackNumber && Filename == other.Filename
+            && Credit == other.Credit && Conductor == other.Conductor
+            && AudioBitrate == other.AudioBitrate && SampleRate == other.SampleRate
+            && Genre == other.Genre && Year == other.Year
+            && OriginalDate == other.OriginalDate
+    }
+
     public var timeIntervalString: String {
         // Int(_:) traps on NaN, infinity and out-of-range values
         if let amount = self.timeInterval, amount.isFinite, amount < Double(Int32.max) {

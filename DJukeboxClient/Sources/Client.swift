@@ -26,7 +26,7 @@ public class Client {
     // previous, so they reach the socket in the order they were made.
     private var streamControl: Task<Void, Never>?
 
-    // the 1s state-save / refresh loop; held so it can be torn down with the client
+    // the 1s refresh / state-save loop; held so it can be torn down with the client
     private var refreshTask: Task<Void, Never>?
 
 #if os(iOS)
@@ -54,6 +54,11 @@ public class Client {
     // copy(), which shares the owner's player and fetchers.
     @MainActor
     public func shutdown() {
+        // the position may be seconds old; save it while the queue is still there
+        // (only the first time: afterwards the player is empty)
+        if refreshTask != nil, trackFetcher.persistsOnQueueChange {
+            trackFetcher.persistRuntimeState()
+        }
         refreshTask?.cancel()   // first, before the player state changes
         refreshTask = nil
         // going back online must not reopen a retired client's stream
@@ -303,8 +308,9 @@ public class Client {
         // weak self so the loop doesn't keep this client alive forever; deinit
         // cancels it, so replacing the client (e.g. on a scan/reconnect) stops it.
         // The remote queue and the history now arrive over /stream (pushed), so this
-        // only saves runtime state and refreshes the LOCAL queue — a purely on-device
-        // computation (no network) that advances the local-playback progress bar.
+        // only saves the playing position (every positionSaveInterval; queue and
+        // pause changes are saved as they happen) and refreshes the LOCAL queue — a
+        // purely on-device computation (no network) that advances the progress bar.
         // Nothing is saved while a saved queue is still waiting for the track list.
         // Pinned to @MainActor: trackFetcher is @MainActor (F30) and persistRuntimeState()
         // does a synchronous disk write that should stay off the cooperative pool.
@@ -312,7 +318,7 @@ public class Client {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 guard !Task.isCancelled, let self else { return }
-                self.trackFetcher.persistRuntimeState()
+                self.trackFetcher.persistRuntimeStateIfDue()
                 if self.trackFetcher.queueType == .local {
                     self.trackFetcher.refreshQueue()
                 }

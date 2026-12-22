@@ -240,7 +240,7 @@ struct CarPlayContentModelTests {
 
         updates = []
         fetcher.pendingTracks = [track("c1", artist: "Cher", album: "Believe")]
-        fetcher.totalDuration = 12
+        fetcher.objectWillChange.send()
         await refresher.pending?.value
         #expect(updates.isEmpty)
         #expect(refresher.libraryBuilds == 1)

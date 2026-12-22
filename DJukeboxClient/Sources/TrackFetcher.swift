@@ -45,6 +45,61 @@ public enum CatalogLoadState: Equatable, Sendable {
     case loaded
 }
 
+// What moves while a track plays. Kept apart from TrackFetcher so that a tick
+// redraws only the views showing it, not every list observing the fetcher.
+@MainActor
+public final class PlaybackProgress: ObservableObject {
+    // nil while nothing with a known duration is playing
+    @Published public private(set) var bar: ProgressBar.State?
+    // time left in the whole queue, and when that will have played
+    @Published public private(set) var totalDuration: TimeInterval = 0
+    @Published public private(set) var completionTime = Date()
+
+    func setBar(position: TimeInterval?, duration: TimeInterval?) {
+        if let duration, duration.isFinite, duration > 0,
+           let position, position.isFinite
+        {
+            guard bar?.level != position || bar?.max != duration else { return }
+            bar = ProgressBar.State(level: position, max: duration)
+        } else if bar != nil {
+            bar = nil
+        }
+    }
+
+    func setRemaining(_ remaining: TimeInterval) {
+        if totalDuration != remaining { totalDuration = remaining }
+        // the clock time is shown to the second, so smaller drift isn't a change
+        let finish = Date(timeIntervalSinceNow: remaining)
+        if abs(finish.timeIntervalSince(completionTime)) >= 0.5 { completionTime = finish }
+    }
+}
+
+// The catalog by artist and by album, so browsing doesn't scan the whole library.
+// Tracks keep their catalog order.
+@MainActor
+final class CatalogIndex {
+    let byArtist: [String: [AudioTrack]]
+    let byAlbum: [String: [AudioTrack]]   // keyed by albumStatusKey
+    private let tracks: [AudioTrack]
+
+    init(_ tracks: [AudioTrack]) {
+        self.tracks = tracks
+        byArtist = Dictionary(grouping: tracks) { $0.Artist }
+        byAlbum = Dictionary(grouping: tracks) {
+            TrackFetcher.albumStatusKey(artist: $0.Artist, album: $0.Album)
+        }
+    }
+
+    // artist, album and title of each track, lowercased once, on the first search
+    private lazy var searchText: [String] = tracks.map {
+        "\($0.Artist)\u{1}\($0.Album ?? "")\u{1}\($0.Title)".lowercased()
+    }
+
+    func tracks(containing lowerCaseQuery: String) -> [AudioTrack] {
+        zip(tracks, searchText).compactMap { $1.contains(lowerCaseQuery) ? $0 : nil }
+    }
+}
+
 // this is a view model used to update SwiftUI
 //
 // @MainActor: this is a SwiftUI view model. It used to also have to be the
@@ -70,7 +125,25 @@ public class TrackFetcher: ObservableObject {
         get { source?.allTracks ?? ownAllTracks }
         set { ownAllTracks = newValue }
     }
-    private var ownAllTracks: [AudioTrack] = []
+    private var ownAllTracks: [AudioTrack] = [] {
+        didSet {
+            ownIndex = nil
+            ownCatalogRevision += 1
+        }
+    }
+
+    private var index: CatalogIndex {
+        if let source { return source.index }
+        if let ownIndex { return ownIndex }
+        let index = CatalogIndex(ownAllTracks)
+        ownIndex = index
+        return index
+    }
+    private var ownIndex: CatalogIndex?
+
+    // changes whenever the track list does
+    var catalogRevision: Int { source?.catalogRevision ?? ownCatalogRevision }
+    private var ownCatalogRevision = 0
 
     var trackMap: [String:AudioTrack] {
         get { source?.trackMap ?? ownTrackMap }
@@ -150,6 +223,7 @@ public class TrackFetcher: ObservableObject {
         }
         guard queueType == .local else { return }
         lastPersistedShape = currentShape
+        lastPersisted = .now
         if let url {
             runtimeState.save(to: url)
         } else {
@@ -163,6 +237,16 @@ public class TrackFetcher: ObservableObject {
         return [paused, currentTrack?.SHA1 ?? ""] + pendingTracks.map { $0.SHA1 }
     }
     private var lastPersistedShape: [String] = []
+    private var lastPersisted: ContinuousClock.Instant?
+
+    // how stale the saved position may get while nothing else changes
+    static let positionSaveInterval: Duration = .seconds(10)
+
+    // the periodic save, for the position: everything else is saved as it changes
+    func persistRuntimeStateIfDue(now: ContinuousClock.Instant = .now) {
+        if let lastPersisted, now - lastPersisted < Self.positionSaveInterval { return }
+        persistRuntimeState()
+    }
 
     // save right away when the queue or pause state changed, so a kill just
     // after a track change isn't lost; the periodic save covers the position
@@ -287,14 +371,19 @@ public class TrackFetcher: ObservableObject {
     // pendingTracks contains of the rest of the playing queue from the server
     @Published public var pendingTracks: [AudioTrack] = []
 
-    // this is the direct PlayingQueue json object we get from the server
-    @Published public var playingQueue: PlayingQueue?
+    // this is the direct PlayingQueue json object we get from the server.
+    // Not @Published: it carries the position, so it changes on every tick.
+    public private(set) var playingQueue: PlayingQueue?
 
-    @Published public var progressBarLevel: ProgressBar.State?
-    
-    @Published public var totalDuration: TimeInterval = 0
+    // whether the queue being watched is paused
+    @Published public private(set) var isPaused = false
 
-    @Published public var completionTime: Date = Date()
+    // position and time remaining; views showing them observe this object
+    public let progress: PlaybackProgress
+
+    public var progressBarLevel: ProgressBar.State? { progress.bar }
+    public var totalDuration: TimeInterval { progress.totalDuration }
+    public var completionTime: Date { progress.completionTime }
     
     let server: ServerType
 
@@ -343,6 +432,7 @@ public class TrackFetcher: ObservableObject {
         self.albumTitle = "Albums"
         self.trackTitle = "Songs"
         self.audioPlayer = ViewObservableAudioPlayer()
+        self.progress = PlaybackProgress()
     }
 
     // A fetcher for one window's browse panels, following `source` (see there).
@@ -354,6 +444,7 @@ public class TrackFetcher: ObservableObject {
         self.trackTitle = "Songs"
         // the same object, so a click always reaches the current queue's player
         self.audioPlayer = source.audioPlayer
+        self.progress = source.progress
 
         // each of these delivers the current value right away, then every change
         source.$queueType
@@ -398,8 +489,15 @@ public class TrackFetcher: ObservableObject {
 
     public func watch(queue: PlayingQueueType) throws {
         if let player = queues[queue] {
+            // the on-device queue isn't saved while the server's is shown, so
+            // save where it got to. (No player yet means nothing to save.)
+            if persistsOnQueueChange, queueType == .local, queue == .remote,
+               audioPlayer.player != nil
+            {
+                persistRuntimeState()
+            }
             self.updatePlayingQueue(to: player)
-            self.queueType = queue
+            if self.queueType != queue { self.queueType = queue }
             self.refreshNowPlaying()
         } else {
             throw TrackFetcherError.noPlayer(queue)
@@ -412,27 +510,17 @@ public class TrackFetcher: ObservableObject {
     }
     
     func search(for searchQuery: String) -> [AudioTrack] {
-        Log.d("self.allTracks.count \(self.allTracks.count)")
+        guard searchQuery.count > 3 else { return [] }
 
-        var results: [AudioTrack] = []
-
-        guard searchQuery.count > 3 else { return results }
-        
-        let lowerCaseQuery = searchQuery.lowercased()
-        
-        for track in self.allTracks {
-            if track.Artist.lowercased().contains(lowerCaseQuery) {
-                results.append(track)
-            } else if let album = track.Album,
-                album.lowercased().contains(lowerCaseQuery) {
-                results.append(track)
-            } else if track.Title.lowercased().contains(lowerCaseQuery) {
-                results.append(track)
-            }
+        let revision = catalogRevision
+        if let lastSearch, lastSearch.query == searchQuery, lastSearch.revision == revision {
+            return lastSearch.results
         }
-
+        let results = index.tracks(containing: searchQuery.lowercased())
+        lastSearch = (searchQuery, revision, results)
         return results
     }
+    private var lastSearch: (query: String, revision: Int, results: [AudioTrack])?
     
     // updates the ui to show the current set of tracks we have
     fileprivate func update(with tracks: [AudioTrack]) {
@@ -468,9 +556,7 @@ public class TrackFetcher: ObservableObject {
             self.albums = self.albums(forArtist: artist)
         }
         if let artist = self.desiredArtist {
-            self.tracks = self.allTracks.filter {
-                $0.Artist == artist && $0.Album == self.desiredAlbum
-            }.sorted()
+            self.tracks = self.tracks(forArtist: artist, album: self.desiredAlbum)
         }
     }
 
@@ -545,20 +631,17 @@ public class TrackFetcher: ObservableObject {
 
     func update(playingQueue: PlayingQueue) {
         self.playingQueue = playingQueue
-        self.playbackProblem = self.audioPlayer.player?.playbackProblem
+        // only publish what changed: this runs every second, paused or not
+        let problem = self.audioPlayer.player?.playbackProblem
+        if self.playbackProblem != problem { self.playbackProblem = problem }
+        if self.isPaused != playingQueue.isPaused { self.isPaused = playingQueue.isPaused }
 
-        if playingQueue.tracks.count > 0 {
-            self.currentTrack = playingQueue.tracks[0]
-
-            if playingQueue.tracks.count > 1 {
-                self.pendingTracks = Array(playingQueue.tracks[1..<playingQueue.tracks.count])
-            } else {
-                self.pendingTracks = []
-            }
-        } else {
-            self.currentTrack = nil
-            self.pendingTracks = []
+        let current = playingQueue.tracks.first
+        if !Self.sameContent(self.currentTrack.map { [$0] } ?? [], current.map { [$0] } ?? []) {
+            self.currentTrack = current
         }
+        let pending = Array(playingQueue.tracks.dropFirst())
+        if !Self.sameContent(self.pendingTracks, pending) { self.pendingTracks = pending }
         // keep the volume-button label in sync with whatever is now playing
         let gainSha1 = self.currentTrack?.SHA1
         if gainSha1 != self.lastGainSha1 {
@@ -575,16 +658,14 @@ public class TrackFetcher: ObservableObject {
         if let duration = playingQueue.playingTrackDuration, duration.isFinite, duration > 0,
            let position = playingQueue.playingTrackPosition, position.isFinite
         {
-            self.progressBarLevel = ProgressBar.State(level: position, max: duration)
             totalDuration = duration - position
-        } else {
-            self.progressBarLevel = nil
         }
+        self.progress.setBar(position: playingQueue.playingTrackPosition,
+                             duration: playingQueue.playingTrackDuration)
         for (index, track) in playingQueue.tracks.enumerated() {
             if index > 0 { totalDuration += track.timeInterval ?? 0 }
         }
-        self.totalDuration = totalDuration
-        self.completionTime = Date(timeIntervalSinceNow: totalDuration)
+        self.progress.setRemaining(totalDuration)
         self.refreshNowPlaying()
         self.persistIfQueueChanged()
     }
@@ -606,45 +687,26 @@ public class TrackFetcher: ObservableObject {
         }
     }
 
+    // Track equality is by hash alone; a refresh must also notice new metadata.
+    private static func sameContent(_ lhs: [AudioTrack], _ rhs: [AudioTrack]) -> Bool {
+        lhs.count == rhs.count && zip(lhs, rhs).allSatisfy { $0.hasSameContent(as: $1) }
+    }
+
     // Advance just the progress bar from a pushed position tick (the server sends
     // these a couple of times a second while playing, between full queue frames),
     // so the bar moves without resending the whole queue. A nil duration/position
     // means "nothing playing" → clear the bar.
     public func updateProgress(position: TimeInterval?, duration: TimeInterval?) {
-        if let duration, duration.isFinite, duration > 0,
-           let position, position.isFinite
-        {
-            self.progressBarLevel = ProgressBar.State(level: position, max: duration)
-        } else {
-            self.progressBarLevel = nil
-        }
+        self.progress.setBar(position: position, duration: duration)
         self.refreshNowPlaying()
     }
 
     public func tracks(for audioTrack: AudioTrack) -> [AudioTrack] {
-        var tracks: [AudioTrack] = []
-
         desiredArtist = audioTrack.Artist
         desiredAlbum = audioTrack.Album
 
-        if let desiredAlbum {
-            for track in allTracks {
-                if track.Artist == desiredArtist,
-                   track.Album == desiredAlbum
-                {
-                    tracks.append(track)
-                }
-            }
-        } else {
-            for track in allTracks {
-                if track.Artist == desiredArtist,
-                   track.Album == nil
-                {
-                    tracks.append(track)
-                }
-            }
-        }
-        return tracks
+        let key = Self.albumStatusKey(artist: audioTrack.Artist, album: audioTrack.Album)
+        return index.byAlbum[key] ?? []
     }
 
     // show all tracks for the artist/album combo in the passed AudioTrack
@@ -664,21 +726,9 @@ public class TrackFetcher: ObservableObject {
     }
 
     public func albums(forArtist artist: String) -> [AudioTrack] {
-        Log.d("for artist \(artist)")
-
         var albumMap: [String:AudioTrack] = [:]
-
-        let singles = "Singles"
-
-        for track in allTracks {
-            if track.Artist == artist {
-                if let album = track.Album {
-                    albumMap[album] = track
-                } else {
-                    albumMap[singles] = track
-                    Log.d("missing album for track \(track.Artist) \(track.Title)")
-                }
-            }
+        for track in index.byArtist[artist] ?? [] {
+            albumMap[track.Album ?? "Singles"] = track
         }
         return Array(albumMap.values).sorted()
     }
@@ -696,13 +746,7 @@ public class TrackFetcher: ObservableObject {
     }
 
     public func tracks(forArtist artist: String) -> [AudioTrack] {
-        var ret: [AudioTrack] = []
-        for track in allTracks {
-            if track.Artist == artist {
-                ret.append(track)
-            }
-        }
-        return ret
+        index.byArtist[artist] ?? []
     }
 
     // Pure filter (no side effects) for a bound songs panel: an artist's tracks
@@ -713,7 +757,7 @@ public class TrackFetcher: ObservableObject {
     }
 
     public func tracks(forArtist artist: String, album: String?) -> [AudioTrack] {
-        allTracks.filter { $0.Artist == artist && $0.Album == album }.sorted()
+        (index.byAlbum[Self.albumStatusKey(artist: artist, album: album)] ?? []).sorted()
     }
 
     public func clearPlayingQueue() {
