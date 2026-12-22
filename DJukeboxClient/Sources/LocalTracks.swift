@@ -251,17 +251,26 @@ public class LocalTracks: LocalCache, LocalTrackType, @unchecked Sendable {
     }
 
     // Cheaply decide whether a cached file is really audio by sniffing its first
-    // bytes (an mp3 starts with an "ID3" tag or an MPEG frame sync). This rejects
-    // saved HTTP error bodies (JSON/HTML/empty) without reading the whole file.
+    // bytes. Every download is saved as <sha1>.mp3 whatever its real format, so
+    // this rejects saved HTTP error bodies (JSON/HTML/empty) without reading the
+    // whole file or going by the extension.
     static func isLikelyAudioFile(atPath path: String) -> Bool {
         guard let handle = FileHandle(forReadingAtPath: path) else { return false }
         defer { try? handle.close() }
-        let head = handle.readData(ofLength: 3)
-        guard head.count == 3 else { return false }
-        let b = [UInt8](head)
-        if b[0] == 0x49, b[1] == 0x44, b[2] == 0x33 { return true }   // "ID3"
-        if b[0] == 0xFF, (b[1] & 0xE0) == 0xE0 { return true }         // MPEG frame sync
-        return false
+        return Self.looksLikeAudio([UInt8](handle.readData(ofLength: 12)))
+    }
+
+    // Accepts an "ID3" tag, an MPEG/ADTS frame sync, an ISO media "ftyp" box
+    // (m4a/mp4), FLAC, Ogg, WAV and AIFF.
+    static func looksLikeAudio(_ head: [UInt8]) -> Bool {
+        func has(_ magic: String, at offset: Int = 0) -> Bool {
+            head.dropFirst(offset).starts(with: magic.utf8)
+        }
+        if has("ID3") || has("fLaC") || has("OggS") { return true }
+        if has("ftyp", at: 4) { return true }   // the box size comes first
+        if has("RIFF") && has("WAVE", at: 8) { return true }
+        if has("FORM") && (has("AIFF", at: 8) || has("AIFC", at: 8)) { return true }
+        return head.count >= 3 && head[0] == 0xFF && (head[1] & 0xE0) == 0xE0
     }
 
     public func clearLocalStore() {
@@ -420,7 +429,7 @@ public class LocalTracks: LocalCache, LocalTrackType, @unchecked Sendable {
            // a stale row (file evicted by iOS / junk placeholder) must never
            // reach the player: a missing file makes a failed AVPlayerItem that
            // wedges the doghouse queue. The reconcile scan prunes such rows
-           // asynchronously, so until it lands this sniff (a 3-byte read) is
+           // asynchronously, so until it lands this sniff (a 12-byte read) is
            // what makes them fall through to the server stream URL instead.
            Self.isLikelyAudioFile(atPath: url.path)
         {

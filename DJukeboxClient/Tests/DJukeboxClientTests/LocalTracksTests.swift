@@ -140,4 +140,47 @@ struct LocalTracksTests {
         #expect(map.allSatisfy { $0.value.SHA1 == $0.key && $0.value.Title == latestTitle[$0.key] })
         #expect(store.audioTrack(forHash: "sha0")?.Title == latestTitle["sha0"])
     }
+
+    // the first bytes of a file: each "\u{..}" below is a single byte
+    private func bytes(_ text: String) -> [UInt8] {
+        text.unicodeScalars.map { UInt8($0.value) }
+    }
+
+    @Test func sniffAcceptsTheFormatsTheServerServes() {
+        let heads = [
+            "ID3\u{04}\u{00}\u{00}\u{00}\u{00}\u{00}\u{00}\u{00}\u{00}",
+            "\u{FF}\u{FB}\u{90}\u{64}",                  // MPEG frame sync
+            "\u{FF}\u{F1}\u{50}\u{80}",                  // ADTS AAC
+            "\u{00}\u{00}\u{00}\u{20}ftypM4A ",
+            "\u{00}\u{00}\u{00}\u{18}ftypisom",
+            "fLaC\u{00}\u{00}\u{00}\u{22}",
+            "OggS\u{00}\u{02}",
+            "RIFF\u{24}\u{08}\u{00}\u{00}WAVE",
+            "FORM\u{00}\u{00}\u{08}\u{00}AIFF",
+            "FORM\u{00}\u{00}\u{08}\u{00}AIFC",
+        ]
+        for head in heads {
+            #expect(LocalTracks.looksLikeAudio(bytes(head)), "\(bytes(head))")
+        }
+    }
+
+    @Test func sniffRejectsErrorBodiesAndShortFiles() {
+        let heads = [
+            "",
+            "ftyp",
+            "\u{00}\u{00}\u{00}\u{20}fty",
+            "ID",
+            "\u{FF}\u{FB}",
+            "{\"error\":true,",
+            "<!DOCTYPE html>",
+            "<html><body>",
+            String(repeating: "\u{00}", count: 12),
+            "RIFF\u{24}\u{08}\u{00}\u{00}AVI ",
+            "FORM\u{00}\u{00}\u{08}\u{00}ILBM",
+            "\u{FF}\u{00}\u{00}\u{00}",
+        ]
+        for head in heads {
+            #expect(!LocalTracks.looksLikeAudio(bytes(head)), "\(bytes(head))")
+        }
+    }
 }
