@@ -242,6 +242,9 @@ public class TrackFetcher: ObservableObject {
     // the text at the top of the tracks list
     @Published public var trackTitle: String
 
+    // why the queue being watched has stopped by itself, if it has
+    @Published public var playbackProblem: PlaybackProblem?
+
     // currentTrack is the first item in the playing queue, if any
     @Published public var currentTrack: AudioTrack?
 
@@ -460,6 +463,7 @@ public class TrackFetcher: ObservableObject {
 
     func update(playingQueue: PlayingQueue) {
         self.playingQueue = playingQueue
+        self.playbackProblem = self.audioPlayer.player?.playbackProblem
 
         if playingQueue.tracks.count > 0 {
             self.currentTrack = playingQueue.tracks[0]
