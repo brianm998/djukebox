@@ -59,6 +59,7 @@ public class Client {
         // going back online must not reopen a retired client's stream
         trackFetcher.onLocalContentOnlyChange = nil
         setStream(connected: false)
+        trackFetcher.cancelLoading()
         trackFetcher.stopLocalPlayback()
 #if os(iOS)
         nowPlaying?.retire()   // unregister its remote-command targets
@@ -221,6 +222,10 @@ public class Client {
         if let socket {
             self.streamTask = Task { @MainActor [weak monitor, weak fetcher, weak history] in
                 for await frame in socket.frames {
+                    if frame.type == StreamFrame.connectedType {
+                        // the push only carries the last hour; get anything older
+                        history?.refresh()
+                    }
                     if let levels = frame.levels {
                         monitor?.ingestRemoteLevels(levels)
                     }

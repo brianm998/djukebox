@@ -29,6 +29,15 @@ public enum CacheStatus {
     }
 }
 
+// Where the track list load stands, so the UI can say so instead of showing an
+// unexplained empty library.
+public enum CatalogLoadState: Equatable, Sendable {
+    case idle
+    case loading
+    case failed   // the last attempt failed; another is scheduled
+    case loaded
+}
+
 // this is a view model used to update SwiftUI
 //
 // @MainActor: this is a SwiftUI view model. It used to also have to be the
@@ -254,6 +263,16 @@ public class TrackFetcher: ObservableObject {
 
     @Published public var queueType: PlayingQueueType = .local
     
+    @Published public private(set) var loadState: CatalogLoadState = .idle
+    private var loadTask: Task<Void, Never>?
+    // doubles after each failed load, up to the maximum (tests shorten these)
+    var initialRetryDelay: Duration = .seconds(1)
+    var maxRetryDelay: Duration = .seconds(60)
+
+    // called after the track list is (re)loaded; HistoryFetcher uses it to
+    // resolve entries that arrived before their tracks
+    var onCatalogUpdate: (@MainActor () -> Void)?
+
     var desiredArtist: String?
     var desiredAlbum: String?
 
@@ -354,6 +373,7 @@ public class TrackFetcher: ObservableObject {
         self.reapplyBrowseColumns()
         self.recomputeCacheStatus()
         self.maybeDoInitialSetup()
+        self.onCatalogUpdate?()
     }
 
     // After the catalog is (re)loaded — e.g. switching to local/offline — the mac /
@@ -378,22 +398,49 @@ public class TrackFetcher: ObservableObject {
     }
     
     public func refreshTracks() {
+        // whatever was being loaded before is out of date: the mode may have
+        // changed, and a late server answer must not replace the offline list
+        cancelLoading()
         if useLocalContentOnly {
             if let tracks = localTracks?.downloadedTracks {
                 self.update(with: tracks)
             } else {
                 self.update(with: []) // XXX should show an error here
             }
-        } else {
-            Task {
-                do {
-                    let tracks = try await server.listTracks()
-                    self.update(with: tracks)
-                } catch {
-                    Log.w("could not list tracks: \(error)")
+            self.loadState = .loaded
+        } else if server.hasServer {
+            self.loadState = .loading
+            let server = self.server
+            var delay = initialRetryDelay
+            let maxDelay = maxRetryDelay
+            // weak self, so a discarded fetcher stops retrying
+            loadTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    do {
+                        let tracks = try await server.listTracks()
+                        // cancelled on the main actor, so this can't be stale
+                        guard !Task.isCancelled else { return }
+                        self?.update(with: tracks)
+                        self?.loadState = .loaded
+                        return
+                    } catch {
+                        guard !Task.isCancelled, self != nil else { return }
+                        Log.w("could not list tracks, retrying in \(delay): \(error)")
+                        self?.loadState = .failed
+                    }
+                    try? await Task.sleep(for: delay)
+                    delay = min(delay * 2, maxDelay)
                 }
             }
+        } else {
+            self.loadState = .idle
         }
+    }
+
+    // Drop any track list load in flight, and its retries.
+    func cancelLoading() {
+        loadTask?.cancel()
+        loadTask = nil
     }
 
     func removeItemFromPlayingQueue(at index: Int) {
