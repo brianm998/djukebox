@@ -140,7 +140,7 @@ public class LocalTracks: LocalCache, LocalTrackType, @unchecked Sendable {
             var found: [AudioTrack] = []
             for (sha1, url) in self.audioFiles() where !known.contains(sha1) {
                 if self.isLikelyAudioFile(atPath: url.path) {
-                    found.append(await Self.recoveredTrack(sha1: sha1, url: url))
+                    found.append(await LocalTracks.recoveredTrack(sha1: sha1, url: url))
                 }
             }
             if !found.isEmpty { Log.i("rebuilding rows for \(found.count) files that had none") }
