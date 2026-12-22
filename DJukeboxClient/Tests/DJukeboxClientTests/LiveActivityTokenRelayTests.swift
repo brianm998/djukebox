@@ -6,11 +6,23 @@ private final class FakeTokenServer: LiveActivityTokenServing, @unchecked Sendab
     private let lock = NSLock()
     private var _calls: [String] = []
     private var _failures = 0
+    private var _deleteFailures = 0
+    private var _duringDelete: (@Sendable () async -> Void)?
     var calls: [String] { lock.withLock { _calls } }
     /// How many of the next registrations fail.
     var failures: Int {
         get { lock.withLock { _failures } }
         set { lock.withLock { _failures = newValue } }
+    }
+    /// How many of the next removals fail.
+    var deleteFailures: Int {
+        get { lock.withLock { _deleteFailures } }
+        set { lock.withLock { _deleteFailures = newValue } }
+    }
+    /// Runs once, while the next removal is in flight.
+    var duringDelete: (@Sendable () async -> Void)? {
+        get { lock.withLock { _duringDelete } }
+        set { lock.withLock { _duringDelete = newValue } }
     }
     func registerLiveActivityToken(activityId: String, token: String) async throws {
         let fail = lock.withLock { () -> Bool in
@@ -22,7 +34,16 @@ private final class FakeTokenServer: LiveActivityTokenServing, @unchecked Sendab
         if fail { throw URLError(.notConnectedToInternet) }
     }
     func deleteLiveActivityToken(activityId: String) async throws {
-        lock.withLock { _calls.append("DELETE \(activityId)") }
+        let (fail, hook) = lock.withLock { () -> (Bool, (@Sendable () async -> Void)?) in
+            _calls.append("DELETE \(activityId)")
+            let hook = _duringDelete
+            _duringDelete = nil
+            guard _deleteFailures > 0 else { return (false, hook) }
+            _deleteFailures -= 1
+            return (true, hook)
+        }
+        await hook?()
+        if fail { throw URLError(.notConnectedToInternet) }
     }
 }
 
@@ -98,5 +119,73 @@ struct LiveActivityTokenRelayTests {
         await relay.activityEnded(activityId: "a")
         #expect(server.calls == ["POST a ab12", "DELETE a"])
         #expect(relay.knownActivityIDs.isEmpty)
+    }
+
+    // never elapses; only cancellation ends it
+    private static let never: @Sendable (Duration) async throws -> Void = { _ in
+        try await Task.sleep(for: .seconds(3600))
+    }
+
+    @Test func endingTheActivityRetriesTheDelete() async {
+        let server = FakeTokenServer()
+        let delays = Delays()
+        let relay = LiveActivityTokenRelay(sleep: { delays.record($0) })
+        await relay.serverChanged(server)
+        await relay.tokenUpdated(activityId: "a", token: "ab12")
+        server.deleteFailures = 2
+        await relay.activityEnded(activityId: "a")
+        await relay.waitForRetries()
+        #expect(server.calls == ["POST a ab12", "DELETE a", "DELETE a", "DELETE a"])
+        #expect(delays.all == [.seconds(1), .seconds(2)])
+    }
+
+    @Test func switchingToLocalRetriesFailedDelete() async {
+        let server = FakeTokenServer()
+        let relay = LiveActivityTokenRelay(sleep: { _ in })
+        await relay.serverChanged(server)
+        await relay.tokenUpdated(activityId: "a", token: "ab12")
+        server.deleteFailures = 1
+        await relay.modeChanged(local: true)
+        await relay.waitForRetries()
+        #expect(server.calls == ["POST a ab12", "DELETE a", "DELETE a"])
+    }
+
+    @Test func switchingBackToServerCancelsPendingDelete() async {
+        let server = FakeTokenServer()
+        let relay = LiveActivityTokenRelay(sleep: Self.never)
+        await relay.serverChanged(server)
+        await relay.tokenUpdated(activityId: "a", token: "ab12")
+        server.deleteFailures = 1000
+        await relay.modeChanged(local: true)
+        await relay.modeChanged(local: false)
+        await relay.waitForRetries()
+        #expect(server.calls == ["POST a ab12", "DELETE a", "POST a ab12"])
+        // nothing is left to resend
+        let next = FakeTokenServer()
+        await relay.serverChanged(next)
+        #expect(next.calls == ["POST a ab12"])
+    }
+
+    @Test func pendingDeleteSentOnReconnect() async {
+        let server = FakeTokenServer()
+        let relay = LiveActivityTokenRelay(sleep: Self.never)
+        await relay.serverChanged(server)
+        await relay.tokenUpdated(activityId: "a", token: "ab12")
+        server.deleteFailures = 1
+        await relay.activityEnded(activityId: "a")
+        await relay.serverChanged(nil)
+        let next = FakeTokenServer()
+        await relay.serverChanged(next)
+        #expect(next.calls == ["DELETE a"])
+    }
+
+    @Test func deleteOvertakenByServerModeRegistersAgain() async {
+        let server = FakeTokenServer()
+        let relay = LiveActivityTokenRelay()
+        await relay.serverChanged(server)
+        await relay.tokenUpdated(activityId: "a", token: "ab12")
+        server.duringDelete = { await relay.modeChanged(local: false) }
+        await relay.modeChanged(local: true)
+        #expect(server.calls == ["POST a ab12", "DELETE a", "POST a ab12", "POST a ab12"])
     }
 }

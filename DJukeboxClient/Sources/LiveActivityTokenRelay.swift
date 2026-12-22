@@ -4,7 +4,8 @@ import DJukeboxCommon
 // Keeps the server's copy of the Live Activity push tokens right. While the app
 // is suspended in server mode the server updates the lock screen over APNs; in
 // Local mode (or once the activity has ended) it must not, so the token is taken
-// off the server. A registration that fails is retried with backoff. Platform neutral (no ActivityKit) so it is unit-testable.
+// off the server. A registration or removal that fails is retried with backoff.
+// Platform neutral (no ActivityKit) so it is unit-testable.
 @MainActor
 final class LiveActivityTokenRelay {
     private var server: (any LiveActivityTokenServing)?
@@ -13,6 +14,10 @@ final class LiveActivityTokenRelay {
     private var isLocal = false
     // activity id -> the task retrying its failed registration
     private var retries: [String: Task<Void, Never>] = [:]
+    // activity ids whose token the server has yet to confirm removing
+    private var pendingRemovals: Set<String> = []
+    // activity id -> the task retrying its failed removal
+    private var removalRetries: [String: Task<Void, Never>] = [:]
     private let sleep: @Sendable (Duration) async throws -> Void
 
     static let firstRetryDelay = Duration.seconds(1)
@@ -34,6 +39,7 @@ final class LiveActivityTokenRelay {
     func serverChanged(_ server: (any LiveActivityTokenServing)?) async {
         self.server = server
         cancelRetries()
+        for id in pendingRemovals.sorted() where pendingRemovals.contains(id) { await unregister(id) }
         guard !isLocal else { return }
         for id in tokens.keys.sorted() { await register(id) }
     }
@@ -59,11 +65,17 @@ final class LiveActivityTokenRelay {
 
     // Returns once no retry is pending, for tests.
     func waitForRetries() async {
+        for task in Array(removalRetries.values) { await task.value }
         for task in Array(retries.values) { await task.value }
     }
 
     private func register(_ id: String) async {
         retries.removeValue(forKey: id)?.cancel()
+        // A new POST supersedes a removal still waiting to be sent.
+        if !isLocal {
+            removalRetries.removeValue(forKey: id)?.cancel()
+            pendingRemovals.remove(id)
+        }
         if await !attemptRegistration(id) { scheduleRetry(id) }
     }
 
@@ -83,12 +95,17 @@ final class LiveActivityTokenRelay {
 
     private func scheduleRetry(_ id: String) {
         retries[id]?.cancel()
-        retries[id] = Task { [weak self, sleep] in
+        retries[id] = retrying { await $0.attemptRegistration(id) }
+    }
+
+    // Calls attempt, after a doubling delay each time, until it returns true.
+    private func retrying(_ attempt: @escaping @MainActor (LiveActivityTokenRelay) async -> Bool) -> Task<Void, Never> {
+        Task { [weak self, sleep] in
             var delay = Self.firstRetryDelay
             while true {
                 try? await sleep(delay)
                 guard !Task.isCancelled, let self else { return }
-                if await self.attemptRegistration(id) { return }
+                if await attempt(self) { return }
                 delay = min(delay * 2, Self.maxRetryDelay)
             }
         }
@@ -97,14 +114,38 @@ final class LiveActivityTokenRelay {
     private func cancelRetries() {
         for task in retries.values { task.cancel() }
         retries = [:]
+        for task in removalRetries.values { task.cancel() }
+        removalRetries = [:]
     }
 
     private func unregister(_ id: String) async {
-        guard let server else { return }
+        pendingRemovals.insert(id)
+        // with no server it stays pending until one connects
+        guard server != nil else { return }
+        if await !attemptRemoval(id) { scheduleRemoval(id) }
+    }
+
+    // false if it failed and is still wanted.
+    private func attemptRemoval(_ id: String) async -> Bool {
+        guard pendingRemovals.contains(id), let server else { return true }
         do {
             try await server.deleteLiveActivityToken(activityId: id)
         } catch {
             Log.w("live activity: could not remove push token: \(error)")
+            return !pendingRemovals.contains(id)
         }
+        pendingRemovals.remove(id)
+        // Server mode may have overtaken the request, which then undid its POST.
+        if !isLocal && tokens[id] != nil {
+            // we may be that task: don't let register() cancel the POST with it
+            removalRetries[id] = nil
+            await register(id)
+        }
+        return true
+    }
+
+    private func scheduleRemoval(_ id: String) {
+        removalRetries[id]?.cancel()
+        removalRetries[id] = retrying { await $0.attemptRemoval(id) }
     }
 }
