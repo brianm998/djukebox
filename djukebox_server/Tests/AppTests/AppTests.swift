@@ -502,4 +502,29 @@ final class AppTests: XCTestCase {
             XCTAssertEqual(cleared, 0)
         }
     }
+
+    // MARK: - live activity tokens
+
+    func testLiveActivityTokenRoutesRequireAuthAndUpsert() async throws {
+        try await withApp { tester, _ in
+            let body = LiveActivityTokenBody(activityId: "act-1", token: "aabb")
+            let denied = try await self.send(tester, .POST, "liveactivity/token", body: body)
+            XCTAssertEqual(denied.status, .unauthorized)
+            let deniedDelete = try await self.send(tester, .DELETE, "liveactivity/token/act-1")
+            XCTAssertEqual(deniedDelete.status, .unauthorized)
+
+            let token = try await self.pairedToken(tester)
+            let first = try await self.send(tester, .POST, "liveactivity/token", token: token, body: body)
+            XCTAssertEqual(first.status, .ok)
+            let again = LiveActivityTokenBody(activityId: "act-1", token: "ccdd")
+            let second = try await self.send(tester, .POST, "liveactivity/token", token: token, body: again)
+            XCTAssertEqual(second.status, .ok)
+            let rows = try jukeboxDatabase.liveActivityTokens().filter { $0.activityId == "act-1" }
+            XCTAssertEqual(rows.map(\.token), ["ccdd"])
+
+            let gone = try await self.send(tester, .DELETE, "liveactivity/token/act-1", token: token)
+            XCTAssertEqual(gone.status, .ok)
+            XCTAssertTrue(try jukeboxDatabase.liveActivityTokens().filter { $0.activityId == "act-1" }.isEmpty)
+        }
+    }
 }

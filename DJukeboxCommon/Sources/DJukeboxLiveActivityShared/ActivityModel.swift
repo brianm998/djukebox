@@ -80,6 +80,15 @@ public struct DJukeboxActivityContentState: Codable, Hashable, Sendable {
         self.next = next
     }
 
+    /// When the system should treat this state as stale. In server mode the app
+    /// is suspended and cannot update, so the activity goes stale shortly after
+    /// the track should have ended (at once, when the next track is carried so
+    /// the stale redraw can show it). Used by both the app and the server's push.
+    public var staleDate: Date? {
+        guard mode == .server, isPlaying, let end = trackEnd else { return nil }
+        return next != nil ? end : end.addingTimeInterval(5)
+    }
+
     /// Picks the track to draw. Once stale with a look-ahead track, show it
     /// (progress from the old trackEnd) and do not dim.
     public func displayed(isStale: Bool) -> DJukeboxActivityDisplay {

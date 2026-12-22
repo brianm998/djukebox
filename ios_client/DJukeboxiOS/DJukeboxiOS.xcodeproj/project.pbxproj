@@ -209,6 +209,11 @@
 				TargetAttributes = {
 					D3FD29DD24648927009C41A2 = {
 						CreatedOnToolsVersion = 11.4.1;
+						SystemCapabilities = {
+							com.apple.Push = {
+								enabled = 1;
+							};
+						};
 					};
 					A0000001000000000000E001 = {
 						CreatedOnToolsVersion = 15.0;
@@ -568,7 +573,7 @@
 		};
 		A0000001000000000000D001 /* DJukeboxLiveActivityShared */ = {
 			isa = XCSwiftPackageProductDependency;
-			package = B2C3D4E5F611AA22BB33CCA1 /* XCLocalSwiftPackageReference "../../DJukeboxClient" */;
+			package = A1B2C3D4E5F611AA22BB33CC /* XCLocalSwiftPackageReference "../../DJukeboxCommon" */;
 			productName = DJukeboxLiveActivityShared;
 		};
 /* End XCSwiftPackageProductDependency section */

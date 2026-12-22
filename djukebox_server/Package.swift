@@ -9,6 +9,8 @@ let package = Package(
     dependencies: [
         // 💧 A server-side Swift web framework.
         .package(url: "https://github.com/vapor/vapor.git", from: "4.106.0"),
+        // Live Activity push (APNs, token auth).
+        .package(url: "https://github.com/vapor/apns.git", from: "4.0.0"),
         .package(path: "../DJukeboxCommon")
     ],
     targets: [
@@ -17,7 +19,9 @@ let package = Package(
         .systemLibrary(name: "CSQLite"),
         .target(name: "App", dependencies: [
             .product(name: "Vapor", package: "vapor"),
+            .product(name: "VaporAPNS", package: "apns"),
             .product(name: "DJukeboxCommon", package: "DJukeboxCommon"),
+            .product(name: "DJukeboxLiveActivityShared", package: "DJukeboxCommon"),
             "CSQLite"
         ]),
         .target(name: "Run", dependencies: ["App"]),

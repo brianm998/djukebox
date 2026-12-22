@@ -14,6 +14,12 @@ let package = Package(
         .library(
             name: "DJukeboxCommon",
             targets: ["DJukeboxCommon"]),
+        // Live Activity model + App Intents, shared by the iOS app, the widget
+        // extension and the server. Deliberately tiny: the extension must not
+        // link all of DJukeboxCommon (memory limit).
+        .library(
+            name: "DJukeboxLiveActivityShared",
+            targets: ["DJukeboxLiveActivityShared"]),
     ],
     dependencies: [
         // Dependencies declare other packages that this package depends on.
@@ -25,6 +31,12 @@ let package = Package(
         .target(
             name: "DJukeboxCommon",
             dependencies: []),
+        .target(
+            name: "DJukeboxLiveActivityShared",
+            dependencies: []),
+        .testTarget(
+            name: "DJukeboxLiveActivitySharedTests",
+            dependencies: ["DJukeboxLiveActivityShared"]),
         .testTarget(
             name: "DJukeboxCommonTests",
             dependencies: ["DJukeboxCommon"]),

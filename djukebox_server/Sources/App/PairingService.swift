@@ -282,6 +282,13 @@ public final class PairingService: @unchecked Sendable {
 
     // MARK: - helpers
 
+    /// A stable identifier for the device behind `credential`: the hash of its
+    /// bearer token (never the token itself), or "loopback" when there is none.
+    public static func deviceId(forCredential credential: String?) -> String {
+        guard let credential else { return "loopback" }
+        return hash(credential)
+    }
+
     private static func hash(_ token: String) -> String {
         SHA256.hash(data: Data(token.utf8)).hexEncodedString()
     }

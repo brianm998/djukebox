@@ -78,6 +78,28 @@ This boots out the agent and removes the plist and the installed `bin`
 directory. The database and logs are kept. Afterwards `run_wifi_server.sh`
 works as before.
 
+## Live Activity push (APNs)
+
+With the iOS app in server mode the app is suspended in the background, so the
+server updates the lock-screen Live Activity itself: it sends an APNs push on
+every track change, pause or queue edit. It needs an APNs auth key (.p8) for the
+Apple developer team. One key works for every app on the team, in sandbox and
+production. Set these in the launchd plist (commented-out examples are in
+`launchd/com.brianm998.djukebox.plist.template`) or the environment:
+
+| Variable | Meaning |
+| --- | --- |
+| `DJUKEBOX_APNS_KEY_FILE` | path to the `.p8` file |
+| `DJUKEBOX_APNS_KEY_ID` | the key's id |
+| `DJUKEBOX_APNS_TEAM_ID` | the Apple developer team id |
+| `DJUKEBOX_APNS_ENV` | `sandbox` (default) or `production` |
+| `DJUKEBOX_APNS_BUNDLE_ID` | the app's bundle id, default `com.brianm998.djukebox.mac`; the push topic is `<bundle>.push-type.liveactivity` |
+
+If the first three are not all set the server logs once that Live Activity push
+is off and carries on. Never commit the `.p8`; its path comes only from the
+environment. Use `sandbox` for development builds of the app and `production` for
+TestFlight / App Store builds.
+
 ## macOS notes
 
 - The first run may show prompts for **Local Network** access (Bonjour

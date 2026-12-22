@@ -33,6 +33,14 @@ public protocol ServerType: Sendable {
     var hasServer: Bool { get }
 }
 
+// What the live activity needs of the server: somewhere to leave its push token.
+public protocol LiveActivityTokenServing: Sendable {
+    func registerLiveActivityToken(activityId: String, token: String) async throws
+    func deleteLiveActivityToken(activityId: String) async throws
+}
+
+extension ServerConnection: LiveActivityTokenServing {}
+
 public enum ServerConnectionError: Error {
     // Thrown instead of hitting the network when the client has no server
     // (offline / local-only mode, i.e. an empty server URL). Callers that guard
@@ -170,6 +178,36 @@ public class ServerConnection: ObservableObject, ServerType, @unchecked Sendable
         guard (200..<300).contains(status) else {
             throw ServerConnectionError.badStatus(status)
         }
+    }
+
+    // MARK: - live activity push tokens
+
+    // POST /liveactivity/token: lets the server update the lock-screen Live
+    // Activity over APNs while this app is suspended.
+    public func registerLiveActivityToken(activityId: String, token: String) async throws {
+        struct Body: Encodable { let activityId: String; let token: String }
+        let body = try JSONEncoder().encode(Body(activityId: activityId, token: token))
+        let response = try await self.post(body: body, toPath: "liveactivity/token")
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else { throw ServerConnectionError.badStatus(status) }
+    }
+
+    // DELETE /liveactivity/token/:activityId
+    public func deleteLiveActivityToken(activityId: String) async throws {
+        guard hasServer else { throw ServerConnectionError.notConnected }
+        var allowed = CharacterSet.urlPathAllowed
+        allowed.remove(charactersIn: "/")
+        guard let escaped = activityId.addingPercentEncoding(withAllowedCharacters: allowed),
+              let url = URL(string: "\(serverUrl)/liveactivity/token/\(escaped)") else {
+            throw URLError(.badURL)
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "DELETE"
+        request.setValue(authHeaderValue, forHTTPHeaderField: "Authorization")
+        request.timeoutInterval = 30.0
+        let (_, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(status) else { throw ServerConnectionError.badStatus(status) }
     }
 
     public func listTracks() async throws -> [AudioTrack] {
