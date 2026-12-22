@@ -19,6 +19,15 @@ public enum ServerAvailability: Equatable, Sendable {
     case unavailable    // discovery failed
 }
 
+// What a scan screen shown over an existing client should display.
+public enum ScanScreen {
+    case searching
+    case connecting
+    case needsPairing(PairingClient)
+    case failed(String)
+    case connected          // reached a server; the scan screen can close
+}
+
 // Which queue the client is driving: a server's, or offline on-device playback.
 public enum PlaybackMode: Sendable {
     case server
@@ -58,9 +67,29 @@ public class ServerBrowser: ObservableObject {
     // whether a server is reachable, independent of `playbackMode`
     @Published public private(set) var serverAvailability: ServerAvailability = .unknown
 
+    // why the last search or connection attempt failed; nil once another one
+    // starts. Set even when the failure fell back to offline mode, where `state`
+    // never becomes .failed.
+    @Published public private(set) var searchFailure: String?
+
     // .local when the current client is in offline mode (cached tracks, queue .local)
     public var playbackMode: PlaybackMode {
         (currentClient?.trackFetcher.useLocalContentOnly ?? false) ? .local : .server
+    }
+
+    public var scanScreen: ScanScreen {
+        switch state {
+        case .searching: return .searching
+        case .connecting: return .connecting
+        case .needsPairing(let pairing): return .needsPairing(pairing)
+        case .failed(let reason): return .failed(reason)
+        case .connected(let client):
+            // an offline client is either the fallback after a failure, or
+            // the one the scan started from, before the scan has begun
+            guard client.trackFetcher.useLocalContentOnly else { return .connected }
+            if let searchFailure { return .failed(searchFailure) }
+            return .searching
+        }
     }
 
     // the last server that connected (kept in memory only), so switching back
@@ -114,6 +143,8 @@ public class ServerBrowser: ObservableObject {
     // strong ref to the in-flight pairing client (state also holds it, but keep it
     // here so it survives any transient state changes)
     private var pairingClient: PairingClient?
+    // replaceable so tests can drive the pairing flow without sockets
+    var pairingSession = URLSession.shared
 
     public init(serviceType: String = "_djukebox._tcp",
                 initialQueueType: PlayingQueueType = .local,
@@ -140,6 +171,7 @@ public class ServerBrowser: ObservableObject {
         hasResolved = false
         state = .searching
         serverAvailability = .searching
+        searchFailure = nil
 
         if tryLoopbackFirst {
             probeLoopback(gen: gen)
@@ -162,6 +194,19 @@ public class ServerBrowser: ObservableObject {
 
     // Search again from scratch.
     public func retry() { start() }
+
+    // "Search Again" after a failure: from offline mode this is the same as
+    // switching back to the server (which pauses local playback first).
+    public func searchAgain() {
+        if currentClient != nil, playbackMode == .local {
+            Task { await switchToServer() }
+        } else {
+            start()
+        }
+    }
+
+    // Hide the last failure without searching again.
+    public func dismissSearchFailure() { searchFailure = nil }
 
     // Capture the current play-local choice before the client goes offline, so a
     // later scan/reconnect can put it back. No-op if we're already offline.
@@ -205,6 +250,7 @@ public class ServerBrowser: ObservableObject {
     @discardableResult
     public func switchToServer() async -> PlaybackMode {
         guard playbackMode == .local else { return playbackMode }
+        searchFailure = nil
         if let local = currentClient?.trackFetcher.queues[.local] as? AsyncAudioPlayer,
            local.player.playingTrack != nil, !local.isPaused
         {
@@ -278,6 +324,8 @@ public class ServerBrowser: ObservableObject {
             urlString = "http://\(trimmed):\(port)"
         }
         state = .connecting
+        serverAvailability = .searching
+        searchFailure = nil
         verify(urlString: urlString, gen: gen)
     }
 
@@ -492,10 +540,10 @@ public class ServerBrowser: ObservableObject {
     }
 
     // Hand off to the pairing flow. On success we build a real client with the new token.
-    private func beginPairing(urlString: String, gen: Int) {
+    func beginPairing(urlString: String, gen: Int) {
         guard gen == self.generation else { return }
         Log.i("not paired with \(urlString); starting pairing flow")
-        let pairing = PairingClient(serverURL: urlString) { [weak self] token in
+        let pairing = PairingClient(serverURL: urlString, session: pairingSession) { [weak self] token in
             guard let self, gen == self.generation else { return }
             self.connect(toURL: urlString, token: token, gen: gen)
         }
@@ -509,6 +557,7 @@ public class ServerBrowser: ObservableObject {
         lastServerURL = urlString
         lastServerToken = token
         serverAvailability = .available
+        searchFailure = nil
         // were we offline (i.e. is this a scan/reconnect) before this connection?
         let reconnectingFromOffline = currentClient?.trackFetcher.useLocalContentOnly ?? false
         cancelAll()
@@ -526,7 +575,6 @@ public class ServerBrowser: ObservableObject {
             try? client.trackFetcher.watch(queue: rememberedQueueType ?? .remote)
         }
         rememberedQueueType = nil
-        self.pairingClient = nil
         self.currentClient = client
         self.state = .connected(client)
         Log.i("connected to DJukebox server at \(urlString)")
@@ -536,6 +584,7 @@ public class ServerBrowser: ObservableObject {
         guard gen == self.generation else { return }
         cancelAll()
         serverAvailability = .unavailable
+        searchFailure = reason
         if autoFallbackToLocal {
             Log.i("server discovery failed (\(reason)); falling back to local")
             makeLocalClient(gen: gen)
@@ -548,5 +597,6 @@ public class ServerBrowser: ObservableObject {
     private func cancelAll() {
         browser?.cancel(); browser = nil
         probe?.cancel(); probe = nil
+        pairingClient?.cancel(); pairingClient = nil
     }
 }
