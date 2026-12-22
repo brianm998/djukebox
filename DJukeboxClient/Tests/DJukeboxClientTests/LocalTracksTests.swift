@@ -102,7 +102,7 @@ struct LocalTracksTests {
         let store = await open(dirs.legacy)
         #expect(store.downloadedTracks.map { $0.SHA1 } == ["a"])
         #expect(store.audioTrack(forHash: "a")?.Title == "Tagged Title")
-        #expect(store.audioTrack(forHash: "a")?.Artist == "Tagged Artist")
+        #expect(store.downloadedTracks.first?.Artist == "Tagged Artist")
         #expect(store.track(forHash: "a") != nil)
 
         // the server's metadata replaces what came from the tags, and persists
