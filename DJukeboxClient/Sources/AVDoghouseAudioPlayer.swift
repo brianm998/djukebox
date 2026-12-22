@@ -54,8 +54,8 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
                 if player.timeControlStatus == .paused {
                     // keep the seek time around for later
                     self.seekTime = seekTime
-                } else {
-                    self.seek(to: seekTime)
+                } else if let item = player.items().first {
+                    self.seek(to: seekTime, in: item)
                 }
             }
         }
@@ -267,6 +267,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         player.removeAllItems()
         trackQueue = []
         trackMap = [:]
+        seekTime = nil   // it was meant for a track that is gone now
         statusObservations = [:]
         forgetAllGains()
         levelMeter.reset()
@@ -408,15 +409,16 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
             }
         }
         let skipped = player.items().first
+        seekTime = nil   // it was meant for the skipped track
         serviceQueue()
         player.advanceToNextItem()
         if let skipped { forget(skipped) }
     }
 
-    fileprivate func seek(to time: CMTime) {
-        // nothing to seek once the queue is cleared; without this the retry below
-        // would run forever and keep a replaced player alive
-        guard !player.items().isEmpty else { return }
+    // The seek belongs to `item`: once another track (or none) is at the head,
+    // the retry stops, so it can't move that track or keep a replaced player alive.
+    fileprivate func seek(to time: CMTime, in item: AVPlayerItem) {
+        guard player.items().first === item else { return }
         self.logPlayerStatus()
         if self.player.timeControlStatus == .playing {
             self.player.seek(to: time) { success in
@@ -424,7 +426,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
             }
         } else {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                self.seek(to: time)
+                self.seek(to: time, in: item)
             }
         }
     }
@@ -434,10 +436,10 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         DispatchQueue.main.async {
             self.logPlayerStatus()
             self.player.play()
-            if let seekTime = self.seekTime {
+            if let seekTime = self.seekTime, let item = self.player.items().first {
                 Log.i("trying to seek to \(seekTime)")
 
-                self.seek(to: seekTime)
+                self.seek(to: seekTime, in: item)
             }
         }
     }
