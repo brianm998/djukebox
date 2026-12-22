@@ -94,6 +94,22 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
     static let maxFailuresInARow = 3
     static let maxAutomaticRetries = 5
 
+    // An interruption, a pause or a lost output route: a held track must not
+    // start playing by itself any more. True if it was going to. Main thread only.
+    func suspendAutomaticResume() -> Bool {
+        guard isHeld, resumeWhenReachable else { return false }
+        resumeWhenReachable = false
+        return true
+    }
+
+    // Undoes the above. False if nothing is held, so the caller should resume
+    // the usual way. Main thread only.
+    func restoreAutomaticResume() -> Bool {
+        guard isHeld else { return false }
+        resumeWhenReachable = true
+        return true
+    }
+
     private var isHeld: Bool { heldProblem != nil && !trackQueue.isEmpty }
 
     // What the UI should tell the user; nil while there is nothing wrong.
@@ -150,13 +166,6 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
     private var failedItemTask: Task<Void, Never>?
     private var statusObservations: [AVPlayerItem: NSKeyValueObservation] = [:]
 
-    // iOS audio-session observers (interruptions such as Siri/calls/nav prompts, and
-    // route changes such as CarPlay or headphones disconnecting).
-    private var interruptionTask: Task<Void, Never>?
-    private var routeChangeTask: Task<Void, Never>?
-    // Whether we were playing when the current interruption began. Main thread only.
-    private var wasPlayingBeforeInterruption = false
-
     // Shared VU-meter sink handed to every item's gain tap, so the tap that's
     // currently rendering publishes per-channel output levels. Injected by Client
     // so the same meter feeds the AudioLevelMonitor driving the tubes.
@@ -209,29 +218,6 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
             }
         }
 
-        #if os(iOS)
-        let interruptions = NotificationCenter.default.notifications(named: AVAudioSession.interruptionNotification)
-        self.interruptionTask = Task { [weak self] in
-            for await note in interruptions {
-                guard let self else { return }
-                let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
-                let optionsRaw = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
-                let type = raw.flatMap { AVAudioSession.InterruptionType(rawValue: $0) }
-                let shouldResume = AVAudioSession.InterruptionOptions(rawValue: optionsRaw).contains(.shouldResume)
-                await MainActor.run { self.handleInterruption(type: type, shouldResume: shouldResume) }
-            }
-        }
-        let routeChanges = NotificationCenter.default.notifications(named: AVAudioSession.routeChangeNotification)
-        self.routeChangeTask = Task { [weak self] in
-            for await note in routeChanges {
-                guard let self else { return }
-                let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
-                let reason = raw.flatMap { AVAudioSession.RouteChangeReason(rawValue: $0) }
-                await MainActor.run { self.handleRouteChange(reason: reason) }
-            }
-        }
-        #endif
-
         /*
         // XXX testing
         let timer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { _ in
@@ -255,45 +241,9 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
     deinit {
         endOfItemTask?.cancel()
         failedItemTask?.cancel()
-        interruptionTask?.cancel()
-        routeChangeTask?.cancel()
         retryTask?.cancel()
     }
 
-    #if os(iOS)
-    // Main thread only.
-    private func handleInterruption(type: AVAudioSession.InterruptionType?, shouldResume: Bool) {
-        switch type {
-        case .began:
-            // leave isPaused alone: the system paused the player, but we want to
-            // resume if the interruption ends with .shouldResume
-            wasPlayingBeforeInterruption = !isPaused || resumeWhenReachable
-            resumeWhenReachable = false   // no retry may start playing during it
-            Log.i("audio interruption began, wasPlaying \(wasPlayingBeforeInterruption)")
-        case .ended:
-            let wasPlaying = wasPlayingBeforeInterruption
-            wasPlayingBeforeInterruption = false
-            if shouldResume && wasPlaying {
-                Log.i("audio interruption ended, resuming")
-                if isHeld { resumeWhenReachable = true } else { startPlayer() }
-            } else {
-                Log.i("audio interruption ended without resume")
-                isPaused = true   // so the UI shows Play
-            }
-        default:
-            break
-        }
-    }
-
-    // Main thread only.
-    private func handleRouteChange(reason: AVAudioSession.RouteChangeReason?) {
-        if reason == .oldDeviceUnavailable {
-            Log.i("output route lost, pausing")
-            isPaused = true
-        }
-    }
-    #endif
-    
     public func clearQueue() {
         player.removeAllItems()
         trackQueue = []

@@ -195,6 +195,23 @@ struct AVDoghouseAudioPlayerQueueTests {
         #expect(player.isPaused)
     }
 
+    @Test func interruptionsAndUnpluggingControlTheHeldTracksResume() async throws {
+        let (player, fetcher) = makeRefused(["a"])
+        player.play(sha1Hash: "a")   // nothing to hear: the stream is refused
+        try await wait { player.playbackProblem != nil }
+        let interruptions = PlaybackInterruptions(trackFetcher: fetcher)
+
+        await interruptions.began()
+        #expect(!player.suspendAutomaticResume())   // already suspended
+        await interruptions.ended(shouldResume: true)
+        #expect(player.suspendAutomaticResume())    // due again
+
+        _ = player.restoreAutomaticResume()
+        await interruptions.outputDeviceRemoved()
+        #expect(!player.suspendAutomaticResume())
+        #expect(player.trackQueue == ["a"])
+    }
+
     @Test func aFewBadTracksInARowStopTheQueue() {
         let catalog = TrackCatalog(serverURL: "", authHeaderValue: "local")
         let files = Dictionary(uniqueKeysWithValues: ["a", "b", "c", "d"].map {
