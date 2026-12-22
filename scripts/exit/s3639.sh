@@ -99,7 +99,12 @@ STUBS = {
     echo "$*" >> "$FIX/security.log"
     case "$1" in
       list-keychains) [ "$4" = -s ] || echo '    "/stub/login.keychain-db"';;
-      find-identity) echo "  1) $STUB_SHA \"Apple Distribution: Stub (G3L75S65V9)\"";;
+      find-identity)
+        if [ -n "${STUB_IDENTITIES+set}" ]; then
+          printf '%s\n' "$STUB_IDENTITIES"
+        else
+          echo "  1) $STUB_SHA \"Apple Distribution: Stub (G3L75S65V9)\""
+        fi;;
       find-certificate)
         echo "SHA-1 hash: $STUB_SHA"
         printf -- '-----BEGIN CERTIFICATE-----\nstub\n-----END CERTIFICATE-----\n';;
@@ -234,6 +239,27 @@ SECRETS.each do |name|
   fails(run, "missing iOS signing secrets", name)
   check(run[:xcode].empty?, "a missing secret must stop before the build")
 end
+run = release()
+check(run[:output].include?("signing identity: Apple Distribution: Stub (#{TEAM})\n"), "identity line: #{run[:output]}")
+
+# the wrong certificate in the secret: say which one it is, in the form security prints
+listing = lambda do |*names|
+  rows = names.each_with_index.map { |name, i| %[  #{i + 1}) #{SHA} "#{name}" (CSSMERR_TP_NOT_TRUSTED)] }
+  ["Policy: Code Signing", "  Matching identities", *rows, "     #{names.size} identities found", "",
+   "  Valid identities only", *rows, "     #{names.size} valid identities found"].join("\n")
+end
+advice = [%(Export "Apple Distribution: <name> (#{TEAM})" with its private key from Keychain Access),
+          "IOS_DIST_CERTIFICATE_P12_BASE64 and IOS_DIST_CERTIFICATE_PASSWORD again"]
+[["iPhone Distribution: Stub (#{TEAM})"], ["Apple Distribution: Other (OTHERTEAM1)"],
+ ["Apple Development: Stub (#{TEAM})", "Developer ID Application: Stub (#{TEAM})"], []].each do |names|
+  run = release(env: { "STUB_IDENTITIES" => listing.(*names) })
+  held = names.empty? ? "no signing identity was found" : "it holds #{names.map { |n| %("#{n}") }.join(', ')}."
+  fails(run, "holds no 'Apple Distribution: … (#{TEAM})' certificate", held, *advice)
+  check(run[:xcode].empty?, "a wrong certificate must stop before the build")
+  check(!run[:output].include?(SHA) && !run[:output].include?("secret\n") &&
+        !run[:output].include?(Base64.strict_encode64("p12")), "printed more than the names: #{run[:output]}")
+end
+
 stamp = ->(days) { (Time.now + days * 86_400).utc.strftime("%b %e %H:%M:%S %Y GMT") }
 fails(release(env: { "CERT_END" => stamp.(-1) }), "IOS_DIST_CERTIFICATE_P12_BASE64", "expired")
 run = release(env: { "CERT_END" => stamp.(10) })

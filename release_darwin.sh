@@ -419,13 +419,23 @@ check_expiry() {
 }
 
 setup_distribution_certificate() {
-  local found pem="$WORK/distribution.pem" end
+  local found pem="$WORK/distribution.pem" end identities held
   local name="the Apple Distribution certificate (IOS_DIST_CERTIFICATE_P12_BASE64)"
   import_certificate IOS_DIST_CERTIFICATE_P12_BASE64 IOS_DIST_CERTIFICATE_PASSWORD
   # without -v, so that an expired certificate is found and named
-  found="$(security find-identity -p codesigning "$KEYCHAIN" \
-    | grep "\"Apple Distribution: .*($IOS_TEAM)\"" | head -1)" || true
-  [ -n "$found" ] || die "IOS_DIST_CERTIFICATE_P12_BASE64 holds no 'Apple Distribution: … ($IOS_TEAM)' certificate with its private key"
+  identities="$(security find-identity -p codesigning "$KEYCHAIN")" || identities=""
+  found="$(echo "$identities" | grep "\"Apple Distribution: .*($IOS_TEAM)\"" | head -1)" || true
+  if [ -z "$found" ]; then
+    # the quoted names only; security lists a valid identity twice
+    held="$(echo "$identities" | sed -n 's/^[^"]*\(".*"\)[^"]*$/\1/p' \
+      | awk '!seen[$0]++ { printf "%s%s", sep, $0; sep = ", " }')"
+    if [ -n "$held" ]; then
+      held="it holds $held"
+    else
+      held="no signing identity was found in it"
+    fi
+    die "IOS_DIST_CERTIFICATE_P12_BASE64 holds no 'Apple Distribution: … ($IOS_TEAM)' certificate with its private key; $held. Export \"Apple Distribution: <name> ($IOS_TEAM)\" with its private key from Keychain Access, and set both IOS_DIST_CERTIFICATE_P12_BASE64 and IOS_DIST_CERTIFICATE_PASSWORD again."
+  fi
   IOS_IDENTITY="$(echo "$found" | awk '{print $2}')"
   security find-certificate -a -c "Apple Distribution" -Z -p "$KEYCHAIN" | awk -v sha="$IOS_IDENTITY" '
     /^SHA-1 hash:/ { wanted = ($3 == sha) }
