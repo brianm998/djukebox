@@ -282,3 +282,18 @@ struct CarPlayContentModelTests {
         #expect(updates.isEmpty)
     }
 }
+
+struct CarPlayPushPlanTests {
+    @Test func pushesBelowTheDepthLimit() {
+        for depth in 1...4 {
+            #expect(CarPlayPushPlan.plan(stackDepth: depth) == .push)
+        }
+    }
+
+    // tab bar, artists, albums, tracks, Now Playing: Up Next would be the sixth
+    @Test func popsToRootAtTheDepthLimit() {
+        #expect(CarPlayPushPlan.maxStackDepth == 5)
+        #expect(CarPlayPushPlan.plan(stackDepth: 5) == .popToRootThenPush)
+        #expect(CarPlayPushPlan.plan(stackDepth: 6) == .popToRootThenPush)
+    }
+}
