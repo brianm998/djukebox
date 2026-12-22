@@ -20,6 +20,11 @@ struct BrowseFetcherTests {
         return fake
     }
 
+    // AudioPlayerType isn't class-bound, so cast to the fake before comparing
+    private func underlyingPlayer(of fetcher: TrackFetcher) -> FakeAudioPlayer? {
+        (fetcher.audioPlayer.player as? AsyncAudioPlayer)?.player as? FakeAudioPlayer
+    }
+
     @Test func offlineBrowseListsTheDownloadedTracks() {
         let shared = makeFetcher()
         shared.localTracks = makeLocalTracks(["a", "b"])
@@ -68,11 +73,11 @@ struct BrowseFetcherTests {
         let remote = addPlayer(.remote, to: shared)
         try shared.watch(queue: .local)
         let browse = TrackFetcher(browsing: shared)
-        #expect((browse.audioPlayer.player as? AsyncAudioPlayer)?.player === local)
+        #expect(underlyingPlayer(of: browse) === local)
 
         try shared.watch(queue: .remote)
 
         #expect(browse.queueType == .remote)
-        #expect((browse.audioPlayer.player as? AsyncAudioPlayer)?.player === remote)
+        #expect(underlyingPlayer(of: browse) === remote)
     }
 }
