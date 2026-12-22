@@ -20,7 +20,16 @@ final class PlaybackInterruptions {
         self.trackFetcher = trackFetcher
     }
 
+    // the on-device player, which can be stopped on a track and waiting to retry
+    private var doghouse: AVDoghouseAudioPlayer? {
+        (trackFetcher?.queues[.local] as? AsyncAudioPlayer)?.player as? AVDoghouseAudioPlayer
+    }
+
     func began() async {
+        // no retry may start playing during the interruption
+        if doghouse?.suspendAutomaticResume() == true {
+            wasPlayingBeforeInterruption = true
+        }
         if await pauseLocalIfPlaying() {
             wasPlayingBeforeInterruption = true
         }
@@ -30,6 +39,8 @@ final class PlaybackInterruptions {
         let resume = shouldResume && wasPlayingBeforeInterruption
         wasPlayingBeforeInterruption = false
         guard resume, let local = trackFetcher?.queues[.local] else { return }
+        // still held: play once the server answers, rather than try it now
+        if doghouse?.restoreAutomaticResume() == true { return }
         do {
             _ = try await local.resumePlaying()
         } catch {
@@ -47,6 +58,7 @@ final class PlaybackInterruptions {
     // the user played or paused, so the end of the interruption must not override it
     func cancelResume() {
         wasPlayingBeforeInterruption = false
+        _ = doghouse?.suspendAutomaticResume()
     }
 
     // something else resumed local playback, so there is nothing left for the

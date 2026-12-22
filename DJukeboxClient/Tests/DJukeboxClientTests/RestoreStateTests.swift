@@ -18,6 +18,7 @@ private final class StubLocalTracks: LocalTrackType {
     }
     func audioTrack(forHash sha1Hash: String) -> AudioTrackType? { downloadedTrackMap[sha1Hash] }
     func keepLocal(sha1Hash: String, closure: @escaping @Sendable (Bool) -> Void) { closure(false) }
+    func keepLocal(sha1Hashes: [String]) -> Task<Void, Never> { Task {} }
     func clearLocalStore() {}
 }
 

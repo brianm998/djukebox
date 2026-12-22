@@ -5,6 +5,9 @@ import DJukeboxCommon
 
 public protocol LocalTrackType: TrackFinderType {
     func keepLocal(sha1Hash: String, closure: @escaping @Sendable (Bool) -> Void)
+    // Download a batch, one at a time. The batch holds no reference to this
+    // store; the returned task finishes when the batch does.
+    func keepLocal(sha1Hashes: [String]) -> Task<Void, Never>
     func clearLocalStore()
     var downloadedTracks: [AudioTrack] { get }
     var downloadedTrackMap: [String: AudioTrack] { get }
@@ -25,8 +28,8 @@ public extension LocalTrackType {
 // rows rebuilt from a file that had none; those have an empty Filename until the
 // server's track list replaces them.
 // @unchecked Sendable: implements LocalTrackType (refining the non-isolated
-// TrackFinderType), so it can't be @MainActor. Downloads and the metadata store are
-// serialized through the download completion path. The in-memory catalog is read
+// TrackFinderType), so it can't be @MainActor. Downloads run in TrackDownloads and
+// are recorded here on the main actor. The in-memory catalog is read
 // from any thread (via TrackCatalog), so it lives behind a lock. See the client
 // concurrency note in AsyncAudioPlayer.
 public class LocalTracks: LocalCache, LocalTrackType, @unchecked Sendable {
@@ -41,6 +44,8 @@ public class LocalTracks: LocalCache, LocalTrackType, @unchecked Sendable {
     }
 
     private let cacheDir: URL?
+    private let databaseURL: URL?
+    private let downloads: TrackDownloads
 
     // legacy metadata manifest, migrated into the database once on first launch
     private var tracksJsonURL: URL? {
@@ -51,7 +56,9 @@ public class LocalTracks: LocalCache, LocalTrackType, @unchecked Sendable {
         return self.cacheDir?.appendingPathComponent(filename).appendingPathExtension(extention)
     }
 
-    let trackFinder: TrackCatalog
+    // weak: the catalog holds this object, so a strong reference back would keep
+    // both (and the database) alive after the client is gone
+    private weak var trackFinder: TrackCatalog?
     private var db: LocalDatabase?
 
     // The same database also holds plays/skips waiting to be uploaded.
@@ -78,18 +85,28 @@ public class LocalTracks: LocalCache, LocalTrackType, @unchecked Sendable {
     }
 
     // Tests pass a temporary directory, or nil to stay off the disk entirely.
-    init(trackFinder: TrackCatalog, directory: URL?) {
+    // scanDisk false skips the legacy tracks.json import and the reconcile scan.
+    init(trackFinder: TrackCatalog,
+         directory: URL?,
+         scanDisk: Bool = true,
+         downloads: TrackDownloads = .shared) {
         self.trackFinder = trackFinder
         self.cacheDir = directory
+        self.databaseURL = directory?.appendingPathComponent(LocalCache.databaseName)
+        self.downloads = downloads
         super.init()
-        guard let directory else { return }
-        LocalCache.excludeFromBackup(directory)
-        self.db = LocalDatabase(path: directory.appendingPathComponent(LocalCache.databaseName).path)
-        let stored = self.db?.allTracks() ?? []
-        self.catalog.withLock { $0.tracks = stored }
-        self.sanitizeDownloadedTracks()
-        self.migrateLegacyTracksJsonIfNeeded()
-        self.reconcileWithDownloadedFiles()
+        if let directory, let databaseURL {
+            LocalCache.excludeFromBackup(directory)
+            self.db = LocalDatabase(path: databaseURL.path)
+            let stored = self.db?.allTracks() ?? []
+            self.catalog.withLock { $0.tracks = stored }
+            self.sanitizeDownloadedTracks()
+            if scanDisk {
+                self.migrateLegacyTracksJsonIfNeeded()
+                self.reconcileWithDownloadedFiles()
+            }
+        }
+        downloads.register(self)
     }
 
     // The SQLite catalog is only an index of what we've downloaded; the audio files
@@ -120,12 +137,12 @@ public class LocalTracks: LocalCache, LocalTrackType, @unchecked Sendable {
                     continue
                 }
                 let path = url.path
-                if self.isLikelyAudioFile(atPath: path) {
+                if Self.isLikelyAudioFile(atPath: path) {
                     presentCount += 1
                 } else {
                     drop.append(track.SHA1)
                     // Remove a small non-audio placeholder (e.g. a saved error body) so it
-                    // can't waste space or resurrect the row via download()'s "already
+                    // can't waste space or resurrect the row via TrackDownloads' "already
                     // exists" fast-path. Size-guarded so a genuine track is never deleted.
                     if FileManager.default.fileExists(atPath: path),
                        let size = (try? FileManager.default.attributesOfItem(atPath: path))?[.size] as? NSNumber,
@@ -139,7 +156,7 @@ public class LocalTracks: LocalCache, LocalTrackType, @unchecked Sendable {
             let known = Set(snapshot.map { $0.SHA1 })
             var found: [AudioTrack] = []
             for (sha1, url) in self.audioFiles() where !known.contains(sha1) {
-                if self.isLikelyAudioFile(atPath: url.path) {
+                if Self.isLikelyAudioFile(atPath: url.path) {
                     found.append(await LocalTracks.recoveredTrack(sha1: sha1, url: url))
                 }
             }
@@ -236,7 +253,7 @@ public class LocalTracks: LocalCache, LocalTrackType, @unchecked Sendable {
     // Cheaply decide whether a cached file is really audio by sniffing its first
     // bytes (an mp3 starts with an "ID3" tag or an MPEG frame sync). This rejects
     // saved HTTP error bodies (JSON/HTML/empty) without reading the whole file.
-    private func isLikelyAudioFile(atPath path: String) -> Bool {
+    static func isLikelyAudioFile(atPath path: String) -> Bool {
         guard let handle = FileHandle(forReadingAtPath: path) else { return false }
         defer { try? handle.close() }
         let head = handle.readData(ofLength: 3)
@@ -273,66 +290,6 @@ public class LocalTracks: LocalCache, LocalTrackType, @unchecked Sendable {
         // rather than assume the caller's context.
         Task { @MainActor [weak fetcher] in
             fetcher?.cacheDidChange()
-        }
-    }
-
-    fileprivate func download(url: URL,
-                              toFilename filename: String,
-                              andExtention extention: String,
-                              closure: @escaping @Sendable (Bool) -> Void)
-    {
-        Task { @MainActor in
-            if let _ = LocalCache.libDir,
-               let destURL = self.cacheDirURL(forFilename: filename, withExtention: extention)
-            {
-                if FileManager.default.fileExists(atPath: destURL.path),
-                   self.isLikelyAudioFile(atPath: destURL.path)
-                {
-                    Log.i("\(destURL.path) already exists")
-                    closure(true)
-                } else {
-                    // whatever is there isn't audio (e.g. an old saved error
-                    // body) — clear it so it can't satisfy this fast-path again
-                    // or collide with the download's moveItem below
-                    try? FileManager.default.removeItem(atPath: destURL.path)
-                    do {
-                        let (localURL, urlResponse) = try await URLSession.shared.download(from: url)
-                        // download(from:) writes the response body to localURL even for
-                        // HTTP errors (401/404/5xx), so we MUST check the status — else
-                        // an error page gets saved as <sha1>.mp3 and recorded as a real
-                        // downloaded track (junk that can't play).
-                        let status = (urlResponse as? HTTPURLResponse)?.statusCode ?? 0
-                        if (200..<300).contains(status) {
-                            Log.i("moving from \(localURL) to \(destURL)")
-                            try FileManager.default.moveItem(atPath: localURL.path, toPath: destURL.path)
-                            closure(true)
-                        } else {
-                            Log.w("download failed for \(filename): HTTP \(status)")
-                            closure(false)
-                        }
-                    } catch {
-                        Log.w("error: \(error)")
-                        closure(false)
-                    }
-                }
-            } else {
-                closure(false)
-            }
-        }
-    }
-
-    private func download(sha1Hash: String, closure: @escaping @Sendable (AudioTrackType?) -> Void) {
-        if let (track, url) = trackFinder.track(forHash: sha1Hash) {
-            self.download(url: url, toFilename: track.SHA1, andExtention: "mp3") { success in
-                if success {
-                    closure(track)
-                } else {
-                    closure(nil)
-                }
-            }
-        } else {
-            closure(nil)
-            Log.i("no track for hash \(sha1Hash)")
         }
     }
 
@@ -405,24 +362,48 @@ public class LocalTracks: LocalCache, LocalTrackType, @unchecked Sendable {
     }
 
     public func keepLocal(sha1Hash: String, closure: @escaping @Sendable (Bool) -> Void) {
-        self.download(sha1Hash: sha1Hash) { track in
-            if let track = track as? AudioTrack {
-                // mutate the catalog (in memory AND the database) on the main
-                // actor only, serialized with the reconcile scan's apply step —
-                // which also checks keptDuringReconcile so its stale drop list
-                // can't delete this fresh row
-                Task { @MainActor in
-                    self.db?.upsert(track)
-                    if self.reconcilePending { self.keptDuringReconcile.insert(track.SHA1) }
-                    self.insertDownloaded(track)
-                    // a newly cached track re-tints its artist/album/song rows
-                    self.fetcher?.cacheDidChange()
-                    closure(true)
-                }
-            } else {
-                Log.w("couldn't download \(String(describing: track))")
-                closure(false)
-            }
+        guard let request = downloadRequest(forHash: sha1Hash) else {
+            closure(false)
+            return
+        }
+        Task { @MainActor [downloads] in
+            closure(await downloads.download(request))
+        }
+    }
+
+    public func keepLocal(sha1Hashes: [String]) -> Task<Void, Never> {
+        downloads.enqueue(sha1Hashes.compactMap { downloadRequest(forHash: $0) })
+    }
+
+    private func downloadRequest(forHash sha1Hash: String) -> TrackDownloads.Request? {
+        guard let (found, url) = trackFinder?.track(forHash: sha1Hash),
+              let track = found as? AudioTrack,
+              let destination = cacheDirURL(forFilename: track.SHA1, withExtention: "mp3")
+        else {
+            Log.i("no track for hash \(sha1Hash)")
+            return nil
+        }
+        return TrackDownloads.Request(track: track, url: url,
+                                      destination: destination,
+                                      databaseURL: databaseURL)
+    }
+
+    // A download finished (maybe one an earlier client asked for). Mutate the
+    // catalog (in memory AND the database) on the main actor only, serialized
+    // with the reconcile scan's apply step — which also checks
+    // keptDuringReconcile so its stale drop list can't delete this fresh row.
+    @MainActor
+    func record(_ track: AudioTrack) {
+        db?.upsert(track)
+        if reconcilePending { keptDuringReconcile.insert(track.SHA1) }
+        insertDownloaded(track)
+        guard let fetcher else { return }
+        if fetcher.useLocalContentOnly {
+            // the UI lists the local catalog, which just grew
+            fetcher.refreshTracks()
+        } else {
+            // a newly cached track re-tints its artist/album/song rows
+            fetcher.cacheDidChange()
         }
     }
 
@@ -441,7 +422,7 @@ public class LocalTracks: LocalCache, LocalTrackType, @unchecked Sendable {
            // wedges the doghouse queue. The reconcile scan prunes such rows
            // asynchronously, so until it lands this sniff (a 3-byte read) is
            // what makes them fall through to the server stream URL instead.
-           self.isLikelyAudioFile(atPath: url.path)
+           Self.isLikelyAudioFile(atPath: url.path)
         {
             return (track, url)
         }

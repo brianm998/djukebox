@@ -42,6 +42,7 @@ public class HistoryFetcher: ObservableObject {
 
     var recentHistoryDurationSeconds: Double = 30*60*12 { // 60 minutes
         didSet(oldValue) {
+            self.updateRecent()   // show what we already have right away
             self.lastUpdateTime = nil
             self.refresh()
         }
@@ -59,7 +60,11 @@ public class HistoryFetcher: ObservableObject {
     // weak: the local player (owned by TrackFetcher) holds this object strongly
     weak var trackFetcher: TrackFetcher?
     
+    // when the last successful fetch from the server was started; nil means
+    // the next one asks for the whole history
     var lastUpdateTime: Date?
+    // the latest fetch; each one waits for the one before it
+    private(set) var refreshTask: Task<Void, Never>?
 
     // plays/skips made here that the server hasn't accepted yet
     let pendingHistory: LocalDatabase?
@@ -70,6 +75,7 @@ public class HistoryFetcher: ObservableObject {
         self.server = server
         self.trackFetcher = trackFetcher
         self.pendingHistory = pendingHistory
+        trackFetcher.onCatalogUpdate = { [weak self] in self?.updateRecent() }
         refresh()
     }
 
@@ -83,6 +89,19 @@ public class HistoryFetcher: ObservableObject {
             || pendingHistory?.hasPendingHistory(sha1: hash, fullyPlayed: false) == true
     }
     
+    /// The time of the latest play or skip of every track that has one,
+    /// including those not yet uploaded.
+    func lastHeard() -> [String: Double] {
+        var latest = pendingHistory?.latestPendingHistoryTimes() ?? [:]
+        for events in [all.plays, all.skips] {
+            for (hash, times) in events {
+                guard let time = times.max() else { continue }
+                latest[hash] = max(latest[hash] ?? time, time)
+            }
+        }
+        return latest
+    }
+
     func updateRecent() {
         let previousHistoryDate = Date(timeIntervalSinceNow: -self.recentHistoryDurationSeconds)
         let recent = self.all.recentHistory(startingAt: previousHistoryDate)
@@ -116,8 +135,9 @@ public class HistoryFetcher: ObservableObject {
     // that used to run every second. Merge (not replace): the socket only carries
     // recent deltas; the full history was loaded once by refresh() at init.
     public func ingest(_ history: PlayingHistory) {
+        // lastUpdateTime stays: the socket only carries recent events, so after
+        // a gap the next refresh() still has to ask for everything since then
         self.all = self.all.merge(with: history)
-        self.lastUpdateTime = Date()
         self.updateRecent()
     }
 
@@ -135,31 +155,27 @@ public class HistoryFetcher: ObservableObject {
         // Offline / local-only: there is no server history to fetch, so don't
         // fire a request that can only fail and log noise at startup.
         guard server.hasServer else { return }
-        if let lastUpdateTime = self.lastUpdateTime {
-            let historyOverlapDuration: Double = 300
-            let since = Int(lastUpdateTime.timeIntervalSince1970 - historyOverlapDuration)
-            Task {
-                do {
-                    let history = try await server.listHistory(since: since)
-                    self.all = self.all.merge(with: history)
-                    self.updateRecent()
-                } catch {
-                    Log.w("could not refresh history: \(error)")
+        refreshTask = Task { [previous = refreshTask] in
+            // one at a time, so this asks from where the previous one got to
+            // (or for everything, if that was the first one and it failed)
+            await previous?.value
+            let started = Date()
+            do {
+                let history: PlayingHistory
+                if let lastUpdateTime = self.lastUpdateTime {
+                    let historyOverlapDuration: Double = 300
+                    let since = Int(lastUpdateTime.timeIntervalSince1970 - historyOverlapDuration)
+                    history = try await server.listHistory(since: since)
+                } else {
+                    history = try await server.listHistory()
                 }
-            }
-        } else {
-            Task {
-                do {
-                    let history = try await server.listHistory()
-                    // merge (not replace): a socket delta may have already
-                    // landed before this initial full fetch completes
-                    self.all = self.all.merge(with: history)
-                    self.updateRecent()
-                } catch {
-                    Log.w("could not refresh history: \(error)")
-                }
+                // merge (not replace): a socket delta may have already landed
+                self.all = self.all.merge(with: history)
+                self.lastUpdateTime = started
+                self.updateRecent()
+            } catch {
+                Log.w("could not refresh history: \(error)")
             }
         }
-        self.lastUpdateTime = Date()
     }
 }
