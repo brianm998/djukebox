@@ -1,5 +1,11 @@
 import Foundation
+import Network
 import DJukeboxCommon
+#if os(iOS)
+import UIKit
+#elseif os(macOS)
+import AppKit
+#endif
 
 // One frame off the server's /stream WebSocket. Exactly one payload is set,
 // selected by `type`. Mirrors the server's StreamFrame. Public: the owner
@@ -44,6 +50,11 @@ public actor ServerStreamSocket {
     // the underlying WebSocket task.
     private var readLoopTask: Task<Void, Never>?
 
+    // Watch for reasons not to sit out the backoff delay; live while connected.
+    private var foregroundTask: Task<Void, Never>?
+    private var pathTask: Task<Void, Never>?
+    private var networkAvailable = true
+
     // Frames are delivered here; the owner (Client) consumes them with
     // `for await`. A "drop the meter to rest" frame (levels: .unavailable) is
     // pushed on disconnect/failure, replacing the old direct onLevels? call.
@@ -77,11 +88,17 @@ public actor ServerStreamSocket {
         shouldConnect = true
         retryDelay = Self.initialRetryDelay
         openIfNeeded()
+        watchForeground()
+        watchNetwork()
     }
 
     // Close the connection and stop reconnecting.
     public func disconnect() {
         shouldConnect = false
+        foregroundTask?.cancel()
+        foregroundTask = nil
+        pathTask?.cancel()
+        pathTask = nil
         readLoopTask?.cancel()
         readLoopTask = nil
         task?.cancel(with: .goingAway, reason: nil)
@@ -89,7 +106,63 @@ public actor ServerStreamSocket {
         continuation.yield(unavailableFrame)
     }
 
+    // Connect now with a fresh backoff instead of waiting out the delay. A socket
+    // that looks open is kept unless `replacingOpenSocket`: after a suspension or
+    // a network change it may be dead without having noticed yet.
+    private func reconnectNow(replacingOpenSocket: Bool) {
+        guard shouldConnect else { return }
+        retryDelay = Self.initialRetryDelay
+        guard replacingOpenSocket || task == nil else { return }
+        readLoopTask?.cancel()
+        task?.cancel(with: .goingAway, reason: nil)
+        task = nil
+        openIfNeeded()
+    }
+
+    // iOS suspends a backgrounded app, so its socket is replaced on the way back.
+    // A mac app keeps running: activating it only cuts a pending delay short.
+    private func watchForeground() {
+#if os(iOS)
+        let name = UIApplication.willEnterForegroundNotification
+        let replace = true
+#elseif os(macOS)
+        let name = NSApplication.didBecomeActiveNotification
+        let replace = false
+#endif
+        // subscribed here, not inside the task, so no post can slip past
+        let posts = NotificationCenter.default.notifications(named: name).map { _ in }
+        foregroundTask = Task { [weak self] in
+            for await _ in posts {
+                await self?.reconnectNow(replacingOpenSocket: replace)
+            }
+        }
+    }
+
+    private func watchNetwork() {
+        networkAvailable = true
+        let monitor = NWPathMonitor()
+        let updates = AsyncStream<Bool> { updates in
+            monitor.pathUpdateHandler = { updates.yield($0.status == .satisfied) }
+            updates.onTermination = { _ in monitor.cancel() }
+            monitor.start(queue: .global(qos: .utility))
+        }
+        pathTask = Task { [weak self] in
+            for await available in updates {
+                await self?.networkChanged(available: available)
+            }
+        }
+    }
+
+    // Internal for tests.
+    func networkChanged(available: Bool) {
+        let returned = available && !networkAvailable
+        networkAvailable = available
+        if returned { reconnectNow(replacingOpenSocket: true) }
+    }
+
     deinit {
+        foregroundTask?.cancel()
+        pathTask?.cancel()
         continuation.finish()
     }
 

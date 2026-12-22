@@ -1,6 +1,12 @@
 import Vapor
+import NIOCore
 import DJukeboxCommon
 import Foundation
+
+// How often /stream pings its client; one that hasn't answered by the next ping
+// is closed, so a dead or suspended peer lasts at most twice this.
+// nonisolated(unsafe) var: only so tests can shorten it.
+nonisolated(unsafe) var streamPingInterval: TimeAmount = .seconds(30)
 
 // F32: many route handlers call straight into JukeboxDatabase (synchronous
 // SQLite via a private serial DispatchQueue, see JukeboxDatabase.swift) or do
@@ -489,6 +495,7 @@ func playerRoutes(_ protected: any RoutesBuilder) throws {
             _ = ws.close(code: .policyViolation)
             return
         }
+        ws.pingInterval = streamPingInterval
         let session = StreamSession(ws: ws)
         session.start()
         // retains `session` until the socket closes, then tears down its timer

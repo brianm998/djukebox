@@ -1,5 +1,7 @@
 @testable import App
 import XCTVapor
+import NIOCore
+import NIOPosix
 import DJukeboxCommon
 
 // Keep every test that touches server state in this one class: its class-level
@@ -172,6 +174,67 @@ final class AppTests: XCTestCase {
             XCTAssertEqual(claim.outcome, "paired")
             XCTAssertNotNil(claim.token)
         }
+    }
+
+    // MARK: - /stream
+
+    // A raw TCP client upgrades to a WebSocket and then never says another
+    // word, like a phone that left the WiFi: the server must hang up on it.
+    func testStreamClosesAPeerThatStopsAnswering() async throws {
+        let interval = streamPingInterval
+        streamPingInterval = .milliseconds(200)
+        defer { streamPingInterval = interval }
+
+        let app = try await Application.make(.testing)
+        do {
+            audioPlayer = FakeAudioPlayer()
+            try configure(app)
+            app.http.server.configuration.hostname = "127.0.0.1"
+            app.http.server.configuration.port = 0
+            try await app.startup()
+            let port = try XCTUnwrap(app.http.server.shared.localAddress?.port)
+
+            let peer = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+              .connect(host: "127.0.0.1", port: port).get()
+            let upgrade = [
+                "GET /stream HTTP/1.1", "Host: 127.0.0.1",
+                "Connection: Upgrade", "Upgrade: websocket",
+                "Sec-WebSocket-Version: 13",
+                "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==", "", "",
+            ].joined(separator: "\r\n")
+            try await peer.writeAndFlush(ByteBuffer(string: upgrade)).get()
+
+            let closed = XCTestExpectation(description: "server closed the silent peer")
+            peer.closeFuture.whenComplete { _ in closed.fulfill() }
+            let result = await XCTWaiter.fulfillment(of: [closed], timeout: 5)
+            XCTAssertEqual(result, .completed)
+            try? await peer.close().get()
+        } catch {
+            try? await app.asyncShutdown()
+            throw error
+        }
+        try await app.asyncShutdown()
+    }
+
+    // While a meter frame is unsent (a slow reader), later ones are dropped.
+    func testOnlyOneMeterFrameIsEverUnsent() throws {
+        let loop = MultiThreadedEventLoopGroup.singleton.any()
+        let gate = UnsentFrameGate()
+        var writes: [EventLoopPromise<Void>] = []
+
+        XCTAssertTrue(gate.send(on: loop) { writes.append($0) })
+        XCTAssertFalse(gate.send(on: loop) { writes.append($0) })
+        XCTAssertEqual(writes.count, 1)
+
+        writes[0].succeed(())
+        try writes[0].futureResult.wait()
+        XCTAssertTrue(gate.send(on: loop) { writes.append($0) })
+
+        // a failed write (socket gone) frees the gate too
+        writes[1].fail(ChannelError.ioOnClosedChannel)
+        XCTAssertThrowsError(try writes[1].futureResult.wait())
+        XCTAssertTrue(gate.send(on: loop) { writes.append($0) })
+        writes[2].succeed(())
     }
 
     // MARK: - startup
