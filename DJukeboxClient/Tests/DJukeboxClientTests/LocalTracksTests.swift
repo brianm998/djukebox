@@ -40,6 +40,6 @@ struct LocalTracksTests {
 
     // a directory opens for reading but every read of it fails
     @Test func aFailedReadIsNotAudio() {
-        #expect(!makeStore().isLikelyAudioFile(atPath: FileManager.default.temporaryDirectory.path))
+        #expect(!LocalTracks.isLikelyAudioFile(atPath: FileManager.default.temporaryDirectory.path))
     }
 }

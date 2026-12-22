@@ -66,14 +66,11 @@ private struct FakeHistoryWriter: HistoryWriterType {
 
         let result = player.move(track: FakeTrack(SHA1: "b"), fromIndex: 0, toIndex: 2)
 
-        withKnownIssue("move ignores the track check, see #1311") {
-            #expect(!result)
-            #expect(player.trackQueue == ["a", "b", "c"])
-        }
+        #expect(!result)
+        #expect(player.trackQueue == ["a", "b", "c"])
     }
 
-    @Test(.disabled("traps: MacAudioPlayer.move guard is dead code, #1311"))
-    func rejectsNegativeFromIndex() {
+    @Test func rejectsNegativeFromIndex() {
         let player = makePlayer(queue: ["a", "b", "c"])
 
         let result = player.move(track: FakeTrack(SHA1: "a"), fromIndex: -1, toIndex: 0)
@@ -82,8 +79,7 @@ private struct FakeHistoryWriter: HistoryWriterType {
         #expect(player.trackQueue == ["a", "b", "c"])
     }
 
-    @Test(.disabled("traps: MacAudioPlayer.move guard is dead code, #1311"))
-    func rejectsFromIndexPastTheEnd() {
+    @Test func rejectsFromIndexPastTheEnd() {
         let player = makePlayer(queue: ["a", "b", "c"])
 
         let result = player.move(track: FakeTrack(SHA1: "a"), fromIndex: 3, toIndex: 0)
@@ -92,8 +88,7 @@ private struct FakeHistoryWriter: HistoryWriterType {
         #expect(player.trackQueue == ["a", "b", "c"])
     }
 
-    @Test(.disabled("traps: MacAudioPlayer.move guard is dead code, #1311"))
-    func rejectsNegativeToIndex() {
+    @Test func rejectsNegativeToIndex() {
         let player = makePlayer(queue: ["a", "b", "c"])
 
         let result = player.move(track: FakeTrack(SHA1: "a"), fromIndex: 0, toIndex: -1)
@@ -102,13 +97,51 @@ private struct FakeHistoryWriter: HistoryWriterType {
         #expect(player.trackQueue == ["a", "b", "c"])
     }
 
-    @Test(.disabled("traps: MacAudioPlayer.move guard is dead code, #1311"))
-    func rejectsToIndexPastTheEnd() {
+    @Test func rejectsToIndexPastTheEnd() {
         let player = makePlayer(queue: ["a", "b", "c"])
 
         let result = player.move(track: FakeTrack(SHA1: "a"), fromIndex: 0, toIndex: 3)
 
         #expect(!result)
         #expect(player.trackQueue == ["a", "b", "c"])
+    }
+
+    @Test func rejectsMoveInAnEmptyQueue() {
+        let player = makePlayer(queue: [])
+
+        #expect(!player.move(track: FakeTrack(SHA1: "a"), fromIndex: 0, toIndex: 0))
+        #expect(player.trackQueue == [])
+    }
+}
+
+@Suite struct MacAudioPlayerIdleTests {
+    private func makePlayer() -> MacAudioPlayer {
+        MacAudioPlayer(trackFinder: FakeTrackFinder(), historyWriter: FakeHistoryWriter())
+    }
+
+    // An Objective-C exception from the engine would abort the test process.
+    @Test func resumeBeforeAnythingHasPlayedDoesNothing() {
+        let player = makePlayer()
+        player.pause()
+
+        player.resume()
+        player.dispatchQueue.sync {}
+
+        #expect(!player.isPaused)
+        #expect(!player.isPlaying)
+        #expect(player.playingTrack == nil)
+    }
+
+    @Test func unresolvableTracksAreDroppedWithoutStickingAsPlaying() {
+        let player = makePlayer()
+
+        player.play(sha1Hash: "gone")
+        player.play(sha1Hash: "also gone")
+        // each drop queues the next pass behind the blocks already waiting
+        for _ in 0..<3 { player.dispatchQueue.sync {} }
+
+        #expect(!player.isPlaying)
+        #expect(player.trackQueue == [])
+        #expect(player.playingTrack == nil)
     }
 }

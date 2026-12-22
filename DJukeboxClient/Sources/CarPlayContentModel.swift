@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import DJukeboxCommon
 
 // Platform-neutral content for the CarPlay screens (no `import CarPlay`, so it
@@ -172,11 +173,14 @@ public final class CarPlayContentModel {
         fetcher.tracks(forArtist: artist, album: album).filter { fetcher.cachedTrackSHA1s.contains($0.SHA1) }
     }
 
-    private func downloadedArtists(_ fetcher: TrackFetcher) -> [String] {
-        let names = Set(fetcher.artists.map(\.Artist))
-        return names.filter { artist in
-            fetcher.tracks(forArtist: artist).contains { fetcher.cachedTrackSHA1s.contains($0.SHA1) }
-        }.sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
+    // Unsorted: one pass over the tracks, not one scan per artist.
+    private func downloadedArtists(_ fetcher: TrackFetcher) -> Set<String> {
+        let cached = fetcher.cachedTrackSHA1s
+        var downloaded = Set<String>()
+        for track in fetcher.allTracks where cached.contains(track.SHA1) {
+            downloaded.insert(track.Artist)
+        }
+        return downloaded.intersection(fetcher.artists.map(\.Artist))
     }
 
     static func letter(for name: String) -> String {
@@ -208,7 +212,9 @@ public final class CarPlayContentModel {
     private func artistsScreen(letter: String) -> CarPlayScreen {
         let (maybe, empty) = libraryGuard(letter)
         guard let fetcher = maybe else { return empty! }
-        let artists = downloadedArtists(fetcher).filter { Self.letter(for: $0) == letter }
+        let artists = downloadedArtists(fetcher)
+            .filter { Self.letter(for: $0) == letter }
+            .sorted { $0.localizedCaseInsensitiveCompare($1) == .orderedAscending }
         let rows = artists.map { CarPlayRow(title: $0, subtitle: nil, action: .open(.albums(artist: $0))) }
         return screen(title: letter, rows: rows, emptyMessage: Self.noDownloadsMessage)
     }
@@ -309,5 +315,100 @@ public final class CarPlayContentModel {
             Log.w("carplay action failed: \(error)")
             return false
         }
+    }
+}
+
+// The CarPlay lists that are kept up to date (pushed screens are built once).
+public enum CarPlayList: Hashable, Sendable {
+    case queue, upNext, library, actions
+}
+
+// Decides when a CarPlay list needs updating. The track fetcher publishes several
+// times a second during local playback, so changes are coalesced, a list is only
+// updated when its screen differs from the one shown, and the library is only
+// rebuilt when the catalog or the downloads change.
+@MainActor
+public final class CarPlayRefresher {
+    private let model: CarPlayContentModel
+    private let delay: Duration
+    private let apply: @MainActor (CarPlayList, CarPlayScreen) -> Void
+    private var shown: [CarPlayList: CarPlayScreen] = [:]
+    private var subscriptions: Set<AnyCancellable> = []
+    private var libraryStale = true
+    private(set) var libraryBuilds = 0
+    // the scheduled refresh, if any
+    private(set) var pending: Task<Void, Never>?
+
+    public init(model: CarPlayContentModel, delay: Duration = .milliseconds(500),
+                apply: @escaping @MainActor (CarPlayList, CarPlayScreen) -> Void) {
+        self.model = model
+        self.delay = delay
+        self.apply = apply
+    }
+
+    public func attach(trackFetcher: TrackFetcher?) {
+        stopObserving()
+        model.trackFetcher = trackFetcher
+        libraryStale = true
+        if let trackFetcher {
+            // these publish before the value changes, so only take note here
+            // and read the values in the scheduled refresh
+            trackFetcher.objectWillChange
+                .sink { [weak self] _ in MainActor.assumeIsolated { self?.scheduleRefresh() } }
+                .store(in: &subscriptions)
+            // a catalog reload always publishes the artists
+            trackFetcher.$artists
+                .sink { [weak self] _ in MainActor.assumeIsolated { self?.libraryStale = true } }
+                .store(in: &subscriptions)
+            trackFetcher.$cachedTrackSHA1s
+                .removeDuplicates()
+                .sink { [weak self] _ in MainActor.assumeIsolated { self?.libraryStale = true } }
+                .store(in: &subscriptions)
+        }
+        refresh()
+    }
+
+    public func detach() {
+        stopObserving()
+        model.trackFetcher = nil
+    }
+
+    // The list was replaced by an empty one, so its next screen must be applied.
+    public func forget(_ list: CarPlayList) {
+        shown[list] = nil
+    }
+
+    public func refresh() {
+        show(model.screen(for: .actions), on: .actions)
+        let queue = model.queueScreen()
+        show(queue, on: .queue)
+        show(queue, on: .upNext)
+        if libraryStale {
+            libraryStale = false
+            libraryBuilds += 1
+            show(model.screen(for: .letters), on: .library)
+        }
+    }
+
+    private func scheduleRefresh() {
+        guard pending == nil else { return }
+        pending = Task { [weak self, delay] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self else { return }
+            self.pending = nil
+            self.refresh()
+        }
+    }
+
+    private func stopObserving() {
+        subscriptions = []
+        pending?.cancel()
+        pending = nil
+    }
+
+    private func show(_ screen: CarPlayScreen, on list: CarPlayList) {
+        guard shown[list] != screen else { return }
+        shown[list] = screen
+        apply(list, screen)
     }
 }
