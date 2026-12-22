@@ -21,9 +21,17 @@ public struct PlayingQueueView: View {
         .djListChrome()
     }
 
-    private func move(source: IndexSet, destination: Int) {
-        let startIndex = source.sorted()[0]
+    func move(source: IndexSet, destination: Int) {
         let endIndex = destination
+        let count = trackFetcher.pendingTracks.count
+        // the queue can shrink while a row is being dragged
+        guard let startIndex = source.min(),
+              startIndex < count,
+              endIndex <= count
+        else {
+            Log.w("ignoring stale move of \(Array(source)) to \(destination) with \(count) pending tracks")
+            return
+        }
         let trackToMove = trackFetcher.pendingTracks[startIndex]
         if startIndex < endIndex {
             let positionsAhead = endIndex-startIndex-1

@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import SwiftUI
 import DJukeboxCommon
@@ -51,9 +52,25 @@ public enum CatalogLoadState: Equatable, Sendable {
 // LocalTracks) hold `catalog` directly instead of holding TrackFetcher.
 @MainActor
 public class TrackFetcher: ObservableObject {
-    var allTracks: [AudioTrack] = []
+    // Set on a window's browse fetcher (init(browsing:)), which keeps only its own
+    // artist/album/track selection: the catalog, the local cache, the player and
+    // the offline flag are all this other fetcher's. Nil on the app's own.
+    private let source: TrackFetcher?
+    private var sourceSubscriptions: Set<AnyCancellable> = []
+    // sent once a (re)loaded catalog is in place
+    private let catalogDidUpdate = PassthroughSubject<Void, Never>()
 
-    var trackMap: [String:AudioTrack] = [:]
+    var allTracks: [AudioTrack] {
+        get { source?.allTracks ?? ownAllTracks }
+        set { ownAllTracks = newValue }
+    }
+    private var ownAllTracks: [AudioTrack] = []
+
+    var trackMap: [String:AudioTrack] {
+        get { source?.trackMap ?? ownTrackMap }
+        set { ownTrackMap = newValue }
+    }
+    private var ownTrackMap: [String:AudioTrack] = [:]
 
     // The non-isolated TrackFinderType surface; see TrackCatalog.swift. Kept in
     // sync with trackMap/localTracks below so non-isolated consumers (which hold
@@ -64,21 +81,34 @@ public class TrackFetcher: ObservableObject {
     public var downloadedTracks: [AudioTrack] { localTracks?.downloadedTracks ?? [] }
 
     var localTracks: LocalTrackType? {
-        didSet { catalog.setLocalTracks(localTracks) }
+        get { source?.localTracks ?? ownLocalTracks }
+        set {
+            ownLocalTracks = newValue
+            catalog.setLocalTracks(newValue)
+        }
     }
+    private var ownLocalTracks: LocalTrackType?
 
     // turn on to not use streaming for tracks (offline mode)
-    public var useLocalContentOnly = false {
-        didSet(oldValue) {
-            // not @Published (can't combine a wrapper with didSet), so nudge
-            // observers directly — the offline/local UI keys off this flag
+    public var useLocalContentOnly: Bool {
+        get { source?.useLocalContentOnly ?? ownUseLocalContentOnly }
+        set {
+            if let source {
+                source.useLocalContentOnly = newValue
+                return
+            }
+            let oldValue = ownUseLocalContentOnly
+            ownUseLocalContentOnly = newValue
+            // not @Published (it's computed), so nudge observers directly — the
+            // offline/local UI keys off this flag
             objectWillChange.send()
             refreshTracks()
-            if oldValue != useLocalContentOnly {
-                onLocalContentOnlyChange?(useLocalContentOnly)
+            if oldValue != newValue {
+                onLocalContentOnlyChange?(newValue)
             }
         }
     }
+    private var ownUseLocalContentOnly = false
 
     // called when useLocalContentOnly actually changes; the owning Client uses
     // it to close the /stream socket while offline and reopen it afterwards
@@ -301,11 +331,51 @@ public class TrackFetcher: ObservableObject {
     }
 
     public init(withServer server: ServerType) {
+        self.source = nil
         self.server = server
         self.catalog = TrackCatalog(serverURL: server.url, authHeaderValue: server.authHeaderValue)
         self.albumTitle = "Albums"
         self.trackTitle = "Songs"
         self.audioPlayer = ViewObservableAudioPlayer()
+    }
+
+    // A fetcher for one window's browse panels, following `source` (see there).
+    init(browsing source: TrackFetcher) {
+        self.source = source
+        self.server = source.server
+        self.catalog = source.catalog
+        self.albumTitle = "Albums"
+        self.trackTitle = "Songs"
+        // the same object, so a click always reaches the current queue's player
+        self.audioPlayer = source.audioPlayer
+
+        // each of these delivers the current value right away, then every change
+        source.$queueType
+            .sink { [weak self] in self?.queueType = $0 }
+            .store(in: &sourceSubscriptions)
+        source.$artistCacheStatus
+            .sink { [weak self] in self?.artistCacheStatus = $0 }
+            .store(in: &sourceSubscriptions)
+        source.$albumCacheStatus
+            .sink { [weak self] in self?.albumCacheStatus = $0 }
+            .store(in: &sourceSubscriptions)
+        source.$cachedTrackSHA1s
+            .sink { [weak self] in self?.cachedTrackSHA1s = $0 }
+            .store(in: &sourceSubscriptions)
+        source.$loadState
+            .sink { [weak self] in self?.loadState = $0 }
+            .store(in: &sourceSubscriptions)
+        source.catalogDidUpdate
+            .sink { [weak self] in self?.adoptCatalog() }
+            .store(in: &sourceSubscriptions)
+        adoptCatalog()
+    }
+
+    // the source's catalog changed: redraw this window's selection from it
+    private func adoptCatalog() {
+        guard let source else { return }
+        self.artists = source.artists
+        self.reapplyBrowseColumns()
     }
 
     public func add(queueType: PlayingQueueType, withPlayer player: AsyncAudioPlayerType) {
@@ -377,6 +447,7 @@ public class TrackFetcher: ObservableObject {
         self.reapplyBrowseColumns()
         self.recomputeCacheStatus()
         self.maybeDoInitialSetup()
+        self.catalogDidUpdate.send()
         self.onCatalogUpdate?()
     }
 
@@ -402,6 +473,10 @@ public class TrackFetcher: ObservableObject {
     }
     
     public func refreshTracks() {
+        if let source {
+            source.refreshTracks()
+            return
+        }
         // whatever was being loaded before is out of date: the mode may have
         // changed, and a late server answer must not replace the offline list
         cancelLoading()
@@ -508,6 +583,11 @@ public class TrackFetcher: ObservableObject {
     }
     
     public func refreshQueue() {
+        // the queue on screen belongs to the source, not to a browse window
+        if let source {
+            source.refreshQueue()
+            return
+        }
         Task {
             do {
                 if let queue = try await audioPlayer.player?.listPlayingQueue() {
