@@ -125,6 +125,116 @@ final class AppTests: XCTestCase {
         return try res.content.decode(MasterVolume.self).decibels
     }
 
+    /// Writes a sidecar and audio file for a new track into a fresh directory.
+    private func makeTrackDirectory(_ hashes: [String], duration: String? = nil) throws -> URL {
+        let dir = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+          .appendingPathComponent("djukebox-discover-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        for hash in hashes {
+            var sidecar = ["Artist": "Queen", "Band": "Queen", "Title": hash,
+                           "Filename": "\(hash).mp3", "SHA1": hash]
+            sidecar["Duration"] = duration
+            try JSONEncoder().encode(sidecar).write(to: dir.appendingPathComponent("\(hash).json"))
+            try Data().write(to: dir.appendingPathComponent("\(hash).mp3"))
+        }
+        return dir
+    }
+
+    private func discover(_ tester: any XCTApplicationTester,
+                          _ dir: URL, token: String) async throws
+    {
+        var headers = HTTPHeaders()
+        headers.add(name: "Authorization", value: token)
+        headers.add(name: "Path", value: dir.path)
+        try await tester.test(.GET, "discover", headers: headers) { res async throws in
+            XCTAssertEqual(res.status, .ok)
+        }
+    }
+
+    // MARK: - catalog
+
+    func testTracksAreEncodedOnceAndMatchingETagIs304() async throws {
+        try await withApp { tester, _ in
+            let token = try await self.pairedToken(tester)
+            let first = try await self.send(tester, .GET, "tracks", token: token)
+            XCTAssertEqual(first.status, .ok)
+            let etag = try XCTUnwrap(first.headers.first(name: .eTag))
+            let encodes = catalogCache.encodeCount
+
+            let second = try await self.send(tester, .GET, "tracks", token: token)
+            XCTAssertEqual(second.status, .ok)
+            XCTAssertEqual(second.body.string, first.body.string)
+            XCTAssertEqual(catalogCache.encodeCount, encodes)
+
+            for value in [etag, "W/\(etag)", "\"other\", \(etag)"] {
+                var headers = HTTPHeaders()
+                headers.add(name: "Authorization", value: token)
+                headers.add(name: .ifNoneMatch, value: value)
+                try await tester.test(.GET, "tracks", headers: headers) { res async throws in
+                    XCTAssertEqual(res.status, .notModified)
+                    XCTAssertEqual(res.body.readableBytes, 0)
+                }
+            }
+            XCTAssertEqual(catalogCache.encodeCount, encodes)
+        }
+    }
+
+    func testNewTrackAppearsAfterRescan() async throws {
+        let added = String(repeating: "d", count: 40)
+        let dir = try makeTrackDirectory([added])
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        try await withApp { tester, _ in
+            let token = try await self.pairedToken(tester)
+            let before = try await self.send(tester, .GET, "tracks", token: token)
+            let etag = try XCTUnwrap(before.headers.first(name: .eTag))
+            XCTAssertFalse(try before.content.decode([AudioTrack].self).contains { $0.SHA1 == added })
+
+            try await self.discover(tester, dir, token: token)
+
+            var headers = HTTPHeaders()
+            headers.add(name: "Authorization", value: token)
+            headers.add(name: .ifNoneMatch, value: etag)
+            try await tester.test(.GET, "tracks", headers: headers) { res async throws in
+                XCTAssertEqual(res.status, .ok)
+                XCTAssertNotEqual(res.headers.first(name: .eTag), etag)
+                XCTAssertTrue(try res.content.decode([AudioTrack].self).contains { $0.SHA1 == added })
+            }
+        }
+    }
+
+    // MARK: - playuntil
+
+    func testPlayUntilNonFiniteTimeIsBadRequest() async throws {
+        try await withApp { tester, player in
+            let token = try await self.pairedToken(tester)
+            for time in ["inf", "-inf", "nan", "soon"] {
+                let res = try await self.send(tester, .GET, "playuntil/\(time)", token: token)
+                XCTAssertEqual(res.status, .badRequest, time)
+            }
+            XCTAssertEqual(player.trackQueue, [])
+        }
+    }
+
+    // two 13 hour tracks, so only one fits inside the 24 hour horizon
+    func testPlayUntilDistantTimeIsCapped() async throws {
+        let long = [String(repeating: "e", count: 40), String(repeating: "f", count: 40)]
+        let dir = try makeTrackDirectory(long, duration: "13:00:00 (approx)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        try await withApp { tester, player in
+            let token = try await self.pairedToken(tester)
+            try await self.discover(tester, dir, token: token)
+            let res = try await self.send(tester, .GET, "playuntil/1e300", token: token)
+            XCTAssertEqual(res.status, .ok)
+            XCTAssertEqual(player.trackQueue.count, 1)
+
+            // what is already queued counts, and is not queued twice
+            _ = try await self.send(tester, .GET, "playuntil/1e300", token: token)
+            XCTAssertEqual(player.trackQueue.count, 1)
+        }
+    }
+
     // MARK: - loopback
 
     // Real routes, exercised over a real loopback TCP connection so
@@ -339,6 +449,16 @@ final class AppTests: XCTestCase {
         }
     }
 
+    func testOutOfRangeMoveIsBadRequestAndLeavesQueue() async throws {
+        try await withQueue { tester, player, token in
+            for indexes in ["-1/0", "3/0", "0/-1", "0/3", "1/2"] {
+                let res = try await self.send(tester, .GET, "move/\(self.trackA)/\(indexes)", token: token)
+                XCTAssertEqual(res.status, .badRequest, indexes)
+            }
+            XCTAssertEqual(player.trackQueue, [self.trackA, self.trackB, self.trackC])
+        }
+    }
+
     func testStopClearsQueue() async throws {
         try await withQueue { tester, _, token in
             let stop = try await self.send(tester, .GET, "stop", token: token)
@@ -460,6 +580,25 @@ final class AppTests: XCTestCase {
         }
     }
 
+    // The only test that gives A, B and C a history.
+    func testNewRandomWithEverythingPlayedQueuesTheLeastRecentlyPlayed() async throws {
+        try await withApp { tester, player in
+            let token = try await self.pairedToken(tester)
+            App.history.recordPlay(of: self.trackA, at: 300.0)
+            App.history.recordSkip(of: self.trackB, at: 100.0)
+            App.history.recordPlay(of: self.trackC, at: 200.0)
+
+            for path in ["newrand", "newrand/Queen", "newrand"] {
+                let res = try await self.send(tester, .GET, path, token: token)
+                XCTAssertEqual(res.status, .ok)
+            }
+            XCTAssertEqual(player.trackQueue, [self.trackB, self.trackC, self.trackA])
+
+            let none = try await self.send(tester, .GET, "newrand", token: token)
+            XCTAssertEqual(none.status, .notFound)
+        }
+    }
+
     func testPostedSkipIsRecordedAsSkip() async throws {
         try await withApp { tester, _ in
             let token = try await self.pairedToken(tester)
@@ -475,6 +614,77 @@ final class AppTests: XCTestCase {
             XCTAssertNil(since.plays[hash])
             XCTAssertEqual(try jukeboxDatabase.loadHistory().skips[hash], [Double(time)])
         }
+    }
+
+    func testRepeatedPostCountsOnce() async throws {
+        try await withApp { tester, _ in
+            let token = try await self.pairedToken(tester)
+            let hash = UUID().uuidString
+            let time = 1_700_000_200
+            let version = App.history.version
+            for fullyPlayed in [true, true, false, false] {
+                let post = try await self.send(tester, .POST, "history", token: token,
+                                               body: HistoryEntry(hash: hash, time: time,
+                                                                  fullyPlayed: fullyPlayed))
+                XCTAssertEqual(post.status, .ok)
+            }
+
+            let all = try await self.history(tester, "history", token: token)
+            XCTAssertEqual(all.plays[hash], [Double(time)])
+            XCTAssertEqual(all.skips[hash], [Double(time)])
+            XCTAssertEqual(App.history.version, version + 2)
+        }
+    }
+
+    /// One client listens on /stream while another uploads a play made hours ago.
+    /// Real TCP from 127.0.0.1, so neither needs a token.
+    func testOldUploadedPlayIsPushedToStream() async throws {
+        let app = try await Application.make(.testing)
+        do {
+            audioPlayer = FakeAudioPlayer()
+            try configure(app)
+            try await app.server.start(address: .hostname("127.0.0.1", port: 0))
+            let port = try XCTUnwrap(app.http.server.shared.localAddress?.port)
+
+            let (frames, continuation) = AsyncStream.makeStream(of: String.self)
+            try await WebSocket.connect(to: "ws://127.0.0.1:\(port)/stream",
+                                        on: app.eventLoopGroup) { ws in
+                ws.onText { _, text in continuation.yield(text) }
+            }
+            let timeout = Task {
+                try await Task.sleep(for: .seconds(10))
+                continuation.finish()
+            }
+            defer { timeout.cancel() }
+
+            let hash = UUID().uuidString
+            let time = Int(Date().timeIntervalSince1970) - 2 * 3600
+            var pushed: [Double]?
+            var posted = false
+            for await text in frames {
+                let frame = try JSONDecoder().decode(StreamFrame.self, from: Data(text.utf8))
+                guard let update = frame.history else { continue }
+                if !posted {
+                    // the seed frame: the session is now listening
+                    posted = true
+                    let res = try await app.client.post("http://127.0.0.1:\(port)/history") {
+                        try $0.content.encode(HistoryEntry(hash: hash, time: time,
+                                                           fullyPlayed: true))
+                    }
+                    XCTAssertEqual(res.status, .ok)
+                } else if let times = update.plays[hash] {
+                    pushed = times
+                    break
+                }
+            }
+            XCTAssertEqual(pushed, [Double(time)])
+        } catch {
+            await app.server.shutdown()
+            try? await app.asyncShutdown()
+            throw error
+        }
+        await app.server.shutdown()
+        try await app.asyncShutdown()
     }
 
     func testHistorySinceNonNumberIsNotFound() async throws {

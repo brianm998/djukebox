@@ -110,16 +110,14 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
         trackQueueLock.withLock { $0 = [] }
     }
 
+    // Both indexes must be inside the queue and `fromIndex` must hold `track`: the
+    // caller's list can be stale, since the queue advances underneath it.
     public func move(track: AudioTrackType, fromIndex: Int, toIndex: Int) -> Bool {
         trackQueueLock.withLock { queue in
-            if fromIndex < 0,
-               toIndex < 0,
-               fromIndex >= queue.count,
-               toIndex >= queue.count,
-               queue[fromIndex] != track.SHA1
-            {
-                return false
-            }
+            guard queue.indices.contains(fromIndex),
+                  queue.indices.contains(toIndex),
+                  queue[fromIndex] == track.SHA1
+            else { return false }
             queue.remove(at: fromIndex)
             queue.insert(track.SHA1, at: toIndex)
             return true
@@ -196,8 +194,18 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
     public func resume() {
         isPaused = false
         dispatchQueue.async { [weak self] in
-            guard let self else { return }
-            if !self.engine.isRunning { try? self.engine.start() }
+            // With no file loaded nothing is connected to the engine, and starting
+            // it raises an Objective-C exception that Swift cannot catch.
+            guard let self, self.audioFile != nil else { return }
+            if !self.engine.isRunning {
+                do {
+                    try self.engine.start()
+                } catch {
+                    // play() on a stopped engine raises too
+                    Log.e("couldn't start the audio engine: \(error)")
+                    return
+                }
+            }
             self.playerNode.play()
         }
     }
@@ -209,57 +217,60 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
             guard !queue.isEmpty else { return nil }
             return queue.removeFirst()
         }) else { return }
+        guard let (_, url) = trackFinder.track(forHash: nextTrackHash) else {
+            Log.e("no file for queued track \(nextTrackHash), dropping it")
+            dispatchQueue.async { [weak self] in self?.serviceQueue() }
+            return
+        }
         self.playingTrack = trackFinder.audioTrack(forHash: nextTrackHash)
 
         isPlaying = true
         do {
-            if let (_, url) = self.trackFinder.track(forHash: nextTrackHash) {
-                Log.d("about to play \(url)")
-                let file = try AVAudioFile(forReading: url)
+            Log.d("about to play \(url)")
+            let file = try AVAudioFile(forReading: url)
 
-                // resolve and apply this track's gain (track > album > artist).
-                // globalGain is in dB and clamped by AVAudioUnitEQ to -96...24.
-                let gainDB = volumeSource?.gainDecibels(forHash: nextTrackHash) ?? 0
-                eq.globalGain = Float(max(-96, min(24, gainDB)))
-                if gainDB != 0 { Log.d("applying \(gainDB) dB gain to \(nextTrackHash)") }
+            // resolve and apply this track's gain (track > album > artist).
+            // globalGain is in dB and clamped by AVAudioUnitEQ to -96...24.
+            let gainDB = volumeSource?.gainDecibels(forHash: nextTrackHash) ?? 0
+            eq.globalGain = Float(max(-96, min(24, gainDB)))
+            if gainDB != 0 { Log.d("applying \(gainDB) dB gain to \(nextTrackHash)") }
 
-                // (re)wire the graph for this file's format, then make sure the
-                // engine is running. Reset the node first so its sample clock —
-                // which drives playingTrackPosition — starts at 0 for this track.
-                playerNode.stop()
-                let format = file.processingFormat
-                engine.connect(playerNode, to: eq, format: format)
-                engine.connect(eq, to: engine.mainMixerNode, format: format)
-                if !engine.isRunning {
-                    engine.prepare()
-                    try engine.start()
-                }
-
-                // now that the mixer has a real output format, attach the VU tap
-                installMeterTapIfNeeded()
-
-                self.audioFile = file
-                self.isPaused = false
-
-                let generation = self.playGeneration
-                playerNode.scheduleFile(file, at: nil, completionCallbackType: .dataPlayedBack) { [weak self] _ in
-                    guard let self else { return }
-                    self.dispatchQueue.async {
-                        // .dataPlayedBack only fires on genuine end-of-track (pause
-                        // suspends rendering, it does not "play back" the data), so
-                        // the generation counter alone is the right guard: a stale
-                        // callback after skip() / next-track has a bumped generation.
-                        // We must NOT gate on isPaused — a completion racing with a
-                        // just-issued pause would otherwise be swallowed and stall
-                        // the queue forever.
-                        guard generation == self.playGeneration else { return }
-                        Log.d("scheduled file finished; advancing queue")
-                        self.playingDone()
-                    }
-                }
-                playerNode.play()
-                Log.d("player playing \(playerNode.isPlaying)")
+            // (re)wire the graph for this file's format, then make sure the
+            // engine is running. Reset the node first so its sample clock —
+            // which drives playingTrackPosition — starts at 0 for this track.
+            playerNode.stop()
+            let format = file.processingFormat
+            engine.connect(playerNode, to: eq, format: format)
+            engine.connect(eq, to: engine.mainMixerNode, format: format)
+            if !engine.isRunning {
+                engine.prepare()
+                try engine.start()
             }
+
+            // now that the mixer has a real output format, attach the VU tap
+            installMeterTapIfNeeded()
+
+            self.audioFile = file
+            self.isPaused = false
+
+            let generation = self.playGeneration
+            playerNode.scheduleFile(file, at: nil, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+                guard let self else { return }
+                self.dispatchQueue.async {
+                    // .dataPlayedBack only fires on genuine end-of-track (pause
+                    // suspends rendering, it does not "play back" the data), so
+                    // the generation counter alone is the right guard: a stale
+                    // callback after skip() / next-track has a bumped generation.
+                    // We must NOT gate on isPaused — a completion racing with a
+                    // just-issued pause would otherwise be swallowed and stall
+                    // the queue forever.
+                    guard generation == self.playGeneration else { return }
+                    Log.d("scheduled file finished; advancing queue")
+                    self.playingDone()
+                }
+            }
+            playerNode.play()
+            Log.d("player playing \(playerNode.isPlaying)")
         } catch {
             Log.e("error \(error)")
             // don't wedge the queue on a bad file — drop it and try the next one
