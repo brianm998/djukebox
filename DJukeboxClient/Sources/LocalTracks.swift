@@ -257,7 +257,15 @@ public class LocalTracks: LocalCache, LocalTrackType, @unchecked Sendable {
     static func isLikelyAudioFile(atPath path: String) -> Bool {
         guard let handle = FileHandle(forReadingAtPath: path) else { return false }
         defer { try? handle.close() }
-        return Self.looksLikeAudio([UInt8](handle.readData(ofLength: 12)))
+        let head: Data
+        do {
+            // nil at end of file
+            head = try handle.read(upToCount: 12) ?? Data()
+        } catch {
+            Log.w("could not read \(path): \(error)")
+            return false
+        }
+        return Self.looksLikeAudio([UInt8](head))
     }
 
     // Accepts an "ID3" tag, an MPEG/ADTS frame sync, an ISO media "ftyp" box
