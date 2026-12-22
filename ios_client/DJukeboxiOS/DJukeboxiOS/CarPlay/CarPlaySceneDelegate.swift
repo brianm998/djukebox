@@ -84,7 +84,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
             if interfaceController.templates.contains(where: { $0 === nowPlaying }) {
                 interfaceController.pop(to: nowPlaying, animated: false, completion: nil)
             } else {
-                interfaceController.pushTemplate(nowPlaying, animated: false, completion: nil)
+                interfaceController.pushWithinDepthLimit(nowPlaying, label: "Now Playing", animated: false)
             }
         case .parked:
             interfaceController.popToRootTemplate(animated: false, completion: nil)
