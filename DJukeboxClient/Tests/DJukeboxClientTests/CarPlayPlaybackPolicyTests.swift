@@ -51,6 +51,13 @@ struct CarPlayPlaybackPolicyTests {
         browser.connect(toURL: "http://127.0.0.1:1", token: "t", gen: 0)
     }
 
+    // A new client restores the queue saved by the last one. Coming back from
+    // offline forces the server queue instead, whatever was saved.
+    private func reconnectOnServerQueue(_ browser: ServerBrowser) {
+        browser.currentClient?.trackFetcher.useLocalContentOnly = true
+        connect(browser)
+    }
+
     @Test func lateClientIsAttachedInLocalMode() {
         let browser = ServerBrowser(initialQueueType: .remote)
         var attached: [Client] = []
@@ -70,7 +77,7 @@ struct CarPlayPlaybackPolicyTests {
         var attached: [Client] = []
         let following = followClientsForCarPlay(of: browser) { attached.append($0) }
         #expect(attached.count == 1)
-        connect(browser)
+        reconnectOnServerQueue(browser)
         #expect(attached.count == 2)
         #expect(attached.last !== attached.first)
         #expect(attached.last === browser.currentClient)
@@ -78,7 +85,7 @@ struct CarPlayPlaybackPolicyTests {
 
         // CarPlay gone: later clients are left as they come
         following.cancel()
-        connect(browser)
+        reconnectOnServerQueue(browser)
         #expect(attached.count == 2)
         #expect(browser.currentClient?.trackFetcher.queueType == .remote)
     }
