@@ -59,12 +59,7 @@ public struct BoundTrackList: View {
                 if tracks.count > 0 {
                     Button("Play All") {
                         Task {
-                            do {
-                                _ = try await self.trackFetcher.audioPlayer.player?.playTracks(tracks)
-                            } catch {
-                                Log.w("could not play all tracks: \(error)")
-                            }
-                            self.trackFetcher.refreshQueue()
+                            await self.trackFetcher.playAll(tracks)
                         }
                     }
                 }
@@ -77,12 +72,7 @@ public struct BoundTrackList: View {
                   .contentShape(Rectangle())
                   .onTapGesture {
                       Task {
-                          do {
-                              _ = try await self.trackFetcher.audioPlayer.player?.playTrack(withHash: track.SHA1)
-                          } catch {
-                              Log.w("could not play track: \(error)")
-                          }
-                          self.trackFetcher.refreshQueue()
+                          await self.trackFetcher.playTrack(withHash: track.SHA1)
                       }
                   }
                   .draggable(TrackDragItem(sha1: track.SHA1))

@@ -74,6 +74,7 @@ struct ContentView: View {
                 tabView(client)
             }
         }
+        .errorBanner(for: client.trackFetcher)
         .id(client.serverConnection.url)
     }
 

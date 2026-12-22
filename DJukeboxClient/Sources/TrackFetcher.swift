@@ -278,6 +278,9 @@ public class TrackFetcher: ObservableObject {
     // the text at the top of the tracks list
     @Published public var trackTitle: String
 
+    // the last failed user action, for the error banner
+    @Published public private(set) var userError: UserError?
+
     // why the queue being watched has stopped by itself, if it has
     @Published public var playbackProblem: PlaybackProblem?
 
@@ -386,6 +389,79 @@ public class TrackFetcher: ObservableObject {
 
     public func add(queueType: PlayingQueueType, withPlayer player: AsyncAudioPlayerType) {
         queues[queueType] = player
+        (player as? ServerAudioPlayer)?.onLiveGainFailure = { [weak self] error in
+            self?.report("Couldn't change the volume", error)
+        }
+    }
+
+    // MARK: - user actions and their failures
+
+    // Tell the user that something they asked for failed.
+    public func report(_ what: String, _ error: Error? = nil) {
+        // a browse window has no banner of its own
+        if let source {
+            source.report(what, error)
+            return
+        }
+        let message = error.map { "\(what). \(userDescription(of: $0))" } ?? "\(what)."
+        Log.w(message)
+        userError = UserError(message: message)
+    }
+
+    // each new failure, for a screen that doesn't show the banner (CarPlay)
+    public var newErrorMessages: AnyPublisher<String, Never> {
+        $userError.dropFirst().compactMap { $0?.message }.eraseToAnyPublisher()
+    }
+
+    public func dismissError() {
+        userError = nil
+    }
+
+    // Run a command on the current player, then read the queue back. A failure
+    // is shown to the user, saying `what` failed; false then.
+    @discardableResult
+    public func perform(_ what: String,
+                        _ action: @MainActor (AsyncAudioPlayerType) async throws -> Void) async -> Bool {
+        var succeeded = false
+        if let player = audioPlayer.player {
+            do {
+                try await action(player)
+                succeeded = true
+            } catch {
+                report(what, error)
+            }
+        } else {
+            report("\(what): there is no player")
+        }
+        self.refreshQueue()
+        return succeeded
+    }
+
+    // Queue one track; nil (and the user is told) if that failed.
+    @discardableResult
+    public func playTrack(withHash sha1: String) async -> AudioTrack? {
+        var played: AudioTrack?
+        await perform("Couldn't play the track") { played = try await $0.playTrack(withHash: sha1) }
+        return played
+    }
+
+    // Queue all of these; true only once they are queued.
+    @discardableResult
+    public func playAll(_ tracks: [AudioTrack]) async -> Bool {
+        let what = "Couldn't play all tracks"
+        var queued = false
+        let succeeded = await perform(what) { queued = try await $0.playTracks(tracks) }
+        if succeeded && !queued { report("\(what): there are none") }
+        return succeeded && queued
+    }
+
+    // Switch which queue is driven, from the Play Local toggle.
+    public func selectQueue(_ queue: PlayingQueueType) {
+        do {
+            try watch(queue: queue)
+        } catch {
+            report("Couldn't switch queues", error)
+        }
     }
     
     // Stop on-device playback because the owning client is being replaced. Also
@@ -475,9 +551,24 @@ public class TrackFetcher: ObservableObject {
     }
 
     public func shuffleQueue() {
-        self.audioPlayer.player?.shuffleQueue()
+        Task {
+            await self.perform("Couldn't shuffle the queue") { try await $0.shuffleQueue() }
+        }
     }
     
+    // set while a load the user asked for has yet to succeed or fail
+    private var reportLoadFailure = false
+
+    // The Refresh button: unlike other loads, a failure also raises the banner.
+    public func refreshTracksForUser() {
+        if let source {
+            source.refreshTracksForUser()
+            return
+        }
+        reportLoadFailure = true
+        refreshTracks()
+    }
+
     public func refreshTracks() {
         if let source {
             source.refreshTracks()
@@ -493,6 +584,7 @@ public class TrackFetcher: ObservableObject {
                 self.update(with: []) // XXX should show an error here
             }
             self.loadState = .loaded
+            self.reportLoadFailure = false
         } else if server.hasServer {
             self.loadState = .loading
             let server = self.server
@@ -507,11 +599,16 @@ public class TrackFetcher: ObservableObject {
                         guard !Task.isCancelled else { return }
                         self?.update(with: tracks)
                         self?.loadState = .loaded
+                        self?.reportLoadFailure = false
                         return
                     } catch {
                         guard !Task.isCancelled, self != nil else { return }
                         Log.w("could not list tracks, retrying in \(delay): \(error)")
                         self?.loadState = .failed
+                        if self?.reportLoadFailure == true {
+                            self?.reportLoadFailure = false
+                            self?.report("Couldn't refresh the tracks", error)
+                        }
                     }
                     try? await Task.sleep(for: delay)
                     delay = min(delay * 2, maxDelay)
@@ -534,11 +631,8 @@ public class TrackFetcher: ObservableObject {
 
         let hash = pendingTracks[index].SHA1
         Task {
-            do {
-                let success = try await audioPlayer.player?.stopPlayingTrack(withHash: hash, atIndex: index)
-                if success == true { self.refreshQueue() }
-            } catch {
-                Log.w("could not stop playing track: \(error)")
+            await self.perform("Couldn't remove the track") {
+                _ = try await $0.stopPlayingTrack(withHash: hash, atIndex: index)
             }
         }
     }
@@ -602,6 +696,23 @@ public class TrackFetcher: ObservableObject {
                 }
             } catch {
                 Log.w("could not list playing queue: \(error)")
+            }
+        }
+    }
+
+    // The Refresh Queue button: unlike other reads, a failure is shown.
+    public func refreshQueueForUser() {
+        if let source {
+            source.refreshQueueForUser()
+            return
+        }
+        Task {
+            do {
+                if let queue = try await audioPlayer.player?.listPlayingQueue() {
+                    self.update(playingQueue: queue)
+                }
+            } catch {
+                self.report("Couldn't refresh the queue", error)
             }
         }
     }
@@ -718,50 +829,31 @@ public class TrackFetcher: ObservableObject {
 
     public func clearPlayingQueue() {
         Task {
-            do {
-                let success = try await self.audioPlayer.player?.clearPlayingQueue()
-                Log.d("clear queue: \(success)")
-            } catch {
-                Log.w("DOH \(error)")
-            }
-            self.refreshQueue()
+            await self.perform("Couldn't clear the queue") { _ = try await $0.clearPlayingQueue() }
         }
     }
 
     public func playRandomTrack() {
         Task {
-            do {
-                if let audioTrack = try await self.audioPlayer.player?.playRandomTrack() {
-                    Log.d("random enqueued: \(audioTrack.Title)")
-                }
-            } catch {
-                Log.w("DOH \(error)")
+            await self.perform("Couldn't play a random track") {
+                let track = try await $0.playRandomTrack()
+                Log.d("random enqueued: \(track.Title)")
             }
-            self.refreshQueue()
         }
     }
 
     public func playNewRandomTrack() {
         Task {
-            do {
-                if let audioTrack = try await self.audioPlayer.player?.playNewRandomTrack() {
-                    Log.d("new random enqueued: \(audioTrack.Title)")
-                }
-            } catch {
-                Log.w("DOH error: \(error)")
+            await self.perform("Couldn't play a new random track") {
+                let track = try await $0.playNewRandomTrack()
+                Log.d("new random enqueued: \(track.Title)")
             }
-            self.refreshQueue()
         }
     }
 
     public func playUntil(date: Date) {
         Task {
-            do {
-                _ = try await self.audioPlayer.player?.playUntil(date: date)
-            } catch {
-                Log.w("could not play until \(date): \(error)")
-            }
-            self.refreshQueue()
+            await self.perform("Couldn't fill the queue") { _ = try await $0.playUntil(date: date) }
         }
     }
 
@@ -769,29 +861,33 @@ public class TrackFetcher: ObservableObject {
     // that track, its whole album, or its whole artist. The server stores it and
     // applies it the next time a matching track plays. "artist"/"album" key off
     // the Artist field (and Album), matching how the catalog is browsed.
-    public func setVolume(decibels: Double, scope: VolumeScope, for track: AudioTrack) {
+    // The task's value is whether the server saved it.
+    @discardableResult
+    public func setVolume(decibels: Double, scope: VolumeScope, for track: AudioTrack) -> Task<Bool, Never> {
         let adjustment: VolumeAdjustment
         switch scope {
         case .track:
             adjustment = VolumeAdjustment(scope: "track", sha1: track.SHA1, decibels: decibels)
         case .album:
             guard let album = track.Album else {
-                Log.e("cannot set album volume: \(track.Title) has no album")
-                return
+                report("Couldn't save the volume: \(track.Title) has no album")
+                return Task { false }
             }
             adjustment = VolumeAdjustment(scope: "album", artist: track.Artist,
                                           album: album, decibels: decibels)
         case .artist:
             adjustment = VolumeAdjustment(scope: "artist", artist: track.Artist, decibels: decibels)
         }
-        Task {
+        return Task {
             do {
                 try await server.setVolumeAdjustment(adjustment)
                 Log.d("set \(scope) volume to \(decibels) dB for \(track.Title)")
                 // refresh the button label to the new effective gain for this track
                 self.refreshSavedGain(forHash: track.SHA1)
+                return true
             } catch {
-                Log.w("could not set \(scope) volume: \(error)")
+                self.report("Couldn't save the volume", error)
+                return false
             }
         }
     }
@@ -823,7 +919,7 @@ public class TrackFetcher: ObservableObject {
             guard queue.tracks.first?.SHA1 == sha1 else { return }
             previewVolume(decibels: decibels)
         } catch {
-            Log.w("could not restore volume: \(error)")
+            report("Couldn't restore the volume", error)
         }
     }
 
@@ -856,7 +952,7 @@ public class TrackFetcher: ObservableObject {
                 // still pending if it has moved on since
                 if let self, self.masterGainDB == db { self.saveMasterGain(pending: false) }
             } catch {
-                Log.w("could not set master volume: \(error)")
+                self?.report("Couldn't send the master volume to the server", error)
             }
         }
         madeMasterGainSender = sender
@@ -1022,30 +1118,27 @@ extension TrackFetcher {
     }
 
     // The returned task finishes when the downloads do; it doesn't retain this
-    // fetcher. Nil if there is no local store.
+    // fetcher. Nil if there is no local store. Tracks that didn't download are
+    // reported.
     @discardableResult
     public func cache(tracks: [AudioTrack]) -> Task<Void, Never>? {
         guard let localTracks else {
-            Log.w("cannot cache \(tracks.count) tracks: no local store")
+            report("Couldn't cache: there is no local storage")
             return nil
         }
-        return localTracks.keepLocal(sha1Hashes: tracks.map { $0.SHA1 })
+        let hashes = tracks.map { $0.SHA1 }
+        let downloads = localTracks.keepLocal(sha1Hashes: hashes)
+        return Task { [weak self] in
+            await downloads.value
+            let downloaded = localTracks.downloadedTrackMap
+            let missing = Set(hashes).filter { downloaded[$0] == nil }.count
+            if missing > 0 {
+                self?.report("Couldn't download \(missing) of \(Set(hashes).count) tracks")
+            }
+        }
     }
     
     public func cacheQueue() {
-        if let localTracks {
-            if let currentTrack {
-                let sha1 = currentTrack.SHA1
-                localTracks.keepLocal(sha1Hash: sha1) { success in
-                    Log.d("keepLocal \(sha1) success: \(success)")
-                }
-            }
-            for track in pendingTracks {
-                let sha1 = track.SHA1
-                localTracks.keepLocal(sha1Hash: sha1) { success in
-                    Log.d("keepLocal \(sha1) success: \(success)")
-                }
-            }
-        }
+        cache(tracks: (currentTrack.map { [$0] } ?? []) + pendingTracks)
     }
 }

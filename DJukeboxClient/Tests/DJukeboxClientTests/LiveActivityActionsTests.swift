@@ -217,6 +217,7 @@ struct LiveActivityActionsTests {
         await rig.actions.setMode(local: false)
         #expect(rig.browser.calls == ["server"])
         #expect(rig.browser.playbackMode == .local)
+        #expect(rig.fetcher.userError?.message.contains("Couldn't reach the server") == true)
     }
 
     @Test func noConnectedClientDoesNothing() async {

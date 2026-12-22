@@ -282,6 +282,7 @@ public class LocalTracks: LocalCache, LocalTrackType, @unchecked Sendable {
     }
 
     public func clearLocalStore() {
+        var kept = 0
         if let cacheDir = self.cacheDir,
            let list = try? FileManager.default.contentsOfDirectory(at: cacheDir,
                                                                    includingPropertiesForKeys: nil)
@@ -296,6 +297,7 @@ public class LocalTracks: LocalCache, LocalTrackType, @unchecked Sendable {
                     try FileManager.default.removeItem(at: url)
                 } catch {
                     Log.e("error \(error)")
+                    if FileManager.default.fileExists(atPath: url.path) { kept += 1 }
                 }
             }
         }
@@ -305,7 +307,8 @@ public class LocalTracks: LocalCache, LocalTrackType, @unchecked Sendable {
         // non-isolated method (part of LocalTrackType) that may be called from the
         // main actor (TrackFetcher.clearCache()) or elsewhere, so hop explicitly
         // rather than assume the caller's context.
-        Task { @MainActor [weak fetcher] in
+        Task { @MainActor [weak fetcher, kept] in
+            if kept > 0 { fetcher?.report("Couldn't delete \(kept) cached files") }
             fetcher?.cacheDidChange()
         }
     }

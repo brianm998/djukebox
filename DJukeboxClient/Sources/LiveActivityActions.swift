@@ -70,7 +70,7 @@ public final class LiveActivityActions: LiveActivityActionHandling {
                 }
             }
         } catch {
-            Log.e("live activity play/pause failed: \(error)")
+            fetcher.report("Couldn't play or pause", error)
         }
         await finish(fetcher, player)
     }
@@ -90,7 +90,7 @@ public final class LiveActivityActions: LiveActivityActionHandling {
                 _ = try await player.stopPlayingTrack(withHash: playingHash, atIndex: -1)
             }
         } catch {
-            Log.e("live activity stop failed: \(error)")
+            fetcher.report("Couldn't stop playing", error)
         }
         await finish(fetcher, player)
     }
@@ -105,14 +105,16 @@ public final class LiveActivityActions: LiveActivityActionHandling {
     }
 
     public func setMode(local: Bool) async {
-        guard await fetcherProvider() != nil else {
+        guard let fetcher = await fetcherProvider() else {
             Log.w("live activity: no connected client for mode switch")
             return
         }
         if local {
             browser.switchToLocal()
-        } else {
-            await browser.switchToServer()
+        } else if await browser.switchToServer() != .server {
+            // the failed search may have replaced the client, and its fetcher
+            let current = await fetcherProvider() ?? fetcher
+            current.report("Couldn't reach the server; still playing on this device")
         }
         didAct()
     }

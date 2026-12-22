@@ -168,8 +168,13 @@ public struct PairingApprovalSheet: ViewModifier {
 
     private var shouldPresent: Binding<Bool> {
         Binding(
-          get: { monitor.activeCode != nil || !monitor.pending.isEmpty },
-          set: { presented in if !presented { monitor.clearCode() } }
+          get: { monitor.activeCode != nil || !monitor.pending.isEmpty || monitor.errorMessage != nil },
+          set: { presented in
+              if !presented {
+                  monitor.clearCode()
+                  monitor.errorMessage = nil
+              }
+          }
         )
     }
 }
@@ -223,6 +228,12 @@ public struct PairingApprovalView: View {
                 }
                 Button("Not now") { monitor.ignore(request) }
                     .font(.footnote)
+                failure
+            } else if monitor.errorMessage != nil {
+                // the request is gone (expired, say), but say what went wrong
+                failure
+                Button("OK") { monitor.errorMessage = nil }
+                    .buttonStyle(.borderedProminent).tint(DJTheme.neonViolet)
             } else {
                 // nothing pending (the sheet is dismissing)
                 EmptyView()
@@ -232,5 +243,14 @@ public struct PairingApprovalView: View {
         .frame(minWidth: 320)
         .background(DJTheme.screenGradient)
         .preferredColorScheme(.dark)
+    }
+
+    @ViewBuilder
+    private var failure: some View {
+        if let message = monitor.errorMessage {
+            Label(message, systemImage: "exclamationmark.triangle.fill")
+                .foregroundStyle(Color.orange)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
