@@ -95,7 +95,9 @@ final class SiriMediaHandler: NSObject, INPlayMediaIntentHandling {
     @MainActor
     static func requestAuthorizationIfNeeded() {
         guard INPreferences.siriAuthorizationStatus() == .notDetermined else { return }
-        INPreferences.requestSiriAuthorization { _ in }
+        // @Sendable: Siri may call back off the main thread, where a closure
+        // inheriting this method's main-actor isolation would trap.
+        INPreferences.requestSiriAuthorization { @Sendable _ in }
     }
 
     func handle(intent: INPlayMediaIntent, completion: @escaping (INPlayMediaIntentResponse) -> Void) {

@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import SwiftUI
 import DJukeboxCommon
@@ -29,6 +30,12 @@ public enum CacheStatus {
     }
 }
 
+// a track's saved gain (dB), with the track it belongs to
+public struct SavedGain: Equatable, Sendable {
+    public let sha1: String
+    public let decibels: Double
+}
+
 // Where the track list load stands, so the UI can say so instead of showing an
 // unexplained empty library.
 public enum CatalogLoadState: Equatable, Sendable {
@@ -51,9 +58,25 @@ public enum CatalogLoadState: Equatable, Sendable {
 // LocalTracks) hold `catalog` directly instead of holding TrackFetcher.
 @MainActor
 public class TrackFetcher: ObservableObject {
-    var allTracks: [AudioTrack] = []
+    // Set on a window's browse fetcher (init(browsing:)), which keeps only its own
+    // artist/album/track selection: the catalog, the local cache, the player and
+    // the offline flag are all this other fetcher's. Nil on the app's own.
+    private let source: TrackFetcher?
+    private var sourceSubscriptions: Set<AnyCancellable> = []
+    // sent once a (re)loaded catalog is in place
+    private let catalogDidUpdate = PassthroughSubject<Void, Never>()
 
-    var trackMap: [String:AudioTrack] = [:]
+    var allTracks: [AudioTrack] {
+        get { source?.allTracks ?? ownAllTracks }
+        set { ownAllTracks = newValue }
+    }
+    private var ownAllTracks: [AudioTrack] = []
+
+    var trackMap: [String:AudioTrack] {
+        get { source?.trackMap ?? ownTrackMap }
+        set { ownTrackMap = newValue }
+    }
+    private var ownTrackMap: [String:AudioTrack] = [:]
 
     // The non-isolated TrackFinderType surface; see TrackCatalog.swift. Kept in
     // sync with trackMap/localTracks below so non-isolated consumers (which hold
@@ -64,21 +87,34 @@ public class TrackFetcher: ObservableObject {
     public var downloadedTracks: [AudioTrack] { localTracks?.downloadedTracks ?? [] }
 
     var localTracks: LocalTrackType? {
-        didSet { catalog.setLocalTracks(localTracks) }
+        get { source?.localTracks ?? ownLocalTracks }
+        set {
+            ownLocalTracks = newValue
+            catalog.setLocalTracks(newValue)
+        }
     }
+    private var ownLocalTracks: LocalTrackType?
 
     // turn on to not use streaming for tracks (offline mode)
-    public var useLocalContentOnly = false {
-        didSet(oldValue) {
-            // not @Published (can't combine a wrapper with didSet), so nudge
-            // observers directly — the offline/local UI keys off this flag
+    public var useLocalContentOnly: Bool {
+        get { source?.useLocalContentOnly ?? ownUseLocalContentOnly }
+        set {
+            if let source {
+                source.useLocalContentOnly = newValue
+                return
+            }
+            let oldValue = ownUseLocalContentOnly
+            ownUseLocalContentOnly = newValue
+            // not @Published (it's computed), so nudge observers directly — the
+            // offline/local UI keys off this flag
             objectWillChange.send()
             refreshTracks()
-            if oldValue != useLocalContentOnly {
-                onLocalContentOnlyChange?(useLocalContentOnly)
+            if oldValue != newValue {
+                onLocalContentOnlyChange?(newValue)
             }
         }
     }
+    private var ownUseLocalContentOnly = false
 
     // called when useLocalContentOnly actually changes; the owning Client uses
     // it to close the /stream socket while offline and reopen it afterwards
@@ -301,11 +337,51 @@ public class TrackFetcher: ObservableObject {
     }
 
     public init(withServer server: ServerType) {
+        self.source = nil
         self.server = server
         self.catalog = TrackCatalog(serverURL: server.url, authHeaderValue: server.authHeaderValue)
         self.albumTitle = "Albums"
         self.trackTitle = "Songs"
         self.audioPlayer = ViewObservableAudioPlayer()
+    }
+
+    // A fetcher for one window's browse panels, following `source` (see there).
+    init(browsing source: TrackFetcher) {
+        self.source = source
+        self.server = source.server
+        self.catalog = source.catalog
+        self.albumTitle = "Albums"
+        self.trackTitle = "Songs"
+        // the same object, so a click always reaches the current queue's player
+        self.audioPlayer = source.audioPlayer
+
+        // each of these delivers the current value right away, then every change
+        source.$queueType
+            .sink { [weak self] in self?.queueType = $0 }
+            .store(in: &sourceSubscriptions)
+        source.$artistCacheStatus
+            .sink { [weak self] in self?.artistCacheStatus = $0 }
+            .store(in: &sourceSubscriptions)
+        source.$albumCacheStatus
+            .sink { [weak self] in self?.albumCacheStatus = $0 }
+            .store(in: &sourceSubscriptions)
+        source.$cachedTrackSHA1s
+            .sink { [weak self] in self?.cachedTrackSHA1s = $0 }
+            .store(in: &sourceSubscriptions)
+        source.$loadState
+            .sink { [weak self] in self?.loadState = $0 }
+            .store(in: &sourceSubscriptions)
+        source.catalogDidUpdate
+            .sink { [weak self] in self?.adoptCatalog() }
+            .store(in: &sourceSubscriptions)
+        adoptCatalog()
+    }
+
+    // the source's catalog changed: redraw this window's selection from it
+    private func adoptCatalog() {
+        guard let source else { return }
+        self.artists = source.artists
+        self.reapplyBrowseColumns()
     }
 
     public func add(queueType: PlayingQueueType, withPlayer player: AsyncAudioPlayerType) {
@@ -377,6 +453,7 @@ public class TrackFetcher: ObservableObject {
         self.reapplyBrowseColumns()
         self.recomputeCacheStatus()
         self.maybeDoInitialSetup()
+        self.catalogDidUpdate.send()
         self.onCatalogUpdate?()
     }
 
@@ -402,6 +479,10 @@ public class TrackFetcher: ObservableObject {
     }
     
     public func refreshTracks() {
+        if let source {
+            source.refreshTracks()
+            return
+        }
         // whatever was being loaded before is out of date: the mode may have
         // changed, and a late server answer must not replace the offline list
         cancelLoading()
@@ -482,10 +563,11 @@ public class TrackFetcher: ObservableObject {
         let gainSha1 = self.currentTrack?.SHA1
         if gainSha1 != self.lastGainSha1 {
             self.lastGainSha1 = gainSha1
+            // the old track's level doesn't apply to this one
+            self.currentTrackGainDB = 0
+            self.savedGain = nil
             if let gainSha1 {
                 self.refreshSavedGain(forHash: gainSha1)
-            } else {
-                self.currentTrackGainDB = 0
             }
         }
         var totalDuration: TimeInterval = 0
@@ -508,6 +590,11 @@ public class TrackFetcher: ObservableObject {
     }
     
     public func refreshQueue() {
+        // the queue on screen belongs to the source, not to a browse window
+        if let source {
+            source.refreshQueue()
+            return
+        }
         Task {
             do {
                 if let queue = try await audioPlayer.player?.listPlayingQueue() {
@@ -727,16 +814,79 @@ public class TrackFetcher: ObservableObject {
 
     private let masterReductionLimit = 30.0   // reduction-only: -30 dB … 0 dB (full)
 
+    // Put an auditioned track back to `decibels`, unless another track has
+    // started since. The player is asked too: currentTrack can lag behind it.
+    func restoreVolume(decibels: Double, ifStillPlaying sha1: String) async {
+        guard currentTrack?.SHA1 == sha1, let player = audioPlayer.player else { return }
+        do {
+            let queue = try await player.listPlayingQueue()
+            guard queue.tracks.first?.SHA1 == sha1 else { return }
+            previewVolume(decibels: decibels)
+        } catch {
+            Log.w("could not restore volume: \(error)")
+        }
+    }
+
+    // Keeps the master level across launches and offline use; set by the owning
+    // Client. Nil (previews, tests) means nothing is written.
+    var masterGainStore: MasterGainStore? {
+        didSet {
+            guard let store = masterGainStore, let level = store.level else { return }
+            masterGainDB = level
+            isMasterGainPending = store.isPending
+            queues[.local]?.setMasterGain(decibels: level, reapply: true)
+        }
+    }
+
+    // a level set here that the server hasn't accepted yet
+    private(set) var isMasterGainPending = false
+    // bumped by each local change, so an older fetch can't overwrite it
+    private var masterGainRevision = 0
+
+    private var canReachServer: Bool { server.hasServer && !useLocalContentOnly }
+
+    private var madeMasterGainSender: LatestValueSender<Double>?
+
+    var masterGainSender: LatestValueSender<Double> {
+        if let sender = madeMasterGainSender { return sender }
+        let sender = LatestValueSender<Double> { [weak self] db in
+            guard let server = self?.server else { return }
+            do {
+                try await server.setMasterGain(db)
+                // still pending if it has moved on since
+                if let self, self.masterGainDB == db { self.saveMasterGain(pending: false) }
+            } catch {
+                Log.w("could not set master volume: \(error)")
+            }
+        }
+        madeMasterGainSender = sender
+        return sender
+    }
+
+    private func saveMasterGain(pending: Bool) {
+        isMasterGainPending = pending
+        masterGainStore?.save(level: masterGainDB, pending: pending)
+    }
+
     // Pull the current master level from the server (it is global, so another
-    // client may have changed it). Views call this on appear; Client on startup.
+    // client may have changed it), or send it ours if it missed a change.
+    // Views call this on appear; Client on startup and on going back online.
     public func refreshMasterGain() {
-        // Offline / local-only: master gain is a server setting, so there is
-        // nothing to fetch (avoids a failing request + error log at startup).
-        guard server.hasServer else { return }
+        // Offline / local-only: there is no server to ask
+        guard canReachServer else { return }
+        guard !isMasterGainPending else {
+            masterGainSender.submit(masterGainDB)
+            return
+        }
+        let revision = masterGainRevision
         Task {
             do {
-                let db = try await server.masterGain()
-                self.masterGainDB = db ?? 0
+                let db = try await server.masterGain() ?? 0
+                guard revision == masterGainRevision, !isMasterGainPending else { return }
+                let changed = db != masterGainDB
+                masterGainDB = db
+                saveMasterGain(pending: false)
+                queues[.local]?.setMasterGain(decibels: db, reapply: changed)
             } catch {
                 Log.w("could not refresh master gain: \(error)")
             }
@@ -747,20 +897,17 @@ public class TrackFetcher: ObservableObject {
     // re-applying the current track's saved gain with the new master folded in.
     public func previewMasterGain(decibels: Double) {
         masterGainDB = max(-masterReductionLimit, min(0, decibels))
+        masterGainRevision += 1
+        queues[.local]?.setMasterGain(decibels: masterGainDB, reapply: false)
         previewVolume(decibels: currentTrackGainDB)
     }
 
-    // Persist the current master level to the server (call when the knob settles).
+    // Persist the current master level (call when the knob settles): on this
+    // device now, and on the server now or when it is next reachable.
     public func commitMasterGain() {
-        Task {
-            do {
-                try await server.setMasterGain(masterGainDB)
-            } catch {
-                Log.w("could not set master volume: \(error)")
-                // don't leave the knob showing a level that wasn't saved
-                self.refreshMasterGain()
-            }
-        }
+        masterGainRevision += 1
+        saveMasterGain(pending: true)
+        if canReachServer { masterGainSender.submit(masterGainDB) }
     }
 
     // The currently-playing track's saved gain (dB), published for the volume
@@ -768,6 +915,9 @@ public class TrackFetcher: ObservableObject {
     // server and updates this on the main thread (views observe it); we avoid
     // threading a caller closure across the async boundary (Swift 6 data-race).
     @Published public var currentTrackGainDB: Double = 0
+
+    // the last saved gain fetched, for the volume sheet
+    @Published public private(set) var savedGain: SavedGain?
 
     // the sha1 currentTrackGainDB was last fetched for, so update(playingQueue:)
     // only re-fetches when the playing track actually changes
@@ -779,12 +929,16 @@ public class TrackFetcher: ObservableObject {
         // avoids an error log per track (the control keeps its 0 dB default).
         guard server.hasServer else {
             self.currentTrackGainDB = 0
+            self.savedGain = nil
             return
         }
         Task {
             do {
                 let db = try await server.savedGain(forHash: hash)
+                // a late answer for a track that is no longer playing
+                guard hash == self.currentTrack?.SHA1 else { return }
                 self.currentTrackGainDB = db ?? 0
+                self.savedGain = SavedGain(sha1: hash, decibels: db ?? 0)
             } catch {
                 Log.w("could not refresh saved gain: \(error)")
             }

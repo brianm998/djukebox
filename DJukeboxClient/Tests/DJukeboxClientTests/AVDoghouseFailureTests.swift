@@ -4,7 +4,7 @@ import Testing
 import DJukeboxCommon
 @testable import DJukeboxClient
 
-private struct DiscardingHistoryWriter: HistoryWriterType {
+struct DiscardingHistoryWriter: HistoryWriterType {
     func writePlay(of sha1: String, at date: Date) throws {}
     func writeSkip(of sha1: String, at date: Date) throws {}
 }

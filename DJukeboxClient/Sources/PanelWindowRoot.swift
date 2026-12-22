@@ -93,15 +93,10 @@ struct PanelWindowRoot: View {
         }
     }
 
-    /// This window's own browse client: a copy sharing the audio player, with a
-    /// fresh TrackFetcher so its artist/album/track selection is independent.
+    /// This window's own browse client; only its selection is independent.
     private func buildBrowseClient(from shared: Client) {
-        let client = shared.copy()
-        client.trackFetcher = TrackFetcher(withServer: shared.serverConnection)
-        client.trackFetcher.audioPlayer.player = shared.trackFetcher.audioPlayer.player
+        let client = shared.browsingCopy()
         model.seed?(client.trackFetcher)
-        client.trackFetcher.refreshTracks()
-        client.trackFetcher.refreshQueue()
         browseClient = client
     }
 }

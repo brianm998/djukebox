@@ -73,6 +73,17 @@ struct ServerStatusTests {
         await expectStatus(503) { try await player.deleteLiveActivityToken(activityId: "a") }
     }
 
+    @Test func refusedMasterLevelStaysPending() async {
+        let server = ServerConnection(toUrl: "http://s500.test", withToken: "t",
+                                      session: StatusStub.session())
+        let fetcher = TrackFetcher(withServer: server)
+        fetcher.previewMasterGain(decibels: -12)
+        fetcher.commitMasterGain()
+        await fetcher.masterGainSender.waitUntilIdle()
+        #expect(fetcher.isMasterGainPending)
+        #expect(fetcher.masterGainDB == -12)
+    }
+
     @Test func rejectedTokenDuringASessionLeadsToPairing() async throws {
         let browser = ServerBrowser(initialQueueType: .remote, autoFallbackToLocal: true)
         browser.serverSession = StatusStub.session()
