@@ -79,6 +79,12 @@ public final class LocalDatabase: @unchecked Sendable {
 
     /// Persists all of the server-provided metadata for a downloaded track.
     public func upsert(_ track: AudioTrack) {
+        upsert([track])
+    }
+
+    /// The same for many tracks, in one transaction.
+    public func upsert(_ tracks: [AudioTrack]) {
+        guard !tracks.isEmpty else { return }
         queue.sync {
             guard let stmt = prepare("""
               INSERT INTO local_tracks
@@ -93,24 +99,30 @@ public final class LocalDatabase: @unchecked Sendable {
                 genre=excluded.genre, year=excluded.year, original_date=excluded.original_date;
               """) else { return }
             defer { sqlite3_finalize(stmt) }
-            bind(stmt, 1, track.SHA1)
-            bind(stmt, 2, track.Credit)
-            bind(stmt, 3, track.Artist)
-            bind(stmt, 4, track.Album)
-            bind(stmt, 5, track.Conductor)
-            bind(stmt, 6, track.Title)
-            bind(stmt, 7, track.Filename)
-            bind(stmt, 8, track.Duration)
-            bind(stmt, 9, track.AudioBitrate)
-            bind(stmt, 10, track.SampleRate)
-            bind(stmt, 11, track.TrackNumber)
-            bind(stmt, 12, track.Genre)
-            bind(stmt, 13, track.Year)
-            bind(stmt, 14, track.OriginalDate)
-            sqlite3_bind_double(stmt, 15, Date().timeIntervalSince1970)
-            if sqlite3_step(stmt) != SQLITE_DONE {
-                Log.e("could not upsert local track: \(String(cString: sqlite3_errmsg(db)))")
+            _ = exec("BEGIN IMMEDIATE;")
+            for track in tracks {
+                sqlite3_reset(stmt)
+                sqlite3_clear_bindings(stmt)
+                bind(stmt, 1, track.SHA1)
+                bind(stmt, 2, track.Credit)
+                bind(stmt, 3, track.Artist)
+                bind(stmt, 4, track.Album)
+                bind(stmt, 5, track.Conductor)
+                bind(stmt, 6, track.Title)
+                bind(stmt, 7, track.Filename)
+                bind(stmt, 8, track.Duration)
+                bind(stmt, 9, track.AudioBitrate)
+                bind(stmt, 10, track.SampleRate)
+                bind(stmt, 11, track.TrackNumber)
+                bind(stmt, 12, track.Genre)
+                bind(stmt, 13, track.Year)
+                bind(stmt, 14, track.OriginalDate)
+                sqlite3_bind_double(stmt, 15, Date().timeIntervalSince1970)
+                if sqlite3_step(stmt) != SQLITE_DONE {
+                    Log.e("could not upsert local track: \(String(cString: sqlite3_errmsg(db)))")
+                }
             }
+            _ = exec("COMMIT;")
         }
     }
 
