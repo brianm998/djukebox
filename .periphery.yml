@@ -38,9 +38,6 @@ retain_assign_only_property_types:
   - "Thread?"
 
 retain_files:
-  # The server's player under `#if os(Linux)`: configure.swift only references it
-  # there, so a scan on macOS sees no use. Check changes with a Linux build.
-  - "**/App/LinuxAudioPlayer.swift"
   # The logger's API: every level (debug/d, info/i, warn/w, error/e) offers the
   # same overloads, kept complete whether or not each one has a caller today.
   - "**/logging/Log.swift"

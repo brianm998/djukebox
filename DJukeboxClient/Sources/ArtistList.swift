@@ -21,6 +21,7 @@ public struct ArtistList: View {
                     }
                 }
             }
+            CatalogStatusView(trackFetcher: trackFetcher)
             HStack {
                 Spacer()
                 TextField("artist search", text: $searchQuery)

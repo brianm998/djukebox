@@ -10,6 +10,10 @@ public struct PlayingTrackView: View {
 
     public var body: some View {
         return VStack {
+            if let problem = trackFetcher.playbackProblem {
+                Label(problem.message, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(Color.orange)
+            }
             if trackFetcher.currentTrack == nil {
                 Text("Nothing Playing").foregroundStyle(Color.gray)
             } else {

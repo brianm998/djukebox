@@ -5,16 +5,13 @@ import DJukeboxCommon
  Advertises the running server on the local network via mDNS / Bonjour so that
  clients can discover it instead of using a hardcoded IP address.
 
- On macOS we use Foundation's NetService (no external dependencies).
- On Linux NetService publishing isn't reliable, so we shell out to
- avahi-publish-service (part of the avahi-utils package), matching the way the
- rest of the server shells out to platform tools (e.g. aplay).
+ We use Foundation's NetService (no external dependencies).
 
  Why not Network.framework's NWListener (the modern, queue-driven successor to
  NetService used by the client's ServerBrowser/NWBrowser)? NWListener's normal
  model is to *own a real listening socket* — the port it advertises is the port
  it itself binds. Here the real HTTP listening socket already belongs to Vapor/
- SwiftNIO (see configure.swift, `app.http.server.configuration.port`); this
+ SwiftNIO (see AnnouncingServer.swift); this
  class only needs to *announce* that already-bound port over mDNS, the way
  legacy NetService's `NetService(domain:type:name:port:)` does (it publishes
  PTR/SRV/TXT records for an arbitrary port without binding any socket itself).
@@ -41,18 +38,14 @@ import DJukeboxCommon
  `[String: NSNumber]` dictionary.
  */
 // @unchecked Sendable: a startup singleton. Its mutable handles (netService /
-// thread / process) are set once when start() runs and not mutated concurrently.
+// thread) are set once when start() runs and not mutated concurrently.
 public final class ServiceAdvertiser: NSObject, @unchecked Sendable {
     private let serviceName: String
     private let serviceType: String
     private let port: Int
 
-#if os(Linux)
-    private var process: Process?
-#else
     private var netService: NetService?
     private var thread: Thread?
-#endif
 
     /// - parameter type: a Bonjour service type, e.g. `_djukebox._tcp.`
     public init(name: String, type: String = "_djukebox._tcp.", port: Int) {
@@ -62,31 +55,9 @@ public final class ServiceAdvertiser: NSObject, @unchecked Sendable {
     }
 
     public func start() {
-#if os(Linux)
-        startAvahi()
-#else
         startNetService()
-#endif
     }
 
-#if os(Linux)
-    private func startAvahi() {
-        // avahi wants the type without a trailing dot
-        var type = serviceType
-        if type.hasSuffix(".") { type = String(type.dropLast()) }
-
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-        process.arguments = ["avahi-publish-service", serviceName, type, "\(port)"]
-        do {
-            try process.run()
-            self.process = process
-            Log.i("advertising \(serviceName) (\(type)) on port \(port) via avahi-publish-service")
-        } catch {
-            Log.e("could not advertise via mDNS: \(error). Is avahi-utils installed (avahi-publish-service)?")
-        }
-    }
-#else
     private func startNetService() {
         // NetService has no Dispatch-queue-based scheduling API (unlike
         // NWListener/NWBrowser) — only scheduleInRunLoop(_:forMode:) — so it
@@ -109,10 +80,8 @@ public final class ServiceAdvertiser: NSObject, @unchecked Sendable {
         self.thread = thread
         thread.start()
     }
-#endif
 }
 
-#if !os(Linux)
 // A typed stand-in for the legacy `[String: NSNumber]` errorDict
 // NetServiceDelegate hands back, decoded from Apple's documented
 // NetService.errorCode / NetService.errorDomain dictionary keys.
@@ -139,4 +108,3 @@ extension ServiceAdvertiser: NetServiceDelegate {
         Log.e("failed to advertise Bonjour service: \(NetServiceError(errorDict))")
     }
 }
-#endif
