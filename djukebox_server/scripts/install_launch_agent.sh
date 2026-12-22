@@ -82,6 +82,14 @@ BINARY="$BIN_DIR/Run"
 LOG_DIR="$HOME/Library/Logs/djukebox"
 LOG_PATH="$LOG_DIR/server.log"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+# the new version is prepared here while the old agent keeps running; the old
+# one is kept aside until the new one listens
+NEW_BIN="$INSTALL_DIR/bin.new"
+OLD_BIN="$INSTALL_DIR/bin.old"
+NEW_PLIST="$INSTALL_DIR/$LABEL.plist.new"
+OLD_PLIST="$INSTALL_DIR/$LABEL.plist.old"
+# settings people add to the installed plist by hand (see LAUNCH_AGENT.md)
+KEPT_KEYS="DJUKEBOX_APNS_KEY_FILE DJUKEBOX_APNS_KEY_ID DJUKEBOX_APNS_TEAM_ID DJUKEBOX_APNS_ENV DJUKEBOX_APNS_BUNDLE_ID"
 
 # render_plist OUTFILE
 render_plist() {
@@ -98,6 +106,19 @@ render_plist() {
   set_key "WorkingDirectory" "$INSTALL_DIR"
   set_key "StandardOutPath" "$LOG_PATH"
   set_key "StandardErrorPath" "$LOG_PATH"
+  keep_settings "$out"
+}
+
+# keep_settings OUTFILE: copy KEPT_KEYS from the installed plist
+keep_settings() {
+  local out="$1" key value
+  [ -f "$PLIST" ] || return 0
+  plutil -lint "$PLIST" >/dev/null \
+    || die "cannot read the settings in $PLIST; fix or remove it first"
+  for key in $KEPT_KEYS; do
+    value="$(plutil -extract "EnvironmentVariables.$key" raw -o - "$PLIST" 2>/dev/null)" || continue
+    plutil -replace "EnvironmentVariables.$key" -string "$value" "$out" || die "cannot keep $key"
+  done
 }
 
 if [ -n "$DRY_RUN" ]; then
@@ -111,14 +132,16 @@ if [ -n "$DRY_RUN" ]; then
   else
     echo "would: swift build -c release --package-path $SERVER_DIR"
   fi
-  echo "would: boot out gui/$(id -u)/$LABEL if loaded; stop if port $PORT is in use"
-  echo "would: copy Run, *.bundle, $SERVER_PAYLOAD_DYLIB to $BIN_DIR"
+  echo "would: copy Run, *.bundle, $SERVER_PAYLOAD_DYLIB to $NEW_BIN"
   if [ -n "$IDENTITY" ]; then
     echo "would: codesign the binary and dylib (identity: $IDENTITY)"
   else
     echo "would: keep the signatures they came with"
   fi
+  echo "would: boot out gui/$(id -u)/$LABEL if loaded; stop if port $PORT is in use"
+  echo "would: move the new files to $BIN_DIR"
   echo "would: install plist to $PLIST, bootstrap it, wait for port $PORT"
+  echo "would: on failure, put the previous version back and reload it"
   echo "database: $DB"
   echo "music dir: $MUSIC_DIR"
   exit 0
@@ -140,53 +163,100 @@ else
   PAYLOAD_MODE=source
 fi
 
-# 2. stop a loaded agent
-WAS_LOADED=0
-if is_loaded; then
-  WAS_LOADED=1
+# load_agent: bootstrap the installed plist, retrying while launchd settles
+load_agent() {
+  local n=0
+  while [ $n -lt 10 ]; do
+    launchctl bootstrap "$DOMAIN" "$PLIST" 2>/dev/null && return 0
+    sleep 1; n=$((n+1))
+  done
+  launchctl bootstrap "$DOMAIN" "$PLIST"
+}
+
+# unload_agent: boot the agent out and wait until it is gone
+unload_agent() {
+  local n=0
   launchctl bootout "$SVC" || true
-  n=0
   while is_loaded && [ $n -lt 30 ]; do sleep 1; n=$((n+1)); done
-  is_loaded && die "agent did not unload"
+  ! is_loaded
+}
+
+WAS_LOADED=0
+SWAPPED=0
+INSTALLED=0
+
+# runs on every exit: after a failure, put the previous agent back as it was
+cleanup() {
+  local status=$?
+  trap - EXIT
+  trap '' INT TERM HUP
+  if [ "$INSTALLED" -ne 1 ]; then
+    if [ "$SWAPPED" -eq 1 ] && [ -f "$OLD_PLIST" ]; then
+      echo "restoring the previous version" >&2
+      if is_loaded; then unload_agent || echo "warning: the new agent did not unload" >&2; fi
+      if [ -d "$OLD_BIN" ]; then rm -rf "$BIN_DIR" && mv "$OLD_BIN" "$BIN_DIR"; fi
+      mv -f "$OLD_PLIST" "$PLIST"
+    fi
+    if [ "$WAS_LOADED" -eq 1 ] && ! is_loaded; then
+      echo "reloading the previous agent" >&2
+      load_agent || echo "warning: could not reload previous agent" >&2
+    fi
+  else
+    rm -rf "$OLD_BIN" "$OLD_PLIST"
+  fi
+  rm -rf "$NEW_BIN" "$NEW_PLIST"
+  exit $status
+}
+trap cleanup EXIT
+trap 'exit 1' INT TERM HUP
+
+# 2. copy, beside the running version
+rm -rf "$NEW_BIN" "$NEW_PLIST" "$OLD_BIN" "$OLD_PLIST"
+server_payload_stage "$PRODUCTS" "$NEW_BIN" "$PAYLOAD_MODE" || die "copy to $NEW_BIN failed"
+
+# 3. sign (a prebuilt payload keeps its signatures unless an identity was given)
+if [ -n "$IDENTITY" ]; then
+  server_payload_sign "$NEW_BIN" "$IDENTITY" || die "signing failed"
 fi
 
-# 3. is the port free?
+# 4. the new plist, with the settings kept from the installed one
+mkdir -p "$LOG_DIR" "$HOME/Library/LaunchAgents" || die "cannot create directories"
+render_plist "$NEW_PLIST"
+plutil -lint "$NEW_PLIST" >/dev/null || die "new plist is invalid"
+if [ -f "$PLIST" ]; then
+  cp -p "$PLIST" "$OLD_PLIST" || die "cannot save $PLIST"
+fi
+
+# 5. stop a loaded agent
+if is_loaded; then
+  WAS_LOADED=1
+  unload_agent || die "agent did not unload"
+fi
+
+# 6. is the port free?
 L="$(port_listener)"
 if [ -n "$L" ]; then
   PID="$(echo "$L" | sed -n 's/^p//p' | head -1)"
   CMD="$(ps -o command= -p "$PID" 2>/dev/null)"
   echo "error: port $PORT is already in use by pid $PID: $CMD" >&2
   echo "Stop that server first (it is not killed for you)." >&2
-  if [ "$WAS_LOADED" -eq 1 ] && [ -f "$PLIST" ]; then
-    echo "reloading the previous agent" >&2
-    launchctl bootstrap "$DOMAIN" "$PLIST" || echo "warning: could not reload previous agent" >&2
-  fi
   exit 1
 fi
 
-# 4. copy
-server_payload_stage "$PRODUCTS" "$BIN_DIR" "$PAYLOAD_MODE" || die "copy to $BIN_DIR failed"
-
-# 5. sign (a prebuilt payload keeps its signatures unless an identity was given)
-if [ -n "$IDENTITY" ]; then
-  server_payload_sign "$BIN_DIR" "$IDENTITY" || die "signing failed"
+# 7. swap in the new version and bootstrap it
+SWAPPED=1
+if [ -d "$BIN_DIR" ]; then
+  mv "$BIN_DIR" "$OLD_BIN" || die "cannot move $BIN_DIR aside"
 fi
+mv "$NEW_BIN" "$BIN_DIR" || die "cannot install $BIN_DIR"
+mv -f "$NEW_PLIST" "$PLIST" || die "cannot install $PLIST"
+load_agent || die "launchctl bootstrap failed"
 
-# 6. plist and bootstrap
-mkdir -p "$LOG_DIR" "$HOME/Library/LaunchAgents" || die "cannot create directories"
-render_plist "$PLIST"
-plutil -lint "$PLIST" >/dev/null || die "installed plist is invalid"
-ok=0; n=0
-while [ $n -lt 10 ]; do
-  if launchctl bootstrap "$DOMAIN" "$PLIST" 2>/dev/null; then ok=1; break; fi
-  sleep 1; n=$((n+1))
-done
-if [ $ok -ne 1 ]; then launchctl bootstrap "$DOMAIN" "$PLIST"; die "launchctl bootstrap failed"; fi
-
-# 7. wait for the port
+# 8. wait for the port
 n=0
 while [ $n -lt 60 ]; do
   if [ -n "$(port_listener)" ]; then
+    INSTALLED=1
     echo "djukebox agent installed and listening on port $PORT"
     echo "log: $LOG_PATH"
     exit 0
