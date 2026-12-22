@@ -226,15 +226,18 @@ public final class JukeboxDatabase: @unchecked Sendable {
 
     // MARK: - history: write
 
-    public func recordPlay(of sha1: String, at time: Double) throws {
+    @discardableResult
+    public func recordPlay(of sha1: String, at time: Double) throws -> Bool {
         try recordEvent(sha1: sha1, time: time, fullyPlayed: true)
     }
 
-    public func recordSkip(of sha1: String, at time: Double) throws {
+    @discardableResult
+    public func recordSkip(of sha1: String, at time: Double) throws -> Bool {
         try recordEvent(sha1: sha1, time: time, fullyPlayed: false)
     }
 
-    private func recordEvent(sha1: String, time: Double, fullyPlayed: Bool) throws {
+    /// Returns false when the event was already stored.
+    private func recordEvent(sha1: String, time: Double, fullyPlayed: Bool) throws -> Bool {
         try queue.sync {
             let stmt = try prepareOnQueue(
               "INSERT OR IGNORE INTO play_history (sha1, played_at, fully_played) VALUES (?,?,?);")
@@ -245,6 +248,7 @@ public final class JukeboxDatabase: @unchecked Sendable {
             guard sqlite3_step(stmt) == SQLITE_DONE else {
                 throw JukeboxDatabaseError.step(String(cString: sqlite3_errmsg(db)))
             }
+            return sqlite3_changes(db) > 0
         }
     }
 
