@@ -206,7 +206,7 @@ final class AppTests: XCTestCase {
 
             let closed = XCTestExpectation(description: "server closed the silent peer")
             peer.closeFuture.whenComplete { _ in closed.fulfill() }
-            let result = await XCTWaiter.fulfillment(of: [closed], timeout: 5)
+            let result = await XCTWaiter().fulfillment(of: [closed], timeout: 5)
             XCTAssertEqual(result, .completed)
             try? await peer.close().get()
         } catch {

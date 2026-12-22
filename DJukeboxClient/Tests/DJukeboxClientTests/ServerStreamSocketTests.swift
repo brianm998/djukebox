@@ -16,6 +16,7 @@ private final class RefusingServer: @unchecked Sendable {
         listener = try NWListener(using: .tcp, on: .any)
         listener.newConnectionHandler = { [weak self] connection in
             self?.lock.withLock { self?._count += 1 }
+            connection.start(queue: .global())
             connection.cancel()
         }
     }
