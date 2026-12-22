@@ -3,6 +3,7 @@
 # release workflow runs this same script, one target per job.
 #
 # usage: ./release_darwin.sh [--server] [--mac] [--ios] [--mac-appstore] [--dist DIR] [--unsigned]
+#                            [--allow-arm64-only]
 #   With no target, --server, --mac and --ios are built. Output goes to DIR (default dist/):
 #     --server  djukebox-server-macos-<version>.tar.gz
 #     --mac     DJukebox-<version>.dmg
@@ -10,6 +11,8 @@
 #               checked and then uploaded to TestFlight
 #     --mac-appstore  DJukeboxMac-AppStore-<version>.xcarchive, uploaded to TestFlight
 #   --unsigned    server only: ad hoc signature, no notarization (not releasable)
+#   --allow-arm64-only  server only: if the universal (arm64 + x86_64) build fails,
+#       build for Apple silicon alone instead of failing
 #
 # Environment:
 #   APPLE_API_KEY_ID, APPLE_API_ISSUER_ID and either APPLE_API_KEY_PATH (a .p8
@@ -36,13 +39,14 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 die() { echo "error: $*" >&2; exit 1; }
 step() { echo ""; echo "==> $*"; }
-usage() { echo "usage: $0 [--server] [--mac] [--ios] [--mac-appstore] [--dist DIR] [--unsigned]"; }
+usage() { echo "usage: $0 [--server] [--mac] [--ios] [--mac-appstore] [--dist DIR] [--unsigned] [--allow-arm64-only]"; }
 
 DO_SERVER=0
 DO_MAC=0
 DO_IOS=0
 DO_MAC_APPSTORE=0
 UNSIGNED=0
+ALLOW_ARM64_ONLY=0
 DIST="$ROOT/dist"
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -51,6 +55,7 @@ while [ $# -gt 0 ]; do
     --ios) DO_IOS=1; shift;;
     --mac-appstore) DO_MAC_APPSTORE=1; shift;;
     --unsigned) UNSIGNED=1; shift;;
+    --allow-arm64-only) ALLOW_ARM64_ONLY=1; shift;;
     --dist) [ $# -ge 2 ] || die "--dist needs a directory"; DIST="$2"; shift 2;;
     -h|--help) usage; exit 0;;
     *) usage >&2; die "unknown option: $1";;
@@ -199,6 +204,8 @@ build_server() {
 
   step "Building the server $VERSION (arm64 + x86_64)"
   if ! swift build -c release --package-path "$server" "${arch_flags[@]}"; then
+    [ "$ALLOW_ARM64_ONLY" -eq 1 ] \
+      || die "the universal server build failed (--allow-arm64-only builds for Apple silicon alone)"
     echo "WARNING: the universal build failed; BUILDING ARM64 ONLY." >&2
     echo "WARNING: this server will not run on an Intel Mac." >&2
     arch_flags=(--arch arm64)
