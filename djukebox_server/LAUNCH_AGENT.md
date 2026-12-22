@@ -112,6 +112,14 @@ TestFlight / App Store builds.
 `DJUKEBOX_APNS_ENV=production`.** Those builds are signed with the production
 push entitlement, so APNs refuses their tokens at the default sandbox.
 
+## Host names the server answers to
+
+To keep web pages off the server, a request is refused (403) unless its `Host`
+is an IP address, this machine's host name, a name with no dot, or a name ending
+`.local`, `.lan`, `.home.arpa` or `.internal`. If clients connect by another name
+(a VPN's DNS name, say), list it in `DJUKEBOX_ALLOWED_HOSTS` (comma-separated),
+set the same way as the variables above; running the installer again keeps it.
+
 ## macOS notes
 
 - The first run may show prompts for **Local Network** access (Bonjour

@@ -1,3 +1,4 @@
+import Foundation
 import Vapor
 import DJukeboxCommon
 
@@ -60,6 +61,79 @@ struct TokenRedactionMiddleware: AsyncMiddleware {
     func respond(to req: Request, chainingTo next: AsyncResponder) async throws -> Response {
         req.url.path = redactedPath(req.url.path)
         return try await next.respond(to: req)
+    }
+}
+
+// Loopback is trusted without a token, so a web page open on the server Mac
+// (or one that has rebound its own domain name to this server) must not be able
+// to drive it. The native clients send no Origin and no Sec-Fetch-Site.
+//
+// Refused: a Host that isn't a name for this machine, an Origin other than the
+// server itself, and a browser request made on behalf of another site. That
+// last one covers GET links and images, which carry no Origin.
+struct ForeignRequestMiddleware: AsyncMiddleware {
+    let allowedHosts: Set<String>
+
+    init(environment: [String: String] = ProcessInfo.processInfo.environment,
+         machineName: String = Self.machineName())
+    {
+        let extra = environment["DJUKEBOX_ALLOWED_HOSTS"]?.split(separator: ",").map(String.init) ?? []
+        allowedHosts = Set((extra + [machineName]).map(Self.normalized).filter { !$0.isEmpty })
+    }
+
+    func respond(to req: Request, chainingTo next: AsyncResponder) async throws -> Response {
+        if let reason = refusal(of: req.headers) {
+            Log.w("refused a request from \(req.remoteAddress?.ipAddress ?? "unknown"): \(reason)")
+            throw Abort(.forbidden, reason: reason)
+        }
+        return try await next.respond(to: req)
+    }
+
+    /// Why a request with these headers is refused; nil when it is allowed.
+    func refusal(of headers: HTTPHeaders) -> String? {
+        let hosts = headers["Host"]
+        // every browser sends Host, so a request without one is from something else
+        if hosts.count > 1 || !hosts.allSatisfy(isOwnHost) { return "foreign Host" }
+        let own = hosts.first.map { "http://\($0)".lowercased() }
+        if !headers["Origin"].allSatisfy({ $0.lowercased() == own }) { return "foreign Origin" }
+        let site = headers.first(name: "Sec-Fetch-Site")?.lowercased()
+        if site == "cross-site" || site == "same-site" { return "request from another site" }
+        return nil
+    }
+
+    // `authority` is a Host header: "name", "name:port" or "[v6]:port". An IP
+    // address can't be rebound, and nor can a name outside public DNS.
+    private func isOwnHost(_ authority: String) -> Bool {
+        if authority.hasPrefix("[") {
+            guard let end = authority.firstIndex(of: "]") else { return false }
+            let address = String(authority[authority.index(after: authority.startIndex)..<end])
+            let rest = authority[authority.index(after: end)...]
+            var parsed = in6_addr()
+            return (rest.isEmpty || rest.hasPrefix(":"))
+              && address != "::" && inet_pton(AF_INET6, address, &parsed) == 1
+        }
+        let parts = authority.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count <= 2 else { return false }
+        let name = Self.normalized(String(parts[0]))
+        var parsed = in_addr()
+        // 0.0.0.0 reaches this machine from a browser without naming it
+        if inet_pton(AF_INET, name, &parsed) == 1 { return name != "0.0.0.0" }
+        if name.isEmpty { return false }
+        return !name.contains(".")   // includes "localhost"
+          || [".local", ".lan", ".home.arpa", ".internal"].contains(where: name.hasSuffix)
+          || allowedHosts.contains(name)
+    }
+
+    private static func normalized(_ name: String) -> String {
+        var name = name.trimmingCharacters(in: .whitespaces).lowercased()
+        if name.hasSuffix(".") { name.removeLast() }
+        return name
+    }
+
+    static func machineName() -> String {
+        var buffer = [CChar](repeating: 0, count: 256)
+        guard gethostname(&buffer, buffer.count - 1) == 0 else { return "" }
+        return String(decoding: buffer.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }
 }
 

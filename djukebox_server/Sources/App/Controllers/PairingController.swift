@@ -35,7 +35,11 @@ func pairingRoutes(_ app: Application, protected: any RoutesBuilder) throws {
     // curl -d '{"name":"Brian iPhone"}' -H 'content-type: application/json' localhost:8080/pair/request
     app.post("pair", "request") { req async throws -> PairRequestResponse in
         let body = try req.content.decode(PairRequestBody.self)
-        return PairRequestResponse(requestId: await pairingService.createRequest(name: body.name))
+        let address = req.remoteAddress?.ipAddress ?? "unknown"
+        guard let id = await pairingService.createRequest(name: body.name, from: address) else {
+            throw Abort(.tooManyRequests, reason: "too many pending pairing requests")
+        }
+        return PairRequestResponse(requestId: id)
     }
 
     // New device polls this to know when to prompt for the code (or that it was denied).
