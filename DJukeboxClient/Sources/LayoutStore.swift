@@ -18,13 +18,14 @@ public enum LayoutStorage {
           .appendingPathExtension("json")
     }
 
-    public static func loadData() -> Data? {
-        guard let url else { return nil }
+    // `override` is for tests; nil means the real layout file.
+    public static func loadData(from override: URL? = nil) -> Data? {
+        guard let url = override ?? url else { return nil }
         return try? Data(contentsOf: url)
     }
 
-    public static func save(_ data: Data) {
-        guard let url else { return }
+    public static func save(_ data: Data, to override: URL? = nil) {
+        guard let url = override ?? url else { return }
         do {
             try data.write(to: url)
         } catch {
@@ -32,7 +33,7 @@ public enum LayoutStorage {
         }
     }
 
-    public static func clear() {
-        if let url { try? FileManager.default.removeItem(at: url) }
+    public static func clear(at override: URL? = nil) {
+        if let url = override ?? url { try? FileManager.default.removeItem(at: url) }
     }
 }
