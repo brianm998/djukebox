@@ -11,9 +11,9 @@ import DJukeboxCommon
 // the audio-session interruption and route-change notifications.
 //
 // TrackFetcher calls refresh() whenever what it displays changes; commands act
-// on whichever queue (local or remote) is active. Interruptions and route
-// changes only concern the LOCAL queue: with the remote queue the server makes
-// the sound, not the phone.
+// on whichever queue (local or remote) is active. This is the only observer of
+// the interruption and route-change notifications; what they do to playback is
+// in PlaybackInterruptions.
 //
 // This deliberately never calls AVAudioSession.setActive: doing so from the
 // playback path broke offline playback before. AppDelegate sets the category.
@@ -32,8 +32,7 @@ public final class NowPlayingCoordinator {
     // weak: TrackFetcher only points back weakly too, Client owns this object
     weak var trackFetcher: TrackFetcher?
 
-    // set when an interruption paused local playback, so only that gets resumed
-    private var wasPlayingBeforeInterruption = false
+    private let interruptions: PlaybackInterruptions
 
     private var interruptionTask: Task<Void, Never>?
     private var routeChangeTask: Task<Void, Never>?
@@ -45,6 +44,7 @@ public final class NowPlayingCoordinator {
 
     init(trackFetcher: TrackFetcher) {
         self.trackFetcher = trackFetcher
+        self.interruptions = PlaybackInterruptions(trackFetcher: trackFetcher)
         Self.current = self
         registerRemoteCommands()
         observeInterruptions()
@@ -66,13 +66,7 @@ public final class NowPlayingCoordinator {
     }()
 
     func refresh() {
-        // something else resumed local playback, so there is nothing left for the
-        // end of the interruption to do (and a later user pause must stick)
-        if wasPlayingBeforeInterruption,
-           trackFetcher?.queues[.local]?.isPaused == false
-        {
-            wasPlayingBeforeInterruption = false
-        }
+        interruptions.playbackDidChange()
 
         guard Self.current === self else { return }
 
@@ -241,10 +235,10 @@ public final class NowPlayingCoordinator {
         do {
             switch command {
             case .play:
-                wasPlayingBeforeInterruption = false
+                interruptions.cancelResume()
                 _ = try await player.resumePlaying()
             case .pause:
-                wasPlayingBeforeInterruption = false
+                interruptions.cancelResume()
                 // guarded: pausing the local player twice would resume it
                 if !isActiveQueuePaused {
                     _ = try await player.pausePlaying()
@@ -278,10 +272,10 @@ public final class NowPlayingCoordinator {
             for await event in events {
                 switch AVAudioSession.InterruptionType(rawValue: event.type) {
                 case .began:
-                    await self?.interruptionBegan()
+                    await self?.interruptions.began()
                 case .ended:
                     let options = AVAudioSession.InterruptionOptions(rawValue: event.options)
-                    await self?.interruptionEnded(shouldResume: options.contains(.shouldResume))
+                    await self?.interruptions.ended(shouldResume: options.contains(.shouldResume))
                 default:
                     break
                 }
@@ -299,50 +293,10 @@ public final class NowPlayingCoordinator {
             for await reason in reasons {
                 // e.g. headphones unplugged: don't carry on out of the speaker
                 if AVAudioSession.RouteChangeReason(rawValue: reason) == .oldDeviceUnavailable {
-                    await self?.outputDeviceRemoved()
+                    await self?.interruptions.outputDeviceRemoved()
                 }
             }
         }
-    }
-
-    private func interruptionBegan() async {
-        if await pauseLocalIfPlaying() {
-            wasPlayingBeforeInterruption = true
-        }
-    }
-
-    private func interruptionEnded(shouldResume: Bool) async {
-        let resume = shouldResume && wasPlayingBeforeInterruption
-        wasPlayingBeforeInterruption = false
-        guard resume, let local = trackFetcher?.queues[.local] else { return }
-        do {
-            _ = try await local.resumePlaying()
-        } catch {
-            Log.e("could not resume after interruption: \(error)")
-        }
-        trackFetcher?.refreshQueue()
-    }
-
-    private func outputDeviceRemoved() async {
-        // an interruption ending after this must not start the speaker either
-        wasPlayingBeforeInterruption = false
-        _ = await pauseLocalIfPlaying()
-    }
-
-    // returns true if the local queue was playing and has now been paused
-    private func pauseLocalIfPlaying() async -> Bool {
-        guard let local = trackFetcher?.queues[.local] as? AsyncAudioPlayer,
-              local.player.playingTrack != nil,
-              !local.isPaused // pausing a paused local player would resume it
-        else { return false }
-        do {
-            _ = try await local.pausePlaying()
-        } catch {
-            Log.e("could not pause local playback: \(error)")
-            return false
-        }
-        trackFetcher?.refreshQueue()
-        return true
     }
 }
 #endif
