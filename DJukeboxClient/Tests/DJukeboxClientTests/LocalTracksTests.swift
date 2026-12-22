@@ -141,6 +141,11 @@ struct LocalTracksTests {
         #expect(store.audioTrack(forHash: "sha0")?.Title == latestTitle["sha0"])
     }
 
+    // a directory opens for reading but every read of it fails
+    @Test func aFailedReadIsNotAudio() {
+        #expect(!LocalTracks.isLikelyAudioFile(atPath: FileManager.default.temporaryDirectory.path))
+    }
+
     // the first bytes of a file: each "\u{..}" below is a single byte
     private func bytes(_ text: String) -> [UInt8] {
         text.unicodeScalars.map { UInt8($0.value) }
