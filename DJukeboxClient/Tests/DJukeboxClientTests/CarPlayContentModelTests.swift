@@ -215,4 +215,70 @@ struct CarPlayContentModelTests {
         #expect(titles(s) == ["Tb1", "Tc1"])
         #expect(s.sections[0].rows[0].subtitle == "Now playing · Beck")
     }
+
+    @Test func lettersScreenIsFastForALargeLibrary() {
+        let tracks = (0..<10_000).map { track("s\($0)", artist: "Artist \($0 % 1_000)", album: "Album") }
+        let fetcher = makeFetcher(tracks: tracks)
+        fetcher.artists = Array(tracks.prefix(1_000))
+        fetcher.cachedTrackSHA1s = Set(tracks.map(\.SHA1))
+        let model = CarPlayContentModel(trackFetcher: fetcher)
+        let clock = ContinuousClock()
+        var screen: CarPlayScreen?
+        // best of several, so a busy test machine does not decide the result
+        let best = (0..<5).map { _ in clock.measure { screen = model.screen(for: .letters) } }.min()!
+        #expect(screen?.sections.first?.rows.first?.subtitle == "1000 artists")
+        #expect(best < .milliseconds(50))
+    }
+
+    @Test func identicalRefreshCausesNoTemplateUpdate() async {
+        let (model, fetcher, _) = rig(cached: ["a1"])
+        var updates: [CarPlayList] = []
+        let refresher = CarPlayRefresher(model: model, delay: .zero) { list, _ in updates.append(list) }
+        fetcher.pendingTracks = [track("c1", artist: "Cher", album: "Believe")]
+        refresher.attach(trackFetcher: fetcher)
+        #expect(updates == [.actions, .queue, .upNext, .library])
+
+        updates = []
+        fetcher.pendingTracks = [track("c1", artist: "Cher", album: "Believe")]
+        fetcher.totalDuration = 12
+        await refresher.pending?.value
+        #expect(updates.isEmpty)
+        #expect(refresher.libraryBuilds == 1)
+
+        refresher.forget(.upNext)
+        refresher.refresh()
+        #expect(updates == [.upNext])
+    }
+
+    @Test func changesAreCoalescedAndLibraryFollowsDownloads() async {
+        let (model, fetcher, _) = rig(cached: ["a1"])
+        var updates: [CarPlayList] = []
+        let refresher = CarPlayRefresher(model: model, delay: .zero) { list, _ in updates.append(list) }
+        refresher.attach(trackFetcher: fetcher)
+
+        updates = []
+        fetcher.currentTrack = track("b1", artist: "Beck", album: "Odelay")
+        fetcher.pendingTracks = [track("c1", artist: "Cher", album: "Believe")]
+        #expect(updates.isEmpty)
+        await refresher.pending?.value
+        #expect(updates == [.queue, .upNext])
+        #expect(refresher.libraryBuilds == 1)
+
+        updates = []
+        fetcher.cachedTrackSHA1s = ["a1", "b1"]
+        await refresher.pending?.value
+        #expect(updates == [.library])
+        #expect(refresher.libraryBuilds == 2)
+
+        // a catalog reload
+        fetcher.artists = fetcher.artists.filter { $0.Artist != "Beck" }
+        await refresher.pending?.value
+        #expect(refresher.libraryBuilds == 3)
+
+        updates = []
+        fetcher.currentTrack = nil
+        refresher.detach()
+        #expect(refresher.pending == nil)
+        #expect(updates.isEmpty)
+    }
 }
