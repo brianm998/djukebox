@@ -312,6 +312,16 @@ final class AppTests: XCTestCase {
         }
     }
 
+    func testOutOfRangeMoveIsBadRequestAndLeavesQueue() async throws {
+        try await withQueue { tester, player, token in
+            for indexes in ["-1/0", "3/0", "0/-1", "0/3", "1/2"] {
+                let res = try await self.send(tester, .GET, "move/\(self.trackA)/\(indexes)", token: token)
+                XCTAssertEqual(res.status, .badRequest, indexes)
+            }
+            XCTAssertEqual(player.trackQueue, [self.trackA, self.trackB, self.trackC])
+        }
+    }
+
     func testStopClearsQueue() async throws {
         try await withQueue { tester, _, token in
             let stop = try await self.send(tester, .GET, "stop", token: token)
