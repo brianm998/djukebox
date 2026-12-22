@@ -1,6 +1,12 @@
 import Vapor
+import NIOCore
 import DJukeboxCommon
 import Foundation
+
+// How often /stream pings its client; one that hasn't answered by the next ping
+// is closed, so a dead or suspended peer lasts at most twice this.
+// nonisolated(unsafe) var: only so tests can shorten it.
+nonisolated(unsafe) var streamPingInterval: TimeAmount = .seconds(30)
 
 // F32: many route handlers call straight into JukeboxDatabase (synchronous
 // SQLite via a private serial DispatchQueue, see JukeboxDatabase.swift) or do
@@ -295,31 +301,14 @@ func playerRoutes(_ protected: any RoutesBuilder) throws {
     // Play a randomly selected track.
     // curl -H Authorization:<token> localhost:8080/rand
     protected.get("rand") { req -> AudioTrack in
-        let random = Int.random(in: 0..<trackFinder.tracks.count)
-        let hash = Array(trackFinder.tracks.keys)[random]
-        audioPlayer.play(sha1Hash: hash)
-        if let audioTrack = trackFinder.audioTrack(forHash: hash) as? AudioTrack {
-            return audioTrack
-        } else {
-            throw Abort(.notFound)
-        }
+        return try playOne(of: Array(trackFinder.tracks.keys))
     }
 
-    // Play a randomly selected track by a given credit
+    // Play a randomly selected track by a given artist (see TrackFinder.hashes)
     // curl -H Authorization:<token> localhost:8080/rand/Queen
-    protected.get("rand", ":credit") { req -> AudioTrack in
-        if let credit = req.parameters.get("credit") {
-            let array = trackFinder.tracks(forCredit: credit)
-            let random = Int.random(in: 0..<array.count)
-            let hash = Array(array.keys)[random]
-            audioPlayer.play(sha1Hash: hash)
-            if let audioTrack = trackFinder.audioTrack(forHash: hash) as? AudioTrack {
-                return audioTrack
-            } else {
-                throw Abort(.notFound)
-            }
-        }
-        throw Abort(.notFound)
+    protected.get("rand", ":artist") { req -> AudioTrack in
+        guard let artist = req.parameters.get("artist") else { throw Abort(.notFound) }
+        return try playOne(of: trackFinder.hashes(forArtist: artist))
     }
 
     // Play a randomly selected track that hasn't been played before, or, when
@@ -329,11 +318,11 @@ func playerRoutes(_ protected: any RoutesBuilder) throws {
         return try playNewRandom(from: Array(trackFinder.tracks.keys))
     }
 
-    // The same, for a given credit
+    // The same, for a given artist
     // curl -H Authorization:<token> localhost:8080/newrand/Queen
-    protected.get("newrand", ":credit") { req -> AudioTrack in
-        guard let credit = req.parameters.get("credit") else { throw Abort(.notFound) }
-        return try playNewRandom(from: Array(trackFinder.tracks(forCredit: credit).keys))
+    protected.get("newrand", ":artist") { req -> AudioTrack in
+        guard let artist = req.parameters.get("artist") else { throw Abort(.notFound) }
+        return try playNewRandom(from: trackFinder.hashes(forArtist: artist))
     }
 
     // clear the playing queue, leaving only the currently playing song in place
@@ -458,6 +447,7 @@ func playerRoutes(_ protected: any RoutesBuilder) throws {
         // a device removed while connected loses the socket too
         let loopback = isLoopback(req)
         let token = req.headers.first(name: "Authorization")
+        ws.pingInterval = streamPingInterval
         let session = StreamSession(ws: ws) {
             isTrusted(loopback: loopback, credential: token, pairing: pairingService)
         }
@@ -522,34 +512,6 @@ func playerRoutes(_ protected: any RoutesBuilder) throws {
 
         return listQueue()
     }
-
-    @Sendable func isInQueue(_ hash: String) -> Bool {
-        if let playingTrack = audioPlayer.playingTrack,
-           playingTrack.SHA1 == hash
-        {
-            return true
-        }
-
-        for queueHash in audioPlayer.trackQueue {
-            if queueHash == hash { return true }
-        }
-
-        return false
-    }
-
-    @Sendable func playNewRandom(from hashes: [String]) throws -> AudioTrack {
-        let lastHeard = history.lastHeard()
-        guard let hash = NewRandomPick.pick(from: hashes,
-                                            lastHeard: { lastHeard[$0] },
-                                            isUsable: { !isInQueue($0) }),
-              let audioTrack = trackFinder.audioTrack(forHash: hash) as? AudioTrack
-        else {
-            Log.w("no track available for new random")
-            throw Abort(.notFound)
-        }
-        audioPlayer.play(sha1Hash: hash)
-        return audioTrack
-    }
 }
 
 // Snapshot of the server's current playing queue. File-scope so the /queue route
@@ -568,6 +530,44 @@ func playerRoutes(_ protected: any RoutesBuilder) throws {
                         tracks: tracks,
                         playingTrackDuration: audioPlayer.playingTrackDuration,
                         playingTrackPosition: audioPlayer.playingTrackPosition)
+}
+
+/// Queues one of `hashes` at random; 404 when there is nothing to choose from.
+private func playOne(of hashes: [String]) throws -> AudioTrack {
+    guard let hash = hashes.randomElement(),
+          let audioTrack = trackFinder.audioTrack(forHash: hash) as? AudioTrack
+    else { throw Abort(.notFound) }
+    audioPlayer.play(sha1Hash: hash)
+    return audioTrack
+}
+
+/// Queues the NewRandomPick of `hashes`; 404 when none can be played.
+private func playNewRandom(from hashes: [String]) throws -> AudioTrack {
+    let lastHeard = history.lastHeard()
+    guard let hash = NewRandomPick.pick(from: hashes,
+                                        lastHeard: { lastHeard[$0] },
+                                        isUsable: { !isInQueue($0) }),
+          let audioTrack = trackFinder.audioTrack(forHash: hash) as? AudioTrack
+    else {
+        Log.w("no track available for new random")
+        throw Abort(.notFound)
+    }
+    audioPlayer.play(sha1Hash: hash)
+    return audioTrack
+}
+
+private func isInQueue(_ hash: String) -> Bool {
+    if let playingTrack = audioPlayer.playingTrack,
+       playingTrack.SHA1 == hash
+    {
+        return true
+    }
+
+    for queueHash in audioPlayer.trackQueue {
+        if queueHash == hash { return true }
+    }
+
+    return false
 }
 
 // server-side clamp so a client can't request an extreme (clipping / silencing)

@@ -39,15 +39,13 @@ public final class TrackFinder: TrackFinderType, @unchecked Sendable {
         }
     }
 
-    public func tracks(forCredit credit: String) -> [String: (AudioTrackType, [URL])] {
+    /// Hashes of the tracks by `name`: those whose Artist is `name` (what the
+    /// clients send), or failing that, those whose Credit is.
+    public func hashes(forArtist name: String) -> [String] {
         lock.lock(); defer { lock.unlock() }
-        var ret: [String: (AudioTrackType, [URL])] = [:]
-        for (hash, (track, urls)) in _tracks {
-            if track.Credit == credit {
-                ret[hash] = (track, urls)
-            }
-        }
-        return ret
+        let byArtist = _tracks.filter { ($0.value.0 as? AudioTrack)?.Artist == name }
+        if !byArtist.isEmpty { return Array(byArtist.keys) }
+        return _tracks.filter { $0.value.0.Credit == name }.map(\.key)
     }
 
     public func audioTrack(forHash sha1Hash: String) -> AudioTrackType? {

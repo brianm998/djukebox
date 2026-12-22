@@ -1,6 +1,8 @@
 @testable import App
 import XCTVapor
 import Logging
+import NIOCore
+import NIOPosix
 import NIOConcurrencyHelpers
 import DJukeboxCommon
 
@@ -288,6 +290,69 @@ final class AppTests: XCTestCase {
         }
     }
 
+    // MARK: - /stream
+
+    // A raw TCP client upgrades to a WebSocket and then never says another
+    // word, like a phone that left the WiFi: the server must hang up on it.
+    func testStreamClosesAPeerThatStopsAnswering() async throws {
+        let interval = streamPingInterval
+        streamPingInterval = .milliseconds(200)
+        defer { streamPingInterval = interval }
+
+        let app = try await Application.make(.testing)
+        do {
+            audioPlayer = FakeAudioPlayer()
+            try configure(app)
+            // not app.startup(), which parses the test runner's arguments
+            try await app.asyncBoot()
+            try await app.server.start(address: .hostname("127.0.0.1", port: 0))
+            let port = try XCTUnwrap(app.http.server.shared.localAddress?.port)
+
+            let peer = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+              .connect(host: "127.0.0.1", port: port).get()
+            let upgrade = [
+                "GET /stream HTTP/1.1", "Host: 127.0.0.1",
+                "Connection: Upgrade", "Upgrade: websocket",
+                "Sec-WebSocket-Version: 13",
+                "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==", "", "",
+            ].joined(separator: "\r\n")
+            try await peer.writeAndFlush(ByteBuffer(string: upgrade)).get()
+
+            let closed = XCTestExpectation(description: "server closed the silent peer")
+            peer.closeFuture.whenComplete { _ in closed.fulfill() }
+            let result = await XCTWaiter().fulfillment(of: [closed], timeout: 5)
+            XCTAssertEqual(result, .completed)
+            try? await peer.close().get()
+        } catch {
+            await app.server.shutdown()
+            try? await app.asyncShutdown()
+            throw error
+        }
+        await app.server.shutdown()
+        try await app.asyncShutdown()
+    }
+
+    // While a meter frame is unsent (a slow reader), later ones are dropped.
+    func testOnlyOneMeterFrameIsEverUnsent() throws {
+        let loop = MultiThreadedEventLoopGroup.singleton.any()
+        let gate = UnsentFrameGate()
+        var writes: [EventLoopPromise<Void>] = []
+
+        XCTAssertTrue(gate.send(on: loop) { writes.append($0) })
+        XCTAssertFalse(gate.send(on: loop) { writes.append($0) })
+        XCTAssertEqual(writes.count, 1)
+
+        writes[0].succeed(())
+        try writes[0].futureResult.wait()
+        XCTAssertTrue(gate.send(on: loop) { writes.append($0) })
+
+        // a failed write (socket gone) frees the gate too
+        writes[1].fail(ChannelError.ioOnClosedChannel)
+        XCTAssertThrowsError(try writes[1].futureResult.wait())
+        XCTAssertTrue(gate.send(on: loop) { writes.append($0) })
+        writes[2].succeed(())
+    }
+
     // MARK: - startup
 
     func testMusicDirCheck() throws {
@@ -476,6 +541,82 @@ final class AppTests: XCTestCase {
             let res = try await self.send(tester, .GET, "shuffle", token: token)
             XCTAssertEqual(res.status, .ok)
             XCTAssertEqual(player.shuffleCount, 1)
+        }
+    }
+
+    // MARK: - random picks
+
+    private func catalogTrack(_ hash: String, credit: String, artist: String) -> AudioTrack {
+        AudioTrack(Credit: credit, Artist: artist, Album: nil, Conductor: nil,
+                   Title: hash, Filename: "\(hash).mp3", SHA1: hash, Duration: nil,
+                   AudioBitrate: nil, SampleRate: nil, TrackNumber: nil, Genre: nil,
+                   Year: nil, OriginalDate: nil)
+    }
+
+    /// Replaces the catalog for the rest of the current app; the next
+    /// `configure` rebuilds it from the fixtures.
+    private func setCatalog(_ tracks: [AudioTrack]) {
+        trackFinder.tracks = Dictionary(uniqueKeysWithValues: tracks.map {
+            ($0.SHA1, ($0 as AudioTrackType, [URL(fileURLWithPath: "/dev/null")]))
+        })
+    }
+
+    func testRandomPicksFromEmptyCatalogAreNotFound() async throws {
+        try await withApp(loopback: true) { tester, player in
+            self.setCatalog([])
+            for path in ["rand", "rand/Queen", "newrand", "newrand/Queen"] {
+                let res = try await self.send(tester, .GET, path)
+                XCTAssertEqual(res.status, .notFound, path)
+            }
+            XCTAssertEqual(player.trackQueue, [])
+        }
+    }
+
+    func testRandomPicksForUnknownArtistAreNotFound() async throws {
+        try await withApp(loopback: true) { tester, player in
+            for path in ["rand/Nobody", "newrand/Nobody"] {
+                let res = try await self.send(tester, .GET, path)
+                XCTAssertEqual(res.status, .notFound, path)
+            }
+            XCTAssertEqual(player.trackQueue, [])
+        }
+    }
+
+    func testRandomPicksMatchArtistThenCredit() async throws {
+        try await withApp(loopback: true) { tester, player in
+            // unplayed hashes of their own, since the history is shared
+            let byArtist = UUID().uuidString
+            let byCredit = UUID().uuidString
+            self.setCatalog([
+                self.catalogTrack(byArtist, credit: "Singer", artist: "Band"),
+                self.catalogTrack(byCredit, credit: "Band", artist: "Other"),
+            ])
+            // the Artist match wins over another track's Credit; "Singer" is only a Credit
+            for (path, hash) in [("rand/Band", byArtist), ("newrand/Band", byArtist),
+                                 ("rand/Singer", byArtist), ("newrand/Singer", byArtist)]
+            {
+                player.clearQueue()
+                let res = try await self.send(tester, .GET, path)
+                XCTAssertEqual(res.status, .ok, path)
+                XCTAssertEqual(try res.content.decode(AudioTrack.self).SHA1, hash, path)
+                XCTAssertEqual(player.trackQueue, [hash], path)
+            }
+        }
+    }
+
+    // the path is what the client sends; see ServerAudioPlayerPathTests
+    func testRandomPicksFindArtistWithEscapedName() async throws {
+        try await withApp(loopback: true) { tester, _ in
+            for (name, escaped) in [("AC/DC", "AC%2FDC"), ("Who? #1", "Who%3F%20%231")] {
+                let hash = UUID().uuidString
+                self.setCatalog([self.catalogTrack(hash, credit: name, artist: name)])
+                for path in ["rand/\(escaped)", "newrand/\(escaped)"] {
+                    audioPlayer.clearQueue()
+                    let res = try await self.send(tester, .GET, path)
+                    XCTAssertEqual(res.status, .ok, path)
+                    XCTAssertEqual(try res.content.decode(AudioTrack.self).SHA1, hash, path)
+                }
+            }
         }
     }
 

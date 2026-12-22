@@ -30,7 +30,7 @@ private struct Sandbox {
     let downloads: TrackDownloads
     let tracks = [makeTrack("a"), makeTrack("b")]
 
-    var databaseURL: URL { dir.appendingPathComponent("tracks.sqlite3") }
+    var databaseURL: URL { dir.appendingPathComponent(LocalCache.databaseName) }
 
     init() throws {
         dir = FileManager.default.temporaryDirectory
@@ -47,8 +47,8 @@ private struct Sandbox {
                             restoring: RuntimeState(isPaused: true, isOffline: false,
                                                     playingQueue: .local),
                             makeLocalTracks: {
-            LocalTracks(trackFinder: $0, databaseURL: databaseURL, scanDisk: false,
-                        cacheDir: dir, downloads: downloads)
+            LocalTracks(trackFinder: $0, directory: dir, scanDisk: false,
+                        downloads: downloads)
         })
         let fetcher = client.trackFetcher
         fetcher.persistsOnQueueChange = false

@@ -1,9 +1,35 @@
 import Vapor
 import DJukeboxCommon
 
+// Lets one write be outstanding at a time: meter frames are only worth their
+// latest value, so they are dropped, not queued, while a peer isn't keeping up.
+final class UnsentFrameGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var unsent = false   // guarded by lock
+
+    /// Calls `write` with a promise, which it must complete once the data is
+    /// written (or failed). Returns false, without calling it, while an earlier
+    /// write is unfinished.
+    func send(on eventLoop: any EventLoop, _ write: (EventLoopPromise<Void>) -> Void) -> Bool {
+        let free = lock.withLock {
+            if unsent { return false }
+            unsent = true
+            return true
+        }
+        guard free else { return false }
+        let promise = eventLoop.makePromise(of: Void.self)
+        promise.futureResult.whenComplete { _ in
+            self.lock.withLock { self.unsent = false }
+        }
+        write(promise)
+        return true
+    }
+}
+
 // Pushes state to one connected /stream WebSocket client, replacing the old
 // polling of /levels, /queue and /history. On a 50 ms tick it sends:
 //   • levels   — every tick while playing (~20 Hz); one silent frame on stop.
+//                Skipped while the previous one is still unsent (slow reader).
 //   • queue    — whenever the playing queue changes (membership / pause).
 //   • position — a couple of times a second while playing, so the client's
 //                progress bar advances between (rarer) queue frames.
@@ -23,6 +49,7 @@ final class StreamSession: @unchecked Sendable {
 
     private var tickCount = 0
     private var sentSilentLevels = false
+    private let levelsGate = UnsentFrameGate()
     private var lastQueueSignature = ""
     private var lastHistoryVersion = 0
 
@@ -76,10 +103,10 @@ final class StreamSession: @unchecked Sendable {
         if audioPlayer.outputLevels.available {
             if playing {
                 sentSilentLevels = false
-                send(.levels(audioPlayer.outputLevels))
+                sendLevels(audioPlayer.outputLevels)
             } else if !sentSilentLevels {
-                sentSilentLevels = true
-                send(.levels(.silent))
+                // retried next tick if skipped, so the client's meter does drop
+                sentSilentLevels = sendLevels(.silent)
             }
         }
 
@@ -107,9 +134,17 @@ final class StreamSession: @unchecked Sendable {
         }
     }
 
-    private func send(_ frame: StreamFrame) {
+    @discardableResult
+    private func sendLevels(_ levels: AudioLevels) -> Bool {
+        levelsGate.send(on: ws.eventLoop) { send(.levels(levels), promise: $0) }
+    }
+
+    private func send(_ frame: StreamFrame, promise: EventLoopPromise<Void>? = nil) {
         guard let data = try? encoder.encode(frame),
-              let json = String(data: data, encoding: .utf8) else { return }
-        ws.send(json)
+              let json = String(data: data, encoding: .utf8) else {
+            promise?.succeed(())
+            return
+        }
+        ws.send(json, promise: promise)
     }
 }
