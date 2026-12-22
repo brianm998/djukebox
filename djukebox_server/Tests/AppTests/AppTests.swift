@@ -329,6 +329,82 @@ final class AppTests: XCTestCase {
         }
     }
 
+    // MARK: - random picks
+
+    private func catalogTrack(_ hash: String, credit: String, artist: String) -> AudioTrack {
+        AudioTrack(Credit: credit, Artist: artist, Album: nil, Conductor: nil,
+                   Title: hash, Filename: "\(hash).mp3", SHA1: hash, Duration: nil,
+                   AudioBitrate: nil, SampleRate: nil, TrackNumber: nil, Genre: nil,
+                   Year: nil, OriginalDate: nil)
+    }
+
+    /// Replaces the catalog for the rest of the current app; the next
+    /// `configure` rebuilds it from the fixtures.
+    private func setCatalog(_ tracks: [AudioTrack]) {
+        trackFinder.tracks = Dictionary(uniqueKeysWithValues: tracks.map {
+            ($0.SHA1, ($0 as AudioTrackType, [URL(fileURLWithPath: "/dev/null")]))
+        })
+    }
+
+    func testRandomPicksFromEmptyCatalogAreNotFound() async throws {
+        try await withApp(loopback: true) { tester, player in
+            self.setCatalog([])
+            for path in ["rand", "rand/Queen", "newrand", "newrand/Queen"] {
+                let res = try await self.send(tester, .GET, path)
+                XCTAssertEqual(res.status, .notFound, path)
+            }
+            XCTAssertEqual(player.trackQueue, [])
+        }
+    }
+
+    func testRandomPicksForUnknownArtistAreNotFound() async throws {
+        try await withApp(loopback: true) { tester, player in
+            for path in ["rand/Nobody", "newrand/Nobody"] {
+                let res = try await self.send(tester, .GET, path)
+                XCTAssertEqual(res.status, .notFound, path)
+            }
+            XCTAssertEqual(player.trackQueue, [])
+        }
+    }
+
+    func testRandomPicksMatchArtistThenCredit() async throws {
+        try await withApp(loopback: true) { tester, player in
+            // unplayed hashes of their own, since the history is shared
+            let byArtist = UUID().uuidString
+            let byCredit = UUID().uuidString
+            self.setCatalog([
+                self.catalogTrack(byArtist, credit: "Singer", artist: "Band"),
+                self.catalogTrack(byCredit, credit: "Band", artist: "Other"),
+            ])
+            // the Artist match wins over another track's Credit; "Singer" is only a Credit
+            for (path, hash) in [("rand/Band", byArtist), ("newrand/Band", byArtist),
+                                 ("rand/Singer", byArtist), ("newrand/Singer", byArtist)]
+            {
+                player.clearQueue()
+                let res = try await self.send(tester, .GET, path)
+                XCTAssertEqual(res.status, .ok, path)
+                XCTAssertEqual(try res.content.decode(AudioTrack.self).SHA1, hash, path)
+                XCTAssertEqual(player.trackQueue, [hash], path)
+            }
+        }
+    }
+
+    // the path is what the client sends; see ServerAudioPlayerPathTests
+    func testRandomPicksFindArtistWithEscapedName() async throws {
+        try await withApp(loopback: true) { tester, _ in
+            for (name, escaped) in [("AC/DC", "AC%2FDC"), ("Who? #1", "Who%3F%20%231")] {
+                let hash = UUID().uuidString
+                self.setCatalog([self.catalogTrack(hash, credit: name, artist: name)])
+                for path in ["rand/\(escaped)", "newrand/\(escaped)"] {
+                    audioPlayer.clearQueue()
+                    let res = try await self.send(tester, .GET, path)
+                    XCTAssertEqual(res.status, .ok, path)
+                    XCTAssertEqual(try res.content.decode(AudioTrack.self).SHA1, hash, path)
+                }
+            }
+        }
+    }
+
     // MARK: - history
 
     // The in-RAM history is shared by all tests, so each one uses its own hash.
