@@ -1,5 +1,21 @@
 import Foundation
 
+// A copy of what a player is doing at one moment.
+public struct PlaybackState: Sendable {
+    public let isPaused: Bool
+    public let playingTrack: AudioTrackType?
+    public let playingTrackDuration: TimeInterval?
+    public let trackQueue: [String]   // pending, not including the playing track
+
+    public init(isPaused: Bool, playingTrack: AudioTrackType?,
+                playingTrackDuration: TimeInterval?, trackQueue: [String]) {
+        self.isPaused = isPaused
+        self.playingTrack = playingTrack
+        self.playingTrackDuration = playingTrackDuration
+        self.trackQueue = trackQueue
+    }
+}
+
 public protocol AudioPlayerType {
     var isPaused: Bool { get set }
     var trackQueue: [String] { get } // rename to pendingTracks
@@ -10,7 +26,11 @@ public protocol AudioPlayerType {
 
     // The playback point, in seconds, within the timeline of the sound associated with the audio player.
     var playingTrackPosition: TimeInterval? { get set }
-    
+
+    // The values above read together. A player that is read from several threads
+    // must take them in one step; the default below reads them one at a time.
+    var playbackState: PlaybackState { get }
+
     func play(sha1Hash: String)
     func stopPlaying(sha1Hash: String, atIndex index: Int)
     func skip()
@@ -37,5 +57,9 @@ public protocol AudioPlayerType {
 public extension AudioPlayerType {
     func setLivePlaybackGain(decibels: Double) { }
     var outputLevels: AudioLevels { .unavailable }
+    var playbackState: PlaybackState {
+        PlaybackState(isPaused: isPaused, playingTrack: playingTrack,
+                      playingTrackDuration: playingTrackDuration, trackQueue: trackQueue)
+    }
 }
 

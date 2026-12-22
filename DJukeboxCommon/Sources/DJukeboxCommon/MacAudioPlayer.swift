@@ -3,10 +3,14 @@ import AVFoundation
 import Dispatch
 import os
 
-// @unchecked Sendable: a process-wide singleton audio player. Its queue mutations
-// are guarded by `trackQueueLock`; the remaining playback state is only
-// touched from the serial audio dispatch queue / the node completion callback.
-// Kept unchecked so the server can hold it in a global `any AudioPlayerType & Sendable`.
+// @unchecked Sendable: a process-wide singleton audio player, used from the serial
+// audio dispatch queue and, concurrently, from the server's request and streaming
+// threads. Everything those other threads can read or write (the pending queue,
+// the playing track and its duration, the playing and paused flags) lives in
+// `State` behind `stateLock`, and is handed out as copies. The remaining stored
+// vars (the current file, the play generation, the meter tap flag) are private and
+// only touched on the dispatch queue. The playback position is not stored here:
+// it is asked of the player node.
 //
 // Playback runs through an AVAudioEngine graph — playerNode -> eq -> mainMixer —
 // rather than a bare AVAudioPlayer, because AVAudioPlayer.volume is clamped to
@@ -17,22 +21,42 @@ import os
 public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
     let dispatchQueue = DispatchQueue(label: "djukebox-audio-player")
 
-    public var isPlaying = false
-
-    // Guards every read/mutation of the pending-track queue (including
-    // shuffleQueue(), which used to mutate it with no lock at all).
-    private let trackQueueLock = OSAllocatedUnfairLock(initialState: [String]())
-
-    public var trackQueue: [String] {
-        trackQueueLock.withLock { $0 }
+    private struct State: Sendable {
+        var trackQueue: [String] = []
+        var playingTrack: AudioTrackType?
+        var playingTrackDuration: TimeInterval?
+        var isPlaying = false
+        var isPaused = false
     }
 
-    public var playingTrack: AudioTrackType?
+    private let stateLock = OSAllocatedUnfairLock(initialState: State())
+
+    public internal(set) var isPlaying: Bool {
+        get { stateLock.withLock { $0.isPlaying } }
+        set { stateLock.withLock { $0.isPlaying = newValue } }
+    }
+
+    public var trackQueue: [String] {
+        stateLock.withLock { $0.trackQueue }
+    }
+
+    public var playingTrack: AudioTrackType? {
+        stateLock.withLock { $0.playingTrack }
+    }
 
     // The total duration, in seconds, of the sound associated with the audio player.
     public var playingTrackDuration: TimeInterval? {
-        guard let audioFile else { return nil }
-        return Double(audioFile.length) / audioFile.processingFormat.sampleRate
+        stateLock.withLock { $0.playingTrackDuration }
+    }
+
+    // One copy of the whole state, so its parts agree with each other.
+    public var playbackState: PlaybackState {
+        stateLock.withLock {
+            PlaybackState(isPaused: $0.isPaused,
+                          playingTrack: $0.playingTrack,
+                          playingTrackDuration: $0.playingTrackDuration,
+                          trackQueue: $0.trackQueue)
+        }
     }
 
     // The playback point, in seconds, within the timeline of the sound currently
@@ -52,7 +76,10 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
         }
     }
 
-    public var isPaused = false
+    public var isPaused: Bool {
+        get { stateLock.withLock { $0.isPaused } }
+        set { stateLock.withLock { $0.isPaused = newValue } }
+    }
 
     let trackFinder: TrackFinderType
 
@@ -107,19 +134,20 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
     }
 
     public func clearQueue() {
-        trackQueueLock.withLock { $0 = [] }
+        stateLock.withLock { $0.trackQueue = [] }
     }
 
     // Both indexes must be inside the queue and `fromIndex` must hold `track`: the
     // caller's list can be stale, since the queue advances underneath it.
     public func move(track: AudioTrackType, fromIndex: Int, toIndex: Int) -> Bool {
-        trackQueueLock.withLock { queue in
-            guard queue.indices.contains(fromIndex),
-                  queue.indices.contains(toIndex),
-                  queue[fromIndex] == track.SHA1
+        let hash = track.SHA1
+        return stateLock.withLock { state in
+            guard state.trackQueue.indices.contains(fromIndex),
+                  state.trackQueue.indices.contains(toIndex),
+                  state.trackQueue[fromIndex] == hash
             else { return false }
-            queue.remove(at: fromIndex)
-            queue.insert(track.SHA1, at: toIndex)
+            state.trackQueue.remove(at: fromIndex)
+            state.trackQueue.insert(hash, at: toIndex)
             return true
         }
     }
@@ -133,23 +161,31 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
             }
         }
 
-        self.playingTrack = nil
-        self.isPlaying = false
-        self.audioFile = nil
+        clearPlayingTrack()
         Log.d("calling serviceQueue from playingDone()")
         self.serviceQueue()
     }
 
+    // must be called on dispatchQueue
+    private func clearPlayingTrack() {
+        stateLock.withLock {
+            $0.playingTrack = nil
+            $0.playingTrackDuration = nil
+            $0.isPlaying = false
+        }
+        audioFile = nil
+    }
+
     public func stopPlaying(sha1Hash: String, atIndex index: Int) {
         Log.d("should stop playing \(sha1Hash) trackQueue.count \(trackQueue.count)");
-        trackQueueLock.withLock { queue in
-            for (trackIndex, hash) in queue.enumerated() {
+        stateLock.withLock { state in
+            for (trackIndex, hash) in state.trackQueue.enumerated() {
                 Log.d("index \(trackIndex) hash \(sha1Hash)")
                 if hash == sha1Hash,
                    index == trackIndex
                 {
                     Log.d("index \(index) needs to be removed")
-                    queue.remove(at: index)
+                    state.trackQueue.remove(at: index)
                 }
             }
         }
@@ -157,7 +193,7 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
 
     public func play(sha1Hash: String) {
         // XXX look up this hash beforehand, and throw error if not found?
-        trackQueueLock.withLock { $0.append(sha1Hash) }
+        stateLock.withLock { $0.trackQueue.append(sha1Hash) }
         Log.d("calling serviceQueue from play")
         // AVAudioEngine graph mutation is not thread-safe: funnel every engine /
         // node operation through the serial dispatchQueue (the completion callback
@@ -175,12 +211,12 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
                 } catch {
                     Log.d("coudn't write history: \(error)")
                 }
-                self.playingTrack = nil // keep skipped songs out of history (track these?)
+                // keep skipped songs out of history (track these?)
+                self.stateLock.withLock { $0.playingTrack = nil }
             }
             // invalidate any in-flight completion callback before stopping the node
             self.playGeneration &+= 1
             self.playerNode.stop()
-            self.audioFile = nil
             self.playingDone()
         }
     }
@@ -212,19 +248,20 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
 
     // must be called on dispatchQueue (see play()/skip()/the completion callback)
     fileprivate func serviceQueue() {
-        guard !isPlaying else { return }
-        guard let nextTrackHash = trackQueueLock.withLock({ queue -> String? in
-            guard !queue.isEmpty else { return nil }
-            return queue.removeFirst()
+        guard let nextTrackHash = stateLock.withLock({ state -> String? in
+            guard !state.isPlaying, !state.trackQueue.isEmpty else { return nil }
+            return state.trackQueue.removeFirst()
         }) else { return }
         guard let (_, url) = trackFinder.track(forHash: nextTrackHash) else {
             Log.e("no file for queued track \(nextTrackHash), dropping it")
             dispatchQueue.async { [weak self] in self?.serviceQueue() }
             return
         }
-        self.playingTrack = trackFinder.audioTrack(forHash: nextTrackHash)
-
-        isPlaying = true
+        let track = trackFinder.audioTrack(forHash: nextTrackHash)
+        stateLock.withLock {
+            $0.playingTrack = track
+            $0.isPlaying = true
+        }
         do {
             Log.d("about to play \(url)")
             let file = try AVAudioFile(forReading: url)
@@ -251,7 +288,11 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
             installMeterTapIfNeeded()
 
             self.audioFile = file
-            self.isPaused = false
+            let duration = Double(file.length) / file.processingFormat.sampleRate
+            stateLock.withLock {
+                $0.playingTrackDuration = duration
+                $0.isPaused = false
+            }
 
             let generation = self.playGeneration
             playerNode.scheduleFile(file, at: nil, completionCallbackType: .dataPlayedBack) { [weak self] _ in
@@ -274,9 +315,7 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
         } catch {
             Log.e("error \(error)")
             // don't wedge the queue on a bad file — drop it and try the next one
-            self.isPlaying = false
-            self.playingTrack = nil
-            self.audioFile = nil
+            clearPlayingTrack()
             // go on to the next queued track, or it would sit there until
             // something else called play()
             dispatchQueue.async { [weak self] in self?.serviceQueue() }
@@ -284,7 +323,7 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
     }
 
     public func shuffleQueue() {
-        trackQueueLock.withLock { $0.shuffle() }
+        stateLock.withLock { $0.trackQueue.shuffle() }
     }
 
     // Install the read-only metering tap on the main mixer once. The mixer output
