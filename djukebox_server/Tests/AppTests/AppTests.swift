@@ -379,7 +379,7 @@ final class AppTests: XCTestCase {
             let token = try await self.pairedToken(tester)
             let hash = UUID().uuidString
             let time = 1_700_000_200
-            let version = history.version
+            let version = App.history.version
             for fullyPlayed in [true, true, false, false] {
                 let post = try await self.send(tester, .POST, "history", token: token,
                                                body: HistoryEntry(hash: hash, time: time,
@@ -390,7 +390,7 @@ final class AppTests: XCTestCase {
             let all = try await self.history(tester, "history", token: token)
             XCTAssertEqual(all.plays[hash], [Double(time)])
             XCTAssertEqual(all.skips[hash], [Double(time)])
-            XCTAssertEqual(history.version, version + 2)
+            XCTAssertEqual(App.history.version, version + 2)
         }
     }
 
