@@ -545,18 +545,19 @@ func playerRoutes(_ protected: any RoutesBuilder) throws {
 // Snapshot of the server's current playing queue. File-scope so the /queue route
 // and the /stream push (StreamSession) build it the same way.
 @Sendable func listQueue() -> PlayingQueue {
+    let state = audioPlayer.playbackState
     var tracks: [AudioTrack] = []
-    if let playingTrack = audioPlayer.playingTrack as? AudioTrack {
+    if let playingTrack = state.playingTrack as? AudioTrack {
         tracks.append(playingTrack)
     }
-    for trackHash in audioPlayer.trackQueue {
+    for trackHash in state.trackQueue {
         if let track = trackFinder.audioTrack(forHash: trackHash) as? AudioTrack {
             tracks.append(track)
         }
     }
-    return PlayingQueue(isPaused: audioPlayer.isPaused, // XXX centralize paused state
+    return PlayingQueue(isPaused: state.isPaused,
                         tracks: tracks,
-                        playingTrackDuration: audioPlayer.playingTrackDuration,
+                        playingTrackDuration: state.playingTrackDuration,
                         playingTrackPosition: audioPlayer.playingTrackPosition)
 }
 

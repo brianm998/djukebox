@@ -85,7 +85,8 @@ final class StreamSession: @unchecked Sendable {
     }
 
     private func tick() {
-        let playing = !audioPlayer.isPaused && audioPlayer.playingTrack != nil
+        let state = audioPlayer.playbackState
+        let playing = !state.isPaused && state.playingTrack != nil
         tickCount &+= 1
 
         // levels: high-rate while playing; one final silent frame on stop
@@ -111,7 +112,7 @@ final class StreamSession: @unchecked Sendable {
         // position: ~2×/s while playing, to keep the progress bar moving
         if playing, tickCount % 10 == 0 {
             send(.position(PlaybackPosition(position: audioPlayer.playingTrackPosition,
-                                            duration: audioPlayer.playingTrackDuration)))
+                                            duration: state.playingTrackDuration)))
         }
 
         // history: check ~5×/s, push just the events recorded since the last push,
