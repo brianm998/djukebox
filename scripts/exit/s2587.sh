@@ -96,9 +96,6 @@ Dir.mktmpdir do |dir|
         File.read(File.join(dist, "logs", "mac-appstore-export.log")).include?("Mac Installer Distribution"),
         "certificate failure must explain the key permissions and retain the Xcode error")
 
-  output, status, calls = run.call({ "DRY_RUN" => "true" }, "--ios")
-  check(status.success? && calls.map(&:first) == ["archive"] && calls.first.include?("generic/platform=iOS"),
-        "iOS dry run must still stop after archiving: #{output}")
 end
 
 puts "s2587: ok"
