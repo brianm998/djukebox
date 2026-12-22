@@ -71,7 +71,9 @@ private struct Retired {
         fetcher = client.trackFetcher
         catalog = client.trackFetcher.catalog
         localTracks = store
-        database = try #require(store.pendingHistoryStore)
+        // through a non-optional: assigned directly, #require would expect an optional
+        let pending = try #require(store.pendingHistoryStore)
+        database = pending
     }
 
     var isFreed: Bool {

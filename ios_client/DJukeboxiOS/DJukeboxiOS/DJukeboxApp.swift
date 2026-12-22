@@ -42,7 +42,7 @@ struct DJukeboxApp: App {
                     // scene), so the prompt never appears while driving.
                     SiriMediaHandler.requestAuthorizationIfNeeded()
                 }
-                .onChange(of: scenePhase) { phase in
+                .onValueChange(of: scenePhase) { phase in
                     // a kill while backgrounded is the common way to lose state
                     if phase != .active { browser.saveRuntimeState() }
                     if phase == .active { AppPlayback.shared.appBecameActive() }

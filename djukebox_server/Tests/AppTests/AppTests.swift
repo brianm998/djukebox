@@ -1234,11 +1234,9 @@ private final class LogCapture: @unchecked Sendable {
             set { metadata[key] = newValue }
         }
 
-        func log(level: Logger.Level, message: Logger.Message, metadata extra: Logger.Metadata?,
-                 source: String, file: String, function: String, line: UInt)
-        {
-            let all = metadata.merging(extra ?? [:]) { _, new in new }
-            capture.append("\(message) \(all)")
+        func log(event: LogEvent) {
+            let all = metadata.merging(event.metadata ?? [:]) { _, new in new }
+            capture.append("\(event.message) \(all)")
         }
     }
 }

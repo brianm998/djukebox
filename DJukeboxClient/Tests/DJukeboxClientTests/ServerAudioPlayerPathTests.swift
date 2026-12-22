@@ -3,7 +3,7 @@ import Testing
 @testable import DJukeboxClient
 
 /// Answers every request to its own made-up host with a 404 and records the URL.
-private final class RecordingProtocol: URLProtocol, @unchecked Sendable {
+private final class RecordingProtocol: URLProtocol {
     static let host = "random-paths.djukebox.invalid"
     private static let lock = NSLock()
     nonisolated(unsafe) private static var urls: [String] = []

@@ -56,6 +56,10 @@ jobs:
     name: Apple builds and tests
     runs-on: xcode-27
     timeout-minutes: 45
+    # `bash` turns on pipefail, so a failed build still fails through `tee`.
+    defaults:
+      run:
+        shell: bash
 
     steps:
       - uses: actions/checkout@v6
@@ -80,12 +84,12 @@ jobs:
       - name: "DJukeboxCommon: build"
         id: common-build
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
-        run: swift build
+        run: swift build 2>&1 | tee "$RUNNER_TEMP/common-build.build-log"
         working-directory: DJukeboxCommon
 
       - name: "DJukeboxCommon: test"
         if: ${{ !cancelled() && steps.common-build.outcome == 'success' }}
-        run: swift test
+        run: swift test 2>&1 | tee "$RUNNER_TEMP/common-test.build-log"
         working-directory: DJukeboxCommon
 
       # ── Server: build + test
@@ -100,12 +104,12 @@ jobs:
       - name: "Server: build"
         id: server-build
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
-        run: swift build
+        run: swift build 2>&1 | tee "$RUNNER_TEMP/server-build.build-log"
         working-directory: djukebox_server
 
       - name: "Server: test"
         if: ${{ !cancelled() && steps.server-build.outcome == 'success' }}
-        run: swift test
+        run: swift test 2>&1 | tee "$RUNNER_TEMP/server-test.build-log"
         working-directory: djukebox_server
 
       # A build that has to re-resolve rewrites the lockfile, so what was built
@@ -130,12 +134,12 @@ jobs:
       - name: "DJukeboxClient: build"
         id: client-build
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
-        run: swift build
+        run: swift build 2>&1 | tee "$RUNNER_TEMP/client-build.build-log"
         working-directory: DJukeboxClient
 
       - name: "DJukeboxClient: test"
         if: ${{ !cancelled() && steps.client-build.outcome == 'success' }}
-        run: swift test
+        run: swift test 2>&1 | tee "$RUNNER_TEMP/client-test.build-log"
         working-directory: DJukeboxClient
 
       # ── iOS app: build for simulator (no signing)
@@ -148,7 +152,7 @@ jobs:
             -destination 'generic/platform=iOS Simulator' \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$RUNNER_TEMP/ios.build-log"
         working-directory: ios_client/DJukeboxiOS
 
       # ── macOS app: build check (no signing)
@@ -161,5 +165,12 @@ jobs:
             -destination 'platform=macOS' \
             CODE_SIGN_IDENTITY="" \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$RUNNER_TEMP/mac.build-log"
         working-directory: mac_client/DJukeboxMac
+
+      # ── Warnings: none from this repository, in any of the builds above.
+      # A failed job saves no cache, so the file that warned is compiled, and
+      # warns, again on the next run.
+      - name: "No warnings"
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: scripts/check-warnings.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP"/*.build-log

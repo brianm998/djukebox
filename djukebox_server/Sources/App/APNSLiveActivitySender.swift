@@ -18,7 +18,7 @@ struct APNSLiveActivitySender: LiveActivityPushSending {
         let key = try String(contentsOfFile: settings.keyFile, encoding: .utf8)
         let configuration = APNSClientConfiguration(
             authenticationMethod: .jwt(
-                privateKey: try .loadFrom(string: key),
+                privateKey: try P256.Signing.PrivateKey(pemRepresentation: key),
                 keyIdentifier: settings.keyId,
                 teamIdentifier: settings.teamId),
             environment: settings.environment == .production ? .production : .development)
