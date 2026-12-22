@@ -97,6 +97,16 @@ public final class VolumeAdjustmentProvider: VolumeAdjustmentSource, @unchecked 
     }
 }
 
+// Where the library is rescanned after startup, one scan at a time.
+let libraryScanQueue = DispatchQueue(label: "djukebox.library-scan", qos: .userInitiated)
+
+/// Returns once every rescan started so far has finished.
+func waitForLibraryScan() async {
+    await withCheckedContinuation { continuation in
+        libraryScanQueue.async { continuation.resume() }
+    }
+}
+
 /// Thrown when DJUKEBOX_REQUIRE_MUSIC_DIR=1 and the music dir is not usable yet.
 public struct MusicDirectoryUnavailable: Error, CustomStringConvertible {
     public let path: String
@@ -146,11 +156,18 @@ public func configure(_ app: Application) throws {
         }
     }
 
-    // reconcile the on-disk catalog against the database (incremental: only
-    // re-parses *.json sidecars that are new or whose modification time changed)
-    // and rebuild the in-RAM catalog from what is currently available on disk.
-    jukeboxDatabase.reconcile(musicDir: musicDir, into: trackFinder)
-    Log.d("catalog: \(trackFinder.tracks.count) available tracks (db tracks=\(jukeboxDatabase.count(ofTable: "tracks")))")
+    // serve the stored catalog at once, then reconcile it with the disk in the
+    // background (incremental: only re-parses *.json sidecars that are new or
+    // whose modification time changed).
+    do {
+        try jukeboxDatabase.loadStoredCatalog(into: trackFinder)
+    } catch {
+        Log.e("could not load the stored catalog: \(error)")
+    }
+    Log.d("catalog: \(trackFinder.tracks.count) stored tracks (db tracks=\(jukeboxDatabase.count(ofTable: "tracks")))")
+    libraryScanQueue.async {
+        jukeboxDatabase.reconcile(musicDir: musicDir, into: trackFinder)
+    }
 
     // one-time import of the legacy .txt history into the database
     if !jukeboxDatabase.isLegacyHistoryImported() {
