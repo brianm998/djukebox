@@ -30,6 +30,21 @@ public final class TrackFinder: TrackFinderType, @unchecked Sendable {
         return (_tracks, _generation)
     }
 
+    /// Adds the files in one write: a new hash gets its track, a known one
+    /// gains the file if it didn't have it.
+    public func merge(_ files: [(track: AudioTrackType, url: URL)]) {
+        guard !files.isEmpty else { return }
+        lock.lock(); defer { lock.unlock() }
+        for (track, url) in files {
+            if let urls = _tracks[track.SHA1]?.1 {
+                if !urls.contains(url) { _tracks[track.SHA1]?.1.append(url) }
+            } else {
+                _tracks[track.SHA1] = (track, [url])
+            }
+        }
+        _generation += 1
+    }
+
     public func track(forHash sha1Hash: String) -> (AudioTrackType, URL)? {
         lock.lock(); defer { lock.unlock() }
         if let (track, urls) = _tracks[sha1Hash] {
