@@ -1,6 +1,19 @@
 import SwiftUI
 import DJukeboxCommon
 
+// A row of the queue. The same song can be queued twice, so the SHA1 alone
+// doesn't identify a row.
+struct QueueRow: Identifiable {
+    let position: Int
+    let track: AudioTrack
+
+    var id: String { "\(position)-\(track.SHA1)" }
+
+    static func rows(for tracks: [AudioTrack]) -> [QueueRow] {
+        tracks.enumerated().map { QueueRow(position: $0.offset, track: $0.element) }
+    }
+}
+
 public struct PlayingQueueView: View {
     @ObservedObject var trackFetcher: TrackFetcher
 
@@ -10,8 +23,8 @@ public struct PlayingQueueView: View {
     
     public var body: some View {
         List {
-            ForEach(trackFetcher.pendingTracks, id: \.self) { track in
-                TrackDetail(track: track,
+            ForEach(QueueRow.rows(for: trackFetcher.pendingTracks)) { row in
+                TrackDetail(track: row.track,
                             trackFetcher: self.trackFetcher,
                             playOnTap: false)
             }
