@@ -699,6 +699,33 @@ final class AppTests: XCTestCase {
         }
     }
 
+    /// multipart-kit before 4.7.2 crashed the whole server on this body, and
+    /// /pair/request needs no token.
+    func testMultipartNonASCIIHeaderNameIsAnErrorAndServerStaysUp() async throws {
+        try await withApp(loopback: true) { tester, _ in
+            let boundary = "djukebox-boundary"
+            let body = "--\(boundary)\r\n"
+                + "Content-Disposition: form-data; name=\"name\"\r\n"
+                + "X-\u{00D1}ame: 1\r\n"
+                + "\r\n"
+                + "Intruder\r\n"
+                + "--\(boundary)--\r\n"
+            var headers = HTTPHeaders()
+            headers.add(name: "Content-Type", value: "multipart/form-data; boundary=\(boundary)")
+            var status: HTTPStatus?
+            try await tester.test(.POST, "pair/request", headers: headers, beforeRequest: { req in
+                req.body = ByteBuffer(string: body)
+            }, afterResponse: { res async throws in
+                status = res.status
+            })
+            let code = try XCTUnwrap(status).code
+            XCTAssertTrue((400..<600).contains(code), "expected an error status, got \(code)")
+
+            // still serving
+            _ = try await requestPairing(tester)
+        }
+    }
+
     // MARK: - volume
 
     func testMasterVolumeRoundTripAndClamp() async throws {

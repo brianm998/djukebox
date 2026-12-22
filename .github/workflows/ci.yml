@@ -107,6 +107,16 @@ jobs:
         run: swift test
         working-directory: djukebox_server
 
+      # A build that has to re-resolve rewrites the lockfile, so what was built
+      # is not what is committed.
+      - name: "Server: Package.resolved unchanged"
+        if: ${{ !cancelled() && steps.server-build.outcome == 'success' }}
+        run: |
+          git diff --exit-code -- djukebox_server/Package.resolved || {
+            echo "::error file=djukebox_server/Package.resolved::the build changed Package.resolved; commit the resolved file"
+            exit 1
+          }
+
       # ── DJukeboxClient: build + test
       - name: "DJukeboxClient: cache"
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
