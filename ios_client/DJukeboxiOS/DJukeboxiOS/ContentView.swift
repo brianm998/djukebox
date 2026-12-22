@@ -113,7 +113,15 @@ struct ContentView: View {
                 Text("tracks")
             }
 
-            PlayingTracksView(client, onScan: startScan, onGoOffline: browser.switchToLocal)
+            VStack(spacing: 8) {
+                // offline because the search failed: the scan screen says why and
+                // offers manual address entry
+                if browser.searchFailure != nil {
+                    Button("No DJukebox server found. Tap to connect…") { showScan = true }
+                        .font(.footnote)
+                }
+                PlayingTracksView(client, onScan: startScan, onGoOffline: browser.switchToLocal)
+            }
               .djCard()
               .padding(8)
               .tubeBackdrop(client.levelMonitor)
@@ -163,56 +171,36 @@ struct ScanPresentation: ViewModifier {
 }
 
 // Full-screen scan status shown while looking for a server. It dismisses itself
-// as soon as the browser settles (either it connected, or it fell back to local).
+// once a server is connected. It stays up to take a pairing code, or after a
+// failed search to offer another try or a typed address.
 struct ServerScanView: View {
     @ObservedObject var browser: ServerBrowser
     @Binding var isPresented: Bool
 
     var body: some View {
-        VStack(spacing: 16) {
-            Spacer()
-
-            Text("📡").font(.system(size: 52))
-
-            Text("Looking for DJukebox…")
-                .font(.title)
-                .bold()
-
-            Text(statusMessage)
-                .font(.body)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: 420)
-
-            busyIndicator
-
-            Spacer()
+        VStack {
+            ServerScanContent(browser)
 
             // proceed to offline mode when the user knows there's no server around
             Button("Offline Mode") {
-                browser.goOffline()
+                // after a failed search we're already offline
+                if case .connected = browser.state {} else { browser.goOffline() }
                 isPresented = false
             }
             .padding(.bottom)
         }
-        .padding()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .foregroundStyle(DJTheme.textPrimary)
+        .tint(DJTheme.accent)
+        .djScreenBackground()
+        .preferredColorScheme(.dark)
         .onReceive(browser.$state) { newState in
-            if case .connected = newState { isPresented = false }
+            if case .connected(let client) = newState,
+               !client.trackFetcher.useLocalContentOnly
+            {
+                isPresented = false
+            }
         }
-    }
-
-    private var statusMessage: String {
-        if case .connecting = browser.state {
-            return "Found a DJukebox server, connecting to it."
-        }
-        return "Searching your WiFi network for a DJukebox server."
-    }
-
-    @ViewBuilder
-    private var busyIndicator: some View {
-        ProgressView()
     }
 }
 
