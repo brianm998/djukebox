@@ -114,12 +114,20 @@ public class ServerAudioPlayer: ServerConnection, AsyncAudioPlayerType, @uncheck
         liveGainSender.submit(decibels)
     }
 
+    // made on first use (a lazy var can't take a main-actor closure)
+    @MainActor private var madeLiveGainSender: LatestValueSender<Double>?
+
     @MainActor
-    private lazy var liveGainSender = LatestValueSender<Double> { [weak self] decibels in
-        do {
-            try await self?.request(path: "volume/live/\(decibels)")
-        } catch {
-            Log.w("could not set live playback gain: \(error)")
+    private var liveGainSender: LatestValueSender<Double> {
+        if let sender = madeLiveGainSender { return sender }
+        let sender = LatestValueSender<Double> { [weak self] decibels in
+            do {
+                try await self?.request(path: "volume/live/\(decibels)")
+            } catch {
+                Log.w("could not set live playback gain: \(error)")
+            }
         }
+        madeLiveGainSender = sender
+        return sender
     }
 }

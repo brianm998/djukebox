@@ -713,15 +713,22 @@ public class TrackFetcher: ObservableObject {
 
     private var canReachServer: Bool { server.hasServer && !useLocalContentOnly }
 
-    private(set) lazy var masterGainSender = LatestValueSender<Double> { [weak self] db in
-        guard let server = self?.server else { return }
-        do {
-            try await server.setMasterGain(db)
-            // still pending if it has moved on since
-            if let self, self.masterGainDB == db { self.saveMasterGain(pending: false) }
-        } catch {
-            Log.w("could not set master volume: \(error)")
+    private var madeMasterGainSender: LatestValueSender<Double>?
+
+    var masterGainSender: LatestValueSender<Double> {
+        if let sender = madeMasterGainSender { return sender }
+        let sender = LatestValueSender<Double> { [weak self] db in
+            guard let server = self?.server else { return }
+            do {
+                try await server.setMasterGain(db)
+                // still pending if it has moved on since
+                if let self, self.masterGainDB == db { self.saveMasterGain(pending: false) }
+            } catch {
+                Log.w("could not set master volume: \(error)")
+            }
         }
+        madeMasterGainSender = sender
+        return sender
     }
 
     private func saveMasterGain(pending: Bool) {
