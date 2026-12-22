@@ -1,5 +1,6 @@
 @testable import App
 import XCTVapor
+import Logging
 import DJukeboxCommon
 
 // Keep every test that touches server state in this one class: its class-level
@@ -639,7 +640,7 @@ private final class LogCapture: @unchecked Sendable {
         Logger(label: "test") { _ in Handler(capture: self) }
     }
 
-    private struct Handler: LogHandler {
+    private struct Handler: Logging.LogHandler {
         let capture: LogCapture
         var metadata: Logger.Metadata = [:]
         var logLevel: Logger.Level = .trace
