@@ -8,9 +8,10 @@ import os
 // threads. Everything those other threads can read or write (the pending queue,
 // the playing track and its duration, the playing and paused flags) lives in
 // `State` behind `stateLock`, and is handed out as copies. The remaining stored
-// vars (the current file, the play generation, the meter tap flag) are private and
-// only touched on the dispatch queue. The playback position is not stored here:
-// it is asked of the player node.
+// vars (the current file, the play generation, the meter tap and reschedule flags)
+// are only touched on the dispatch queue. The playback position is asked of the
+// player node; `State` keeps what is needed to answer when the node cannot (while
+// paused, or after the engine has stopped).
 //
 // Playback runs through an AVAudioEngine graph — playerNode -> eq -> mainMixer —
 // rather than a bare AVAudioPlayer, because AVAudioPlayer.volume is clamped to
@@ -27,6 +28,20 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
         var playingTrackDuration: TimeInterval?
         var isPlaying = false
         var isPaused = false
+        // where in the file the segment on the player node starts
+        var segmentStart: TimeInterval = 0
+        // the position when the clock was last started or stopped
+        var anchorPosition: TimeInterval = 0
+        // when the clock was last started; nil while it is stopped
+        var anchorInstant: SuspendingClock.Instant?
+
+        // The position by the wall clock, for when the player node can't say.
+        var clockPosition: TimeInterval {
+            guard let anchorInstant else { return anchorPosition }
+            let elapsed = anchorInstant.duration(to: .now).components
+            let position = anchorPosition + Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+            return min(position, playingTrackDuration ?? position)
+        }
     }
 
     private let stateLock = OSAllocatedUnfairLock(initialState: State())
@@ -60,19 +75,37 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
     }
 
     // The playback point, in seconds, within the timeline of the sound currently
-    // playing. The player node's sample clock is reset (via stop()) at the start
-    // of every track, so this is a per-track offset, and it freezes across pause.
+    // playing. It stays where it was across a pause.
     public var playingTrackPosition: TimeInterval? {
         get {
-            guard playingTrack != nil,
-                  let nodeTime = playerNode.lastRenderTime,
-                  let playerTime = playerNode.playerTime(forNodeTime: nodeTime),
-                  playerTime.sampleRate > 0
-            else { return nil }
-            return Double(playerTime.sampleTime) / playerTime.sampleRate
+            let state = stateLock.withLock { $0 }
+            guard state.playingTrack != nil else { return nil }
+            guard state.anchorInstant != nil else { return state.anchorPosition }
+            return nodePosition(segmentStart: state.segmentStart) ?? state.clockPosition
         }
         set(newValue) {
             Log.w("seeking is unimplemented")
+        }
+    }
+
+    // The player node's sample clock is reset (via stop()) before each segment is
+    // scheduled. nil while the node is paused or the engine is stopped.
+    private func nodePosition(segmentStart: TimeInterval) -> TimeInterval? {
+        guard let nodeTime = playerNode.lastRenderTime,
+              let playerTime = playerNode.playerTime(forNodeTime: nodeTime),
+              playerTime.sampleRate > 0
+        else { return nil }
+        return max(0, segmentStart + Double(playerTime.sampleTime) / playerTime.sampleRate)
+    }
+
+    // must be called on dispatchQueue. Stops the position clock where it is now.
+    private func holdPosition() {
+        let segmentStart = stateLock.withLock { $0.segmentStart }
+        let live = nodePosition(segmentStart: segmentStart)
+        stateLock.withLock {
+            guard $0.anchorInstant != nil else { return }
+            $0.anchorPosition = live ?? $0.clockPosition
+            $0.anchorInstant = nil
         }
     }
 
@@ -90,12 +123,21 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
     let volumeSource: VolumeAdjustmentSource?
 
     // The audio graph, created once and reused across tracks.
-    private let engine = AVAudioEngine()
+    let engine = AVAudioEngine()
     private let playerNode = AVAudioPlayerNode()
     private let eq = AVAudioUnitEQ(numberOfBands: 0)   // globalGain only
 
-    // The file currently scheduled on the player node (nil when nothing plays).
+    // The file of the playing track (nil when nothing plays).
     private var audioFile: AVAudioFile?
+
+    // Set when the player node no longer holds the rest of `audioFile`, so it
+    // has to be scheduled again before it can play.
+    private var needsReschedule = false
+
+    // Replaced by tests to make the engine fail to start.
+    var startEngine: (AVAudioEngine) throws -> Void = { try $0.start() }
+
+    private var configurationObserver: NSObjectProtocol?
 
     // MARK: - output metering (VU meter)
 
@@ -131,6 +173,19 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
         self.volumeSource = volumeSource
         engine.attach(playerNode)
         engine.attach(eq)
+        // The engine stops itself when the output hardware changes (headphones,
+        // HDMI, AirPlay), and stays stopped until it is restarted.
+        configurationObserver = NotificationCenter.default.addObserver(
+            forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
+        ) { [weak self] _ in
+            self?.dispatchQueue.async { [weak self] in self?.configurationChanged() }
+        }
+    }
+
+    deinit {
+        if let configurationObserver {
+            NotificationCenter.default.removeObserver(configurationObserver)
+        }
     }
 
     public func clearQueue() {
@@ -172,8 +227,12 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
             $0.playingTrack = nil
             $0.playingTrackDuration = nil
             $0.isPlaying = false
+            $0.segmentStart = 0
+            $0.anchorPosition = 0
+            $0.anchorInstant = nil
         }
         audioFile = nil
+        needsReschedule = false
     }
 
     public func stopPlaying(sha1Hash: String, atIndex index: Int) {
@@ -224,25 +283,43 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
     public func pause() {
         Log.d("calling pause")
         isPaused = true
-        dispatchQueue.async { [weak self] in self?.playerNode.pause() }
+        dispatchQueue.async { [weak self] in
+            guard let self else { return }
+            // read the position first: a paused node no longer reports one
+            self.holdPosition()
+            self.playerNode.pause()
+        }
     }
 
     public func resume() {
         isPaused = false
         dispatchQueue.async { [weak self] in
+            guard let self else { return }
             // With no file loaded nothing is connected to the engine, and starting
-            // it raises an Objective-C exception that Swift cannot catch.
-            guard let self, self.audioFile != nil else { return }
+            // it raises an Objective-C exception that Swift cannot catch. There
+            // may be a queue left over from an engine that would not start.
+            guard self.audioFile != nil else {
+                self.serviceQueue()
+                return
+            }
+            if self.needsReschedule {
+                self.restartPlayingTrack()
+                return
+            }
             if !self.engine.isRunning {
                 do {
-                    try self.engine.start()
+                    try self.startEngine(self.engine)
                 } catch {
                     // play() on a stopped engine raises too
                     Log.e("couldn't start the audio engine: \(error)")
+                    self.isPaused = true
                     return
                 }
             }
             self.playerNode.play()
+            self.stateLock.withLock {
+                if $0.anchorInstant == nil { $0.anchorInstant = .now }
+            }
         }
     }
 
@@ -262,56 +339,10 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
             $0.playingTrack = track
             $0.isPlaying = true
         }
+        let file: AVAudioFile
         do {
             Log.d("about to play \(url)")
-            let file = try AVAudioFile(forReading: url)
-
-            // resolve and apply this track's gain (track > album > artist).
-            // globalGain is in dB and clamped by AVAudioUnitEQ to -96...24.
-            let gainDB = volumeSource?.gainDecibels(forHash: nextTrackHash) ?? 0
-            eq.globalGain = Float(max(-96, min(24, gainDB)))
-            if gainDB != 0 { Log.d("applying \(gainDB) dB gain to \(nextTrackHash)") }
-
-            // (re)wire the graph for this file's format, then make sure the
-            // engine is running. Reset the node first so its sample clock —
-            // which drives playingTrackPosition — starts at 0 for this track.
-            playerNode.stop()
-            let format = file.processingFormat
-            engine.connect(playerNode, to: eq, format: format)
-            engine.connect(eq, to: engine.mainMixerNode, format: format)
-            if !engine.isRunning {
-                engine.prepare()
-                try engine.start()
-            }
-
-            // now that the mixer has a real output format, attach the VU tap
-            installMeterTapIfNeeded()
-
-            self.audioFile = file
-            let duration = Double(file.length) / file.processingFormat.sampleRate
-            stateLock.withLock {
-                $0.playingTrackDuration = duration
-                $0.isPaused = false
-            }
-
-            let generation = self.playGeneration
-            playerNode.scheduleFile(file, at: nil, completionCallbackType: .dataPlayedBack) { [weak self] _ in
-                guard let self else { return }
-                self.dispatchQueue.async {
-                    // .dataPlayedBack only fires on genuine end-of-track (pause
-                    // suspends rendering, it does not "play back" the data), so
-                    // the generation counter alone is the right guard: a stale
-                    // callback after skip() / next-track has a bumped generation.
-                    // We must NOT gate on isPaused — a completion racing with a
-                    // just-issued pause would otherwise be swallowed and stall
-                    // the queue forever.
-                    guard generation == self.playGeneration else { return }
-                    Log.d("scheduled file finished; advancing queue")
-                    self.playingDone()
-                }
-            }
-            playerNode.play()
-            Log.d("player playing \(playerNode.isPlaying)")
+            file = try AVAudioFile(forReading: url)
         } catch {
             Log.e("error \(error)")
             // don't wedge the queue on a bad file — drop it and try the next one
@@ -319,7 +350,132 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
             // go on to the next queued track, or it would sit there until
             // something else called play()
             dispatchQueue.async { [weak self] in self?.serviceQueue() }
+            return
         }
+
+        // resolve and apply this track's gain (track > album > artist).
+        // globalGain is in dB and clamped by AVAudioUnitEQ to -96...24.
+        let gainDB = volumeSource?.gainDecibels(forHash: nextTrackHash) ?? 0
+        eq.globalGain = Float(max(-96, min(24, gainDB)))
+        if gainDB != 0 { Log.d("applying \(gainDB) dB gain to \(nextTrackHash)") }
+
+        self.audioFile = file
+        let duration = Double(file.length) / file.processingFormat.sampleRate
+        stateLock.withLock { $0.playingTrackDuration = duration }
+
+        do {
+            try startPlayback(of: file, fromFrame: 0)
+            isPaused = false
+        } catch {
+            // The output is at fault, not the track, so the next one would fail
+            // too: keep the queue and wait for play(), resume() or a new output.
+            Log.e("couldn't start the audio engine, keeping the queue: \(error)")
+            clearPlayingTrack()
+            stateLock.withLock { $0.trackQueue.insert(nextTrackHash, at: 0) }
+        }
+    }
+
+    // must be called on dispatchQueue. Wires the graph for the file's format,
+    // makes sure the engine is running and plays the file from `startFrame`.
+    // Throws only if the engine won't start.
+    private func startPlayback(of file: AVAudioFile, fromFrame startFrame: AVAudioFramePosition) throws {
+        // Reset the node first so its sample clock — which drives
+        // playingTrackPosition — starts at 0 for this segment.
+        playerNode.stop()
+        let format = file.processingFormat
+        engine.connect(playerNode, to: eq, format: format)
+        engine.connect(eq, to: engine.mainMixerNode, format: format)
+        if !engine.isRunning {
+            engine.prepare()
+            try startEngine(engine)
+        }
+
+        // now that the mixer has a real output format, attach the VU tap
+        installMeterTapIfNeeded()
+
+        let generation = playGeneration
+        let completion: @Sendable (AVAudioPlayerNodeCompletionCallbackType) -> Void = { [weak self] _ in
+            guard let self else { return }
+            self.dispatchQueue.async {
+                // .dataPlayedBack only fires on genuine end-of-track (pause
+                // suspends rendering, it does not "play back" the data), so
+                // the generation counter guards against a stale callback after
+                // skip() / next-track. We must NOT gate on isPaused — a
+                // completion racing with a just-issued pause would otherwise be
+                // swallowed and stall the queue forever. A stopped engine means
+                // the output changed: configurationChanged() takes it from here.
+                guard generation == self.playGeneration, self.engine.isRunning else { return }
+                Log.d("scheduled file finished; advancing queue")
+                self.playingDone()
+            }
+        }
+        // offline rendering (the tests) has no device to play the data back on
+        let callbackType: AVAudioPlayerNodeCompletionCallbackType =
+            engine.isInManualRenderingMode ? .dataRendered : .dataPlayedBack
+        if startFrame == 0 {
+            playerNode.scheduleFile(file, at: nil, completionCallbackType: callbackType,
+                                    completionHandler: completion)
+        } else {
+            playerNode.scheduleSegment(file, startingFrame: startFrame,
+                                       frameCount: AVAudioFrameCount(file.length - startFrame),
+                                       at: nil, completionCallbackType: callbackType,
+                                       completionHandler: completion)
+        }
+        playerNode.play()
+        let start = Double(startFrame) / format.sampleRate
+        stateLock.withLock {
+            $0.segmentStart = start
+            $0.anchorPosition = start
+            $0.anchorInstant = .now
+        }
+        Log.d("player playing \(playerNode.isPlaying)")
+    }
+
+    // must be called on dispatchQueue, with the position held
+    private func restartPlayingTrack() {
+        guard let file = audioFile else { return }
+        let position = stateLock.withLock { $0.anchorPosition }
+        let startFrame = max(0, AVAudioFramePosition(position * file.processingFormat.sampleRate))
+        // the output went away just as the track ended
+        guard startFrame < file.length else {
+            playingDone()
+            return
+        }
+        do {
+            try startPlayback(of: file, fromFrame: startFrame)
+            needsReschedule = false
+        } catch {
+            // the track stays current, at its position, for resume() to retry
+            Log.e("couldn't restart the audio engine, pausing: \(error)")
+            isPaused = true
+        }
+    }
+
+    // must be called on dispatchQueue
+    private func configurationChanged() {
+        Log.d("audio output configuration changed")
+
+        // the tap and the connection to the output have the old output's format
+        if didInstallMeterTap {
+            engine.mainMixerNode.removeTap(onBus: 0)
+            didInstallMeterTap = false
+        }
+        let outputFormat = engine.outputNode.outputFormat(forBus: 0)
+        // connecting with an empty format (no output device) raises
+        if outputFormat.channelCount > 0, outputFormat.sampleRate > 0 {
+            engine.connect(engine.mainMixerNode, to: engine.outputNode, format: outputFormat)
+        }
+
+        guard audioFile != nil else {
+            serviceQueue()
+            return
+        }
+        holdPosition()
+        // invalidate the completion callback before stopping the node
+        playGeneration &+= 1
+        playerNode.stop()
+        needsReschedule = true
+        if !isPaused { restartPlayingTrack() }
     }
 
     public func shuffleQueue() {
