@@ -65,6 +65,28 @@ public class TrackFetcher: ObservableObject {
     private var sourceSubscriptions: Set<AnyCancellable> = []
     // sent once a (re)loaded catalog is in place
     private let catalogDidUpdate = PassthroughSubject<Void, Never>()
+    // sent when downloads have added tracks to an offline catalog
+    private let catalogDidGrow = PassthroughSubject<[AudioTrack], Never>()
+
+    // Downloads finished but not yet published; see trackWasCached.
+    private var newlyCached: [AudioTrack] = []
+    private(set) var cachePublishTask: Task<Void, Never>?
+    var cachePublishDelay: Duration = .milliseconds(250)
+
+    // Totals behind artistCacheStatus / albumCacheStatus, so that one download
+    // can be counted without going over the catalog again.
+    private struct Tally {
+        var cached = 0
+        var total = 0
+        var status: CacheStatus {
+            if total == 0 || cached == 0 { return .none }
+            return cached >= total ? .full : .partial
+        }
+    }
+    private var artistTallies: [String: Tally] = [:]
+    private var albumTallies: [String: Tally] = [:]
+    // every catalog entry of each SHA1 that has more than one
+    private var duplicateEntries: [String: [AudioTrack]] = [:]
 
     var allTracks: [AudioTrack] {
         get { source?.allTracks ?? ownAllTracks }
@@ -373,6 +395,13 @@ public class TrackFetcher: ObservableObject {
             .store(in: &sourceSubscriptions)
         source.catalogDidUpdate
             .sink { [weak self] in self?.adoptCatalog() }
+            .store(in: &sourceSubscriptions)
+        source.catalogDidGrow
+            .sink { [weak self] added in
+                guard let self, let source = self.source else { return }
+                self.artists = source.artists
+                self.addToBrowseColumns(added)
+            }
             .store(in: &sourceSubscriptions)
         adoptCatalog()
     }
@@ -959,14 +988,95 @@ public class TrackFetcher: ObservableObject {
     // tint maps on the main queue, serialized with the other catalog mutations.
     // Called by LocalTracks.
     public func cacheDidChange() {
+        // the whole recompute covers anything still waiting to be published
+        newlyCached = []
         self.recomputeCacheStatus()
+    }
+
+    // One download finished. Gathers those that finish close together and
+    // publishes them once, at a cost that doesn't grow with the catalog.
+    func trackWasCached(_ track: AudioTrack) {
+        newlyCached.append(track)
+        guard cachePublishTask == nil else { return }
+        cachePublishTask = Task { [weak self, delay = cachePublishDelay] in
+            try? await Task.sleep(for: delay)
+            self?.publishNewlyCached()
+        }
+    }
+
+    private func publishNewlyCached() {
+        cachePublishTask = nil
+        // one may have been cleared since it finished
+        let stored = localTracks?.downloadedTrackMap ?? [:]
+        let tracks = newlyCached.filter { stored[$0.SHA1] != nil }
+        newlyCached = []
+        guard !tracks.isEmpty else { return }
+
+        // offline, the catalog is the downloaded tracks, so it grows too
+        var added: [AudioTrack] = []
+        if useLocalContentOnly {
+            for track in tracks where ownTrackMap[track.SHA1] == nil {
+                ownTrackMap[track.SHA1] = track
+                ownAllTracks.append(track)
+                added.append(track)
+                artistTallies[track.Artist, default: Tally()].total += 1
+                let albumKey = Self.albumStatusKey(artist: track.Artist, album: track.Album)
+                albumTallies[albumKey, default: Tally()].total += 1
+            }
+        }
+
+        var cached = cachedTrackSHA1s
+        var artistStatus = artistCacheStatus
+        var albumStatus = albumCacheStatus
+        for track in tracks where cached.insert(track.SHA1).inserted {
+            // counted as the catalog lists it, which may not be how it was stored
+            guard let listed = trackMap[track.SHA1] else { continue }
+            for entry in duplicateEntries[track.SHA1] ?? [listed] {
+                let albumKey = Self.albumStatusKey(artist: entry.Artist, album: entry.Album)
+                artistTallies[entry.Artist]?.cached += 1
+                albumTallies[albumKey]?.cached += 1
+                artistStatus[entry.Artist] = artistTallies[entry.Artist]?.status
+                albumStatus[albumKey] = albumTallies[albumKey]?.status
+            }
+        }
+        artistCacheStatus = artistStatus
+        albumCacheStatus = albumStatus
+        cachedTrackSHA1s = cached
+
+        guard !added.isEmpty else { return }
+        catalog.insert(added)
+        var newArtists = artists
+        var known = Set(newArtists.map { $0.Artist })
+        for track in added where known.insert(track.Artist).inserted {
+            newArtists.append(track)
+        }
+        if newArtists.count != artists.count { artists = newArtists.sorted() }
+        addToBrowseColumns(added)
+        catalogDidGrow.send(added)
+        onCatalogUpdate?()
+    }
+
+    // Add tracks to whichever album and song lists are on screen.
+    private func addToBrowseColumns(_ added: [AudioTrack]) {
+        if let artist = shownAlbumsArtist {
+            var shown = albums
+            for track in added where track.Artist == artist {
+                if !shown.contains(where: { $0.Album == track.Album }) { shown.append(track) }
+            }
+            if shown.count != albums.count { albums = shown.sorted() }
+        }
+        if let artist = desiredArtist {
+            let matching = added.filter { $0.Artist == artist && $0.Album == desiredAlbum }
+            if !matching.isEmpty { tracks = (tracks + matching).sorted() }
+        }
     }
 
     // Rebuild artistCacheStatus / albumCacheStatus / cachedTrackSHA1s from the
     // current catalog (allTracks) and the set of locally cached tracks. Main-queue
     // only: allTracks and localTracks.downloadedTrackMap are both mutated there, and
     // the @Published results publish on the main thread. One O(allTracks) pass; it
-    // runs on catalog reload and between (network-throttled) cache downloads.
+    // runs on catalog reload, clear and reconcile. A single download is counted by
+    // publishNewlyCached instead.
     fileprivate func recomputeCacheStatus() {
         let cachedSHA1s: Set<String>
         if let map = localTracks?.downloadedTrackMap {
@@ -975,37 +1085,32 @@ public class TrackFetcher: ObservableObject {
             cachedSHA1s = []
         }
 
-        var artistTotal: [String: Int] = [:]
-        var artistCached: [String: Int] = [:]
-        var albumTotal: [String: Int] = [:]
-        var albumCached: [String: Int] = [:]
+        var artists: [String: Tally] = [:]
+        var albums: [String: Tally] = [:]
+        var firstSeen: [String: Int] = [:]
+        var duplicates: [String: [AudioTrack]] = [:]
 
-        for track in allTracks {
-            let isCached = cachedSHA1s.contains(track.SHA1)
-            artistTotal[track.Artist, default: 0] += 1
-            if isCached { artistCached[track.Artist, default: 0] += 1 }
+        for (index, track) in allTracks.enumerated() {
+            let cached = cachedSHA1s.contains(track.SHA1) ? 1 : 0
+            artists[track.Artist, default: Tally()].total += 1
+            artists[track.Artist, default: Tally()].cached += cached
 
             let albumKey = Self.albumStatusKey(artist: track.Artist, album: track.Album)
-            albumTotal[albumKey, default: 0] += 1
-            if isCached { albumCached[albumKey, default: 0] += 1 }
+            albums[albumKey, default: Tally()].total += 1
+            albums[albumKey, default: Tally()].cached += cached
+
+            if let first = firstSeen[track.SHA1] {
+                duplicates[track.SHA1, default: [allTracks[first]]].append(track)
+            } else {
+                firstSeen[track.SHA1] = index
+            }
         }
 
-        func status(cached: Int, total: Int) -> CacheStatus {
-            if total == 0 || cached == 0 { return .none }
-            return cached >= total ? .full : .partial
-        }
-
-        var artistStatus: [String: CacheStatus] = [:]
-        for (artist, total) in artistTotal {
-            artistStatus[artist] = status(cached: artistCached[artist] ?? 0, total: total)
-        }
-        var albumStatus: [String: CacheStatus] = [:]
-        for (key, total) in albumTotal {
-            albumStatus[key] = status(cached: albumCached[key] ?? 0, total: total)
-        }
-
-        self.artistCacheStatus = artistStatus
-        self.albumCacheStatus = albumStatus
+        self.artistTallies = artists
+        self.albumTallies = albums
+        self.duplicateEntries = duplicates
+        self.artistCacheStatus = artists.mapValues { $0.status }
+        self.albumCacheStatus = albums.mapValues { $0.status }
         self.cachedTrackSHA1s = cachedSHA1s
     }
 }
@@ -1021,6 +1126,18 @@ extension TrackFetcher {
         localTracks?.clearLocalStore()
     }
 
+    // The queue the app's downloads run on.
+    var downloads: TrackDownloads {
+        (localTracks as? LocalTracks)?.downloads ?? .shared
+    }
+
+    // Asked for again through the current catalog, so a new server address or
+    // token is used.
+    @discardableResult
+    public func retryFailedDownloads() -> Task<Void, Never>? {
+        cache(tracks: downloads.failures.map { $0.track })
+    }
+
     // The returned task finishes when the downloads do; it doesn't retain this
     // fetcher. Nil if there is no local store.
     @discardableResult
@@ -1033,19 +1150,6 @@ extension TrackFetcher {
     }
     
     public func cacheQueue() {
-        if let localTracks {
-            if let currentTrack {
-                let sha1 = currentTrack.SHA1
-                localTracks.keepLocal(sha1Hash: sha1) { success in
-                    Log.d("keepLocal \(sha1) success: \(success)")
-                }
-            }
-            for track in pendingTracks {
-                let sha1 = track.SHA1
-                localTracks.keepLocal(sha1Hash: sha1) { success in
-                    Log.d("keepLocal \(sha1) success: \(success)")
-                }
-            }
-        }
+        cache(tracks: (currentTrack.map { [$0] } ?? []) + pendingTracks)
     }
 }

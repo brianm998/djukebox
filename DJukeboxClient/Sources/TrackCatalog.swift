@@ -57,6 +57,13 @@ public final class TrackCatalog: TrackFinderType, @unchecked Sendable {
         state.withLock { $0.trackMap = trackMap }
     }
 
+    // Tracks added to the catalog without it being reloaded.
+    func insert(_ tracks: [AudioTrack]) {
+        state.withLock { state in
+            for track in tracks { state.trackMap[track.SHA1] = track }
+        }
+    }
+
     // Called by TrackFetcher (on the main actor) once LocalTracks is constructed.
     // Boxed OUTSIDE the lock closure: a @Sendable closure can't capture or return
     // the raw `any LocalTrackType` existential (not Sendable), even when it's

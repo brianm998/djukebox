@@ -122,6 +122,7 @@ struct ClientRetirementTests {
         defer { client.shutdown() }
         sandbox.server.open()
         await batch.value
+        await client.trackFetcher.cachePublishTask?.value
 
         #expect(client.trackFetcher.downloadedTracks.map { $0.SHA1 }.sorted() == ["a", "b"])
         #expect(client.trackFetcher.cachedTrackSHA1s == ["a", "b"])
