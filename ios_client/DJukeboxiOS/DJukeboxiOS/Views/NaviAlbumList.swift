@@ -18,9 +18,9 @@ public struct NaviAlbumList: View {
 
     public var body: some View {
         let albums = trackFetcher.albums(forArtist: artist)
-        return List(albums) { album in
+        return List(albums, id: \.Album) { album in
             NavigationLink(value: BrowseRoute.tracks(album: album)) {
-                Text(album.Album ?? "")
+                Text(album.Album ?? "Singles")
                   .foregroundStyle((self.trackFetcher.albumCacheStatus[TrackFetcher.albumStatusKey(artist: album.Artist, album: album.Album)] ?? .none).color)
             }
         }

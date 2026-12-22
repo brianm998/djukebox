@@ -1,6 +1,19 @@
 import SwiftUI
 import DJukeboxCommon
 
+// A row of the queue. The same song can be queued twice, so the SHA1 alone
+// doesn't identify a row.
+struct QueueRow: Identifiable {
+    let position: Int
+    let track: AudioTrack
+
+    var id: String { "\(position)-\(track.SHA1)" }
+
+    static func rows(for tracks: [AudioTrack]) -> [QueueRow] {
+        tracks.enumerated().map { QueueRow(position: $0.offset, track: $0.element) }
+    }
+}
+
 public struct PlayingQueueView: View {
     @ObservedObject var trackFetcher: TrackFetcher
 
@@ -10,8 +23,8 @@ public struct PlayingQueueView: View {
     
     public var body: some View {
         List {
-            ForEach(trackFetcher.pendingTracks, id: \.self) { track in
-                TrackDetail(track: track,
+            ForEach(QueueRow.rows(for: trackFetcher.pendingTracks)) { row in
+                TrackDetail(track: row.track,
                             trackFetcher: self.trackFetcher,
                             playOnTap: false)
             }
@@ -21,9 +34,17 @@ public struct PlayingQueueView: View {
         .djListChrome()
     }
 
-    private func move(source: IndexSet, destination: Int) {
-        let startIndex = source.sorted()[0]
+    func move(source: IndexSet, destination: Int) {
         let endIndex = destination
+        let count = trackFetcher.pendingTracks.count
+        // the queue can shrink while a row is being dragged
+        guard let startIndex = source.min(),
+              startIndex < count,
+              endIndex <= count
+        else {
+            Log.w("ignoring stale move of \(Array(source)) to \(destination) with \(count) pending tracks")
+            return
+        }
         let trackToMove = trackFetcher.pendingTracks[startIndex]
         if startIndex < endIndex {
             let positionsAhead = endIndex-startIndex-1

@@ -320,6 +320,36 @@ public struct PlayForSheet: View {
     }
 }
 
+// What the volume sheet has auditioned, and on which track, so that dismissing
+// it restores that track only.
+struct VolumeAudition {
+    let trackSHA1: String?
+    private(set) var originalDecibels: Double
+    var auditioned = false
+    var committed = false
+    private var appliedSavedGain = false
+
+    init(trackSHA1: String? = nil, originalDecibels: Double = 0) {
+        self.trackSHA1 = trackSHA1
+        self.originalDecibels = originalDecibels
+    }
+
+    // Takes this track's freshly fetched gain as the level to restore, once.
+    // Returns the value the slider should show, unless the user has moved it.
+    mutating func savedGainArrived(_ gain: SavedGain?, dragging: Bool) -> Double? {
+        guard !appliedSavedGain, let gain, gain.sha1 == trackSHA1 else { return nil }
+        appliedSavedGain = true
+        originalDecibels = gain.decibels
+        return auditioned || dragging ? nil : gain.decibels
+    }
+
+    // what to put back on dismissal, if anything
+    var restore: (sha1: String, decibels: Double)? {
+        guard auditioned, !committed, let trackSHA1 else { return nil }
+        return (trackSHA1, originalDecibels)
+    }
+}
+
 // The volume-boost sheet content, shared by the Mac/iPad button and the iPhone
 // action-sheet entry. Dragging the slider auditions the gain LIVE on the
 // currently-playing track (server-side); picking a scope persists it. The slider
@@ -328,10 +358,8 @@ public struct TrackVolumeSheet: View {
     @ObservedObject var trackFetcher: TrackFetcher
     @Binding var isPresented: Bool
     @State private var decibels: Double = 0
-    @State private var originalDecibels: Double = 0
     @State private var userInteracting = false
-    @State private var appliedSavedGain = false
-    @State private var committed = false
+    @State private var audition = VolumeAudition()
     // user-adjustable slider range (dB), defaulting to a -8 … +12 span. The +/-
     // buttons above each end widen or narrow it, kept within the ±24 dB the audio
     // pipeline allows.
@@ -402,38 +430,45 @@ public struct TrackVolumeSheet: View {
             // live-audition on every step so the user hears the change while
             // dragging — but only for real drags, not the programmatic prefill
             // (which would otherwise briefly reset an already-boosted track)
-            if userInteracting { trackFetcher.previewVolume(decibels: newValue) }
-        }
-        .onChange(of: trackFetcher.currentTrackGainDB) { saved in
-            // apply the freshly-fetched saved gain once, but never clobber a drag
-            // in progress (onEditingChanged tracks real user interaction)
-            if !appliedSavedGain, !userInteracting {
-                appliedSavedGain = true
-                ensureBoundsContain(saved)
-                decibels = saved
-                originalDecibels = saved
+            if userInteracting {
+                audition.auditioned = true
+                trackFetcher.previewVolume(decibels: newValue)
             }
         }
+        .onChange(of: trackFetcher.savedGain) { saved in
+            if let value = audition.savedGainArrived(saved, dragging: userInteracting) {
+                ensureBoundsContain(value)
+                decibels = value
+            }
+        }
+        // the sheet now shows the new track, so start over for it
+        .onChange(of: trackFetcher.currentTrack?.SHA1) { _ in open() }
         .onAppear {
-            appliedSavedGain = false
             userInteracting = false
-            committed = false
-            // best-effort immediate prefill from the last-known value…
-            let cached = trackFetcher.currentTrackGainDB
-            ensureBoundsContain(cached)
-            decibels = cached
-            originalDecibels = cached
-            // …then fetch THIS track's saved gain by its sha1 (onChange applies it)
-            if let sha1 = trackFetcher.currentTrack?.SHA1 {
-                trackFetcher.refreshSavedGain(forHash: sha1)
-            }
+            open()
         }
         .onDisappear {
             // if the user auditioned a level but didn't save it (Cancel, or swipe
-            // to dismiss), restore the level that was in effect when we opened
-            if !committed {
-                trackFetcher.previewVolume(decibels: originalDecibels)
+            // to dismiss), restore the level of the track it was auditioned on
+            if let restore = audition.restore {
+                Task {
+                    await trackFetcher.restoreVolume(decibels: restore.decibels,
+                                                     ifStillPlaying: restore.sha1)
+                }
             }
+        }
+    }
+
+    private func open() {
+        let sha1 = trackFetcher.currentTrack?.SHA1
+        // best-effort immediate prefill from the last-known value…
+        let cached = trackFetcher.savedGain.flatMap { $0.sha1 == sha1 ? $0.decibels : nil } ?? 0
+        audition = VolumeAudition(trackSHA1: sha1, originalDecibels: cached)
+        ensureBoundsContain(cached)
+        decibels = cached
+        // …then fetch THIS track's saved gain by its sha1 (onChange applies it)
+        if let sha1 {
+            trackFetcher.refreshSavedGain(forHash: sha1)
         }
     }
 
@@ -450,7 +485,7 @@ public struct TrackVolumeSheet: View {
     }
 
     private func apply(_ scope: VolumeScope, _ track: AudioTrack) {
-        committed = true
+        audition.committed = true
         trackFetcher.setVolume(decibels: decibels, scope: scope, for: track)
         isPresented = false
     }

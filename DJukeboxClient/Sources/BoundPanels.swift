@@ -27,7 +27,7 @@ public struct BoundAlbumList: View {
                 Text(artist).foregroundStyle(DJTheme.textPrimary)
                 Spacer()
             }.padding(.horizontal, 4)
-            List(trackFetcher.albums(forArtist: artist)) { album in
+            List(trackFetcher.albums(forArtist: artist), id: \.Album) { album in
                 Text(album.Album ?? "Singles")
                   .foregroundStyle((self.trackFetcher.albumCacheStatus[TrackFetcher.albumStatusKey(artist: album.Artist, album: album.Album)] ?? .none).color)
                   .frame(maxWidth: .infinity, alignment: .leading)
