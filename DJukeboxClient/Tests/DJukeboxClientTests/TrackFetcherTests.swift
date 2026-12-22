@@ -89,7 +89,7 @@ struct TrackFetcherTests {
         let fetcher = makeFetcher()
         var finished = false
         Task {
-            await fetcher.cacheSequentially(tracks: [makeTrack("a"), makeTrack("b")])
+            await fetcher.cache(tracks: [makeTrack("a"), makeTrack("b")])?.value
             finished = true
         }
 
