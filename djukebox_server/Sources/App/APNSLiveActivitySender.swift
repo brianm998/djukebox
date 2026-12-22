@@ -39,7 +39,7 @@ struct APNSLiveActivitySender: LiveActivityPushSending {
             deviceToken: token,
             pushType: .liveactivity,
             expiration: nil,
-            priority: push.priority >= 10 ? .immediately : .throttled,
+            priority: apnsPriority(push.priority),
             apnsID: nil,
             topic: settings.topic,
             collapseID: nil)
@@ -55,6 +55,15 @@ struct APNSLiveActivitySender: LiveActivityPushSending {
             return .failed("\(error)")
         }
     }
+}
+
+/// APNSCore only exposes `.immediately` (10); its other values are not public, so
+/// priority 5 is built from the same single-Int layout (checked by a unit test).
+func apnsPriority(_ value: Int) -> APNSPriority {
+    guard value < 10, MemoryLayout<APNSPriority>.size == MemoryLayout<Int>.size else {
+        return .immediately
+    }
+    return unsafeBitCast(value, to: APNSPriority.self)
 }
 
 /// The Live Activity update payload. Written out by hand (instead of the

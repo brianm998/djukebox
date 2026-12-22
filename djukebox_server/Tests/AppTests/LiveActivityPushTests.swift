@@ -2,6 +2,7 @@
 import XCTest
 import DJukeboxCommon
 import DJukeboxLiveActivityShared
+import APNSCore
 
 private struct StubTrack: AudioTrackType {
     let Credit = "Credit"
@@ -134,6 +135,12 @@ final class LiveActivityPushTests: XCTestCase {
         try database.upsertLiveActivityToken(deviceId: "d", activityId: "y", token: "t3", at: 3)
         try database.deleteLiveActivityToken(activityId: "y")
         XCTAssertTrue(try database.liveActivityTokens().isEmpty)
+    }
+
+    func testApnsPriorityValues() {
+        XCTAssertEqual(apnsPriority(10), .immediately)
+        XCTAssertNotEqual(apnsPriority(5), .immediately)
+        XCTAssertEqual(apnsPriority(5), apnsPriority(5))
     }
 
     func testSettingsNeedKeyIdAndTeam() {
