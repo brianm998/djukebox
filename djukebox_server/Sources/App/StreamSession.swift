@@ -9,8 +9,8 @@ import DJukeboxCommon
 //                progress bar advances between (rarer) queue frames.
 //   • history  — whenever a play/skip is recorded (History.version changes).
 // While idle (paused / nothing playing / no changes) it sends nothing, so an
-// idle connection generates no traffic. Builds that can't meter their output
-// (Linux subprocess) just never send levels.
+// idle connection generates no traffic. A player that can't meter its output
+// just never sends levels.
 //
 // @unchecked Sendable: all state is only touched from the tick Task and from
 // start/stop, which the upgrade handler / onClose call on the same event loop

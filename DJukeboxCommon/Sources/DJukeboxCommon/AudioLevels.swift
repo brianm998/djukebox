@@ -6,10 +6,9 @@ import Foundation
 //
 // `available` distinguishes "playing, but silent right now" (available = true,
 // levels 0) from "this player can't measure its own output" (available = false):
-// the Linux server plays through an ffplay subprocess whose samples never pass
-// through this process, so it reports `.unavailable` and clients render the meter
-// at rest rather than trusting the zeros. Shared by both the server (encodes) and
-// the client (decodes), so the wire shape stays in one place.
+// such a player reports `.unavailable` and clients render the meter at rest
+// rather than trusting the zeros. Shared by both the server (encodes) and the
+// client (decodes), so the wire shape stays in one place.
 public struct AudioLevels: Codable, Sendable, Equatable {
     public var left: Float
     public var right: Float

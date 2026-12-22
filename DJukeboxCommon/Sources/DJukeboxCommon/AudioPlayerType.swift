@@ -23,16 +23,14 @@ public protocol AudioPlayerType {
     // Immediately set the playback gain (in dB) of the currently-playing track so
     // a volume adjustment can be auditioned live before it is saved. Best-effort:
     // only the AVAudioEngine-based MacAudioPlayer can change gain mid-track; the
-    // subprocess (Linux) and AVQueuePlayer (client-local) players use the no-op
-    // default below.
+    // AVQueuePlayer (client-local) players use the no-op default below.
     func setLivePlaybackGain(decibels: Double)
 
     // The player's current per-channel output loudness (0...1), for the clients'
     // vacuum-tube VU meter. Best-effort: only the AVAudioEngine-based MacAudioPlayer
-    // can tap and measure its own output. The Linux subprocess player reports
-    // `.unavailable` via the default below (its audio never passes through this
-    // process); the client-local players meter their playback tap directly instead
-    // of going through this property.
+    // can tap and measure its own output. Others report `.unavailable` via the
+    // default below; the client-local players meter their playback tap directly
+    // instead of going through this property.
     var outputLevels: AudioLevels { get }
 }
 
