@@ -145,6 +145,10 @@ public class ServerBrowser: ObservableObject {
     private var pairingClient: PairingClient?
     // replaceable so tests can drive the pairing flow without sockets
     var pairingSession = URLSession.shared
+    // what a connected client talks to the server with; replaceable for tests
+    var serverSession = URLSession.shared
+    // counts the clients built, so a late 401 from a replaced one is ignored
+    private var clientSerial = 0
 
     public init(serviceType: String = "_djukebox._tcp",
                 initialQueueType: PlayingQueueType = .local,
@@ -300,6 +304,7 @@ public class ServerBrowser: ObservableObject {
     private func makeLocalClient(gen: Int, restoring: RuntimeState? = nil) {
         guard gen == self.generation else { return }
         currentClient?.shutdown()   // before the new client restores the saved state
+        clientSerial += 1
         // An empty server URL means the (unused) server calls just fail quietly;
         // everything the client shows comes from the on-device cache instead.
         let client = Client(serverURL: "", token: Self.loopbackToken, initialQueueType: .local,
@@ -562,9 +567,19 @@ public class ServerBrowser: ObservableObject {
         let reconnectingFromOffline = currentClient?.trackFetcher.useLocalContentOnly ?? false
         cancelAll()
         currentClient?.shutdown()   // before the new client restores the saved state
+        clientSerial += 1
+        let serial = clientSerial
         let client = Client(serverURL: urlString,
                             token: token,
-                            initialQueueType: self.initialQueueType)
+                            initialQueueType: self.initialQueueType,
+                            restoring: nil,
+                            session: serverSession,
+                            onUnauthorized: { [weak self] in
+                                Task { @MainActor in
+                                    self?.tokenRejected(by: urlString, clientSerial: serial)
+                                }
+                            },
+                            makeLocalTracks: { LocalTracks(trackFinder: $0) })
         // we reached a server, so use it: don't restore a stale offline preference
         if client.trackFetcher.useLocalContentOnly {
             client.trackFetcher.useLocalContentOnly = false
@@ -578,6 +593,25 @@ public class ServerBrowser: ObservableObject {
         self.currentClient = client
         self.state = .connected(client)
         Log.i("connected to DJukebox server at \(urlString)")
+    }
+
+    // The server stopped accepting the connected client's token (401): retire
+    // that client and pair again. Ignored once the client has been replaced or
+    // has gone offline, and for the further 401s of requests already in flight.
+    private func tokenRejected(by urlString: String, clientSerial serial: Int) {
+        guard serial == clientSerial,
+              let client = currentClient,
+              !client.trackFetcher.useLocalContentOnly
+        else { return }
+        Log.w("\(urlString) no longer accepts this device's token")
+        cancelAll()
+        generation += 1
+        client.shutdown()
+        // no client, so the UI shows the pairing screen instead of the old lists
+        currentClient = nil
+        lastServerURL = nil
+        lastServerToken = nil
+        beginPairing(urlString: urlString, gen: generation)
     }
 
     private func fail(_ reason: String, gen: Int) {
