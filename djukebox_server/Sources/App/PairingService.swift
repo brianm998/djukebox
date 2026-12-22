@@ -89,6 +89,11 @@ public final class PairingService: @unchecked Sendable {
     // existing non-async call sites with zero changes to their signatures.
     private let tokenLock = NSLock()
     private var validTokenHashes: Set<String>
+    // when each device was last heard from, and when that was last written to
+    // the database (at most once per `lastSeenInterval`); both under `tokenLock`
+    private var lastSeen: [String: Double] = [:]
+    private var lastSeenWritten: [String: Double] = [:]
+    private static let lastSeenInterval: TimeInterval = 60
 
     private func withTokenLock<T>(_ body: () -> T) -> T {
         tokenLock.lock(); defer { tokenLock.unlock() }
@@ -99,7 +104,55 @@ public final class PairingService: @unchecked Sendable {
     /// passes the raw token; we hash it here and compare against the stored hashes.
     public func accepts(token: String) -> Bool {
         let hash = Self.hash(token)
-        return withTokenLock { validTokenHashes.contains(hash) }
+        let now = Date().timeIntervalSince1970
+        let (known, write) = withTokenLock { () -> (Bool, Bool) in
+            guard validTokenHashes.contains(hash) else { return (false, false) }
+            lastSeen[hash] = now
+            let due = now - (lastSeenWritten[hash] ?? 0) >= Self.lastSeenInterval
+            if due { lastSeenWritten[hash] = now }
+            return (true, due)
+        }
+        if write { database.touchPairedClient(tokenHash: hash, at: now) }
+        return known
+    }
+
+    // MARK: - paired devices
+
+    /// What GET /pair/devices lists. No token or hash leaves the server.
+    public struct DeviceInfo: Content {
+        public let id: Int
+        public let name: String
+        public let createdAt: Double
+        public let lastSeen: Double
+        public let isCurrent: Bool    // the device making this request
+    }
+
+    /// Every paired device. `credential` is the caller's token, if any.
+    public func devices(askedBy credential: String?) throws -> [DeviceInfo] {
+        let current = credential.map(Self.hash)
+        let rows = try database.pairedClients()
+        let recent = withTokenLock { lastSeen }
+        return rows.map {
+            DeviceInfo(id: $0.id, name: $0.name, createdAt: $0.createdAt,
+                       lastSeen: max($0.lastSeen, recent[$0.tokenHash] ?? 0),
+                       isCurrent: $0.tokenHash == current)
+        }
+    }
+
+    /// Removes a paired device; its token is refused from the next request on.
+    /// False when there is no device with that id.
+    public func revoke(deviceId id: Int) throws -> Bool {
+        guard let row = try database.pairedClients().first(where: { $0.id == id }) else {
+            return false
+        }
+        try database.deletePairedClient(tokenHash: row.tokenHash)
+        withTokenLock {
+            validTokenHashes.remove(row.tokenHash)
+            lastSeen[row.tokenHash] = nil
+            lastSeenWritten[row.tokenHash] = nil
+        }
+        Log.i("pairing: removed device \(row.id) (\(row.name))")
+        return true
     }
 
     // MARK: - pending-request table (async pairing flow)

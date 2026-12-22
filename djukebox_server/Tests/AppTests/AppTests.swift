@@ -1,5 +1,6 @@
 @testable import App
 import XCTVapor
+import Logging
 import NIOCore
 import NIOPosix
 import NIOConcurrencyHelpers
@@ -28,6 +29,7 @@ final class AppTests: XCTestCase {
     /// In-memory requests have no remote address, so they are never trusted as
     /// loopback; `.loopback` makes a real TCP connection from 127.0.0.1.
     private func withApp(loopback: Bool = false,
+                         log: LogCapture? = nil,
                          _ body: (any XCTApplicationTester, FakeAudioPlayer) async throws -> Void)
       async throws
     {
@@ -35,6 +37,7 @@ final class AppTests: XCTestCase {
         do {
             let player = FakeAudioPlayer()
             audioPlayer = player
+            if let log { app.logger = log.logger }
             try configure(app)
             await waitForLibraryScan()
             let tester = try app.testable(method: loopback
@@ -987,4 +990,132 @@ final class AppTests: XCTestCase {
             XCTAssertTrue(try jukeboxDatabase.liveActivityTokens().filter { $0.activityId == "act-1" }.isEmpty)
         }
     }
+
+    // MARK: - tokens in the log
+
+    func testStreamingLogsNoToken() async throws {
+        let log = LogCapture()
+        try await withApp(log: log) { tester, _ in
+            let token = try await self.pairedToken(tester)
+            let header = try await self.send(tester, .GET, "audio/\(self.trackA)", token: token)
+            XCTAssertEqual(header.status, .ok)
+            // the old form still works, including when it ends in an error
+            let old = try await self.send(tester, .GET, "stream/\(token)/\(self.trackA)")
+            XCTAssertEqual(old.status, .ok)
+            _ = try await self.send(tester, .GET, "stream/\(token)/unknown")
+            _ = try await self.send(tester, .GET, "stream/\(token)")
+            _ = try await self.send(tester, .GET, "STREAM//\(token)/a/b")
+
+            XCTAssertTrue(log.text.contains("/stream/redacted/\(self.trackA)"), log.text)
+            XCTAssertFalse(log.text.contains(token), log.text)
+        }
+    }
+
+    func testRedactedPath() {
+        XCTAssertEqual(redactedPath("/stream/secret/abc"), "/stream/redacted/abc")
+        XCTAssertEqual(redactedPath("/stream"), "/stream")
+        XCTAssertEqual(redactedPath("/audio/abc"), "/audio/abc")
+    }
+
+    // MARK: - paired devices
+
+    private func devices(_ tester: any XCTApplicationTester,
+                         token: String) async throws -> [PairingService.DeviceInfo]
+    {
+        let res = try await send(tester, .GET, "pair/devices", token: token)
+        XCTAssertEqual(res.status, .ok)
+        return try res.content.decode([PairingService.DeviceInfo].self)
+    }
+
+    func testRevokedDeviceIsRejectedAtOnce() async throws {
+        try await withApp { tester, _ in
+            let keeper = try await self.pairedToken(tester)
+            let removed = try await self.pairedToken(tester)
+            let before = try await self.send(tester, .GET, "queue", token: removed)
+            XCTAssertEqual(before.status, .ok)
+            let push = try await self.send(tester, .POST, "liveactivity/token", token: removed,
+                                           body: LiveActivityTokenBody(activityId: "gone", token: "ab"))
+            XCTAssertEqual(push.status, .ok)
+
+            let mine = try await self.devices(tester, token: removed)
+            let id = try XCTUnwrap(mine.first(where: \.isCurrent)).id
+            let res = try await self.send(tester, .DELETE, "pair/devices/\(id)", token: keeper)
+            XCTAssertEqual(res.status, .ok)
+
+            for path in ["queue", "audio/\(self.trackA)", "stream/\(removed)/\(self.trackA)"] {
+                let after = try await self.send(tester, .GET, path, token: removed)
+                XCTAssertEqual(after.status, .unauthorized, path)
+            }
+            let other = try await self.send(tester, .GET, "queue", token: keeper)
+            XCTAssertEqual(other.status, .ok)
+            let left = try await self.devices(tester, token: keeper)
+            XCTAssertFalse(left.contains { $0.id == id })
+            XCTAssertFalse(try jukeboxDatabase.liveActivityTokens().contains { $0.activityId == "gone" })
+
+            let again = try await self.send(tester, .DELETE, "pair/devices/\(id)", token: keeper)
+            XCTAssertEqual(again.status, .notFound)
+        }
+    }
+
+    func testDevicesNeedAToken() async throws {
+        try await withApp { tester, _ in
+            let list = try await self.send(tester, .GET, "pair/devices")
+            XCTAssertEqual(list.status, .unauthorized)
+            let delete = try await self.send(tester, .DELETE, "pair/devices/1")
+            XCTAssertEqual(delete.status, .unauthorized)
+        }
+    }
+
+    func testRequestUpdatesLastSeen() async throws {
+        try await withApp { tester, _ in
+            let token = try await self.pairedToken(tester)
+            try await Task.sleep(for: .milliseconds(20))
+            _ = try await self.send(tester, .GET, "queue", token: token)
+
+            let listed = try await self.devices(tester, token: token)
+            let device = try XCTUnwrap(listed.first(where: \.isCurrent))
+            XCTAssertGreaterThan(device.lastSeen, device.createdAt)
+            let stored = try XCTUnwrap(try jukeboxDatabase.pairedClients().first { $0.id == device.id })
+            XCTAssertGreaterThan(stored.lastSeen, stored.createdAt)
+        }
+    }
 }
+
+// Collects everything the app's logger (and so each request's logger) writes.
+private final class LogCapture: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lines: [String] = []
+
+    func append(_ line: String) {
+        lock.lock(); defer { lock.unlock() }
+        lines.append(line)
+    }
+
+    var text: String {
+        lock.lock(); defer { lock.unlock() }
+        return lines.joined(separator: "\n")
+    }
+
+    var logger: Logger {
+        Logger(label: "test") { _ in Handler(capture: self) }
+    }
+
+    private struct Handler: Logging.LogHandler {
+        let capture: LogCapture
+        var metadata: Logger.Metadata = [:]
+        var logLevel: Logger.Level = .trace
+
+        subscript(metadataKey key: String) -> Logger.Metadata.Value? {
+            get { metadata[key] }
+            set { metadata[key] = newValue }
+        }
+
+        func log(level: Logger.Level, message: Logger.Message, metadata extra: Logger.Metadata?,
+                 source: String, file: String, function: String, line: UInt)
+        {
+            let all = metadata.merging(extra ?? [:]) { _, new in new }
+            capture.append("\(message) \(all)")
+        }
+    }
+}
+

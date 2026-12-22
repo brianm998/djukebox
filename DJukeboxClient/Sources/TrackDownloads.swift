@@ -8,11 +8,11 @@ import DJukeboxCommon
 /// download finishes is told about it.
 @MainActor
 final class TrackDownloads {
-    typealias Fetch = @Sendable (URL) async throws -> (URL, URLResponse)
+    typealias Fetch = @Sendable (URLRequest) async throws -> (URL, URLResponse)
 
     struct Request: Sendable {
         let track: AudioTrack
-        let url: URL              // where to get it; fixed when it was asked for
+        let source: URLRequest    // where to get it; fixed when it was asked for
         let destination: URL
         let databaseURL: URL?     // for when no LocalTracks is alive to record it
     }
@@ -26,7 +26,7 @@ final class TrackDownloads {
     private nonisolated let stores = OSAllocatedUnfairLock<[WeakStore]>(initialState: [])
     private nonisolated let fetch: Fetch
 
-    nonisolated init(fetch: @escaping Fetch = { try await URLSession.shared.download(from: $0) }) {
+    nonisolated init(fetch: @escaping Fetch = { try await URLSession.shared.download(for: $0) }) {
         self.fetch = fetch
     }
 
@@ -63,8 +63,8 @@ final class TrackDownloads {
             // with the moveItem below
             try? FileManager.default.removeItem(atPath: destURL.path)
             do {
-                let (localURL, urlResponse) = try await fetch(request.url)
-                // download(from:) writes the response body to localURL even for
+                let (localURL, urlResponse) = try await fetch(request.source)
+                // download(for:) writes the response body to localURL even for
                 // HTTP errors (401/404/5xx), so we MUST check the status — else
                 // an error page gets saved as <sha1>.mp3 and recorded as a real
                 // downloaded track (junk that can't play).
