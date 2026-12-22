@@ -6,8 +6,8 @@
   runs no version-control commands. MASON owns the release tags.
 - `djukebox_server/scripts/server_payload.sh` is the only list of what a server
   consists of. `install_launch_agent.sh` and `release_darwin.sh` source it.
-- The server ships as a universal tarball (arm64-only, with a loud warning, if
-  the universal build fails). It is signed with the Developer ID and a zip of
+- The server ships as a universal tarball; a failed universal build fails the
+  release (see [decision 3399](3399-universal-server-or-nothing.md)). It is signed with the Developer ID and a zip of
   the same files is notarized; bare binaries cannot be stapled, so Gatekeeper
   checks the ticket online.
 - The signing identity is looked up in the keychain; there is no identity
