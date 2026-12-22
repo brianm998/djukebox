@@ -21,14 +21,7 @@ public struct PlayingTrackView: View {
                     //            Spacer()
                     ZStack(alignment: .leading) {
                         
-                        ProgressBar(state: self.trackFetcher.progressBarLevel ?? ProgressBar.State()) { amount in
-                            guard let seconds = Int(exactly: amount.rounded(.towardZero)) else { return "" }
-                            if amount < 60 {
-                                return "\(seconds) seconds left"
-                            } else {
-                                return Duration.seconds(seconds).formatted(.time(pattern: .minuteSecond)) + " left"
-                            }
-                        }
+                        PlayingProgressBar(progress: trackFetcher.progress)
                         //                  .layoutPriority(0.1)
                           .frame(maxWidth: .infinity, maxHeight: 40)
 
@@ -46,6 +39,21 @@ public struct PlayingTrackView: View {
             }
             //              .disabled(trackFetcher.currentTrack == nil)
             //            Spacer()
+        }
+    }
+}
+
+private struct PlayingProgressBar: View {
+    @ObservedObject var progress: PlaybackProgress
+
+    var body: some View {
+        ProgressBar(state: progress.bar ?? ProgressBar.State()) { amount in
+            guard let seconds = Int(exactly: amount.rounded(.towardZero)) else { return "" }
+            if amount < 60 {
+                return "\(seconds) seconds left"
+            } else {
+                return Duration.seconds(seconds).formatted(.time(pattern: .minuteSecond)) + " left"
+            }
         }
     }
 }

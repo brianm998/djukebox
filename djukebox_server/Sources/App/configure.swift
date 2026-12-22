@@ -198,6 +198,9 @@ public func configure(_ app: Application) throws {
     // Live Activity push: only when APNs is configured
     configureLiveActivityPush(app)
 
+    // keep tokens out of the log; ahead of the default logging middleware
+    app.middleware.use(TokenRedactionMiddleware(), at: .beginning)
+
     // register routes
     try routes(app)
 }
