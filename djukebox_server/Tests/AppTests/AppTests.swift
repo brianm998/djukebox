@@ -1,5 +1,6 @@
 @testable import App
 import XCTVapor
+import NIOConcurrencyHelpers
 import DJukeboxCommon
 
 // Keep every test that touches server state in this one class: its class-level
@@ -193,6 +194,32 @@ final class AppTests: XCTestCase {
         XCTAssertThrowsError(try checkMusicDirectory(empty))
 
         XCTAssertNoThrow(try checkMusicDirectory(tmp))
+    }
+
+    // MARK: - announcement
+
+    // `serve -p` is applied after configure() has run, so the announced port has
+    // to come from the bound server. Port 0 makes the system pick one.
+    func testAnnouncesThePortFromTheServeOptions() async throws {
+        let environment = Environment(name: "testing",
+                                      arguments: ["Run", "serve", "-H", "127.0.0.1", "-p", "0"])
+        let app = try await Application.make(environment)
+        let announced = NIOLockedValueBox<[Int]>([])
+        do {
+            audioPlayer = FakeAudioPlayer()
+            try configure(app)
+            announceAfterBinding(app) { port in announced.withLockedValue { $0.append(port) } }
+            XCTAssertEqual(announced.withLockedValue { $0 }, [], "announced before binding")
+
+            try await app.startup()
+
+            let bound = try XCTUnwrap(app.http.server.shared.localAddress?.port)
+            XCTAssertEqual(announced.withLockedValue { $0 }, [bound])
+        } catch {
+            try? await app.asyncShutdown()
+            throw error
+        }
+        try await app.asyncShutdown()
     }
 
     // MARK: - auth
