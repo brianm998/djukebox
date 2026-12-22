@@ -64,9 +64,11 @@ min_tests = 1
 
 # Also builds the macOS app (ci.yml job macos-app) and the iOS app (ci.yml job ios) so compile
 # errors in either go red before landing. Each build runs after the tests with `&&`, so a non-zero
-# xcodebuild exit fails the suite. Each app uses its own private derived-data path.
+# xcodebuild exit fails the suite. Each run builds into its own `mktemp -d` directory (one
+# derived-data path per app), so runs on one node never share a build database; it is removed
+# afterwards, and `exit $S` keeps the suite's exit status.
 [suite.swift-client]
-command = '''swift test --package-path DJukeboxClient 2>&1 && (cd mac_client/DJukeboxMac && xcodebuild build -project DJukeboxMac.xcodeproj -scheme DJukebox -destination 'platform=macOS' -derivedDataPath "${TMPDIR:-/tmp}/djukebox-mac-dd" CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO -quiet 2>&1) && (cd ios_client/DJukeboxiOS && xcodebuild build -project DJukeboxiOS.xcodeproj -scheme DJukeboxiOS -destination 'generic/platform=iOS Simulator' -derivedDataPath "${TMPDIR:-/tmp}/djukebox-ios-dd" CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO -quiet 2>&1)'''
+command = '''DD=$(mktemp -d "${TMPDIR:-/tmp}/djukebox-client-dd.XXXXXX") && (swift test --package-path DJukeboxClient 2>&1) && (cd mac_client/DJukeboxMac && xcodebuild build -project DJukeboxMac.xcodeproj -scheme DJukebox -destination 'platform=macOS' -derivedDataPath "$DD/mac" CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO -quiet 2>&1) && (cd ios_client/DJukeboxiOS && xcodebuild build -project DJukeboxiOS.xcodeproj -scheme DJukeboxiOS -destination 'generic/platform=iOS Simulator' -derivedDataPath "$DD/ios" CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO -quiet 2>&1); S=$?; rm -rf "$DD"; exit $S'''
 parser = "swift-testing"
 min_tests = 1
 
