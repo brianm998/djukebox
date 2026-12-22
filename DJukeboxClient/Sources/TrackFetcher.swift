@@ -373,7 +373,10 @@ public class TrackFetcher: ObservableObject {
 
     // this is the direct PlayingQueue json object we get from the server.
     // Not @Published: it carries the position, so it changes on every tick.
-    public private(set) var playingQueue: PlayingQueue?
+    public var playingQueue: PlayingQueue? { playingQueueUpdates.value }
+    // every queue received, changed or not, without redrawing any view
+    // (AudioLevelMonitor wakes on it)
+    let playingQueueUpdates = CurrentValueSubject<PlayingQueue?, Never>(nil)
 
     // whether the queue being watched is paused
     @Published public private(set) var isPaused = false
@@ -630,7 +633,7 @@ public class TrackFetcher: ObservableObject {
     }
 
     func update(playingQueue: PlayingQueue) {
-        self.playingQueue = playingQueue
+        self.playingQueueUpdates.send(playingQueue)
         // only publish what changed: this runs every second, paused or not
         let problem = self.audioPlayer.player?.playbackProblem
         if self.playbackProblem != problem { self.playbackProblem = problem }
