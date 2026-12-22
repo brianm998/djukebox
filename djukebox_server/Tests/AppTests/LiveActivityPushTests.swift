@@ -17,14 +17,15 @@ private final class FakeSender: LiveActivityPushSending, @unchecked Sendable {
     var invalidTokens: Set<String> = []
 
     var sent: [(push: LiveActivityPush, token: String)] {
-        lock.lock(); defer { lock.unlock() }
-        return _sent
+        lock.withLock { _sent }
     }
 
     func send(_ push: LiveActivityPush, to token: String) async -> LiveActivityPushOutcome {
-        lock.lock(); defer { lock.unlock() }
-        _sent.append((push, token))
-        return invalidTokens.contains(token) ? .tokenInvalid : .sent
+        let invalid = lock.withLock { () -> Bool in
+            _sent.append((push, token))
+            return invalidTokens.contains(token)
+        }
+        return invalid ? .tokenInvalid : .sent
     }
 }
 

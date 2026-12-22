@@ -5,14 +5,12 @@ import Testing
 private final class FakeTokenServer: LiveActivityTokenServing, @unchecked Sendable {
     private let lock = NSLock()
     private var _calls: [String] = []
-    var calls: [String] { lock.lock(); defer { lock.unlock() }; return _calls }
+    var calls: [String] { lock.withLock { _calls } }
     func registerLiveActivityToken(activityId: String, token: String) async throws {
-        lock.lock(); defer { lock.unlock() }
-        _calls.append("POST \(activityId) \(token)")
+        lock.withLock { _calls.append("POST \(activityId) \(token)") }
     }
     func deleteLiveActivityToken(activityId: String) async throws {
-        lock.lock(); defer { lock.unlock() }
-        _calls.append("DELETE \(activityId)")
+        lock.withLock { _calls.append("DELETE \(activityId)") }
     }
 }
 
