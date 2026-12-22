@@ -32,6 +32,10 @@ public class AsyncAudioPlayer: AsyncAudioPlayerType {
 
     public var isPaused: Bool { return player.isPaused }
 
+    public var playbackProblem: PlaybackProblem? {
+        return (player as? AVDoghouseAudioPlayer)?.playbackProblem
+    }
+
     public var playingTrackPosition: TimeInterval {
         return player.playingTrackPosition ?? 0
     }
@@ -141,31 +145,20 @@ public class AsyncAudioPlayer: AsyncAudioPlayerType {
     }
 
     public func playNewRandomTrack() async throws -> AudioTrack {
-        let allTracks = fetcher?.allTracks ?? []
-        guard allTracks.count > 0 else {
+        try playNewRandom(from: fetcher?.allTracks ?? [])
+    }
+
+    // Same rule as the server's /newrand (see NewRandomPick)
+    private func playNewRandom(from tracks: [AudioTrack]) throws -> AudioTrack {
+        let lastHeard = history.lastHeard()
+        guard let track = NewRandomPick.pick(from: tracks,
+                                             lastHeard: { lastHeard[$0.SHA1] },
+                                             isUsable: { !isInQueue($0.SHA1) && isPlayable($0) })
+        else {
             throw AudioPlayerError.noTrackAvailable
         }
-        var randomTrack: AudioTrack?
-        var max = 100
-        while randomTrack == nil,
-              max > 0
-        {
-            max -= 1
-            let random = Int.random(in: 0..<allTracks.count)
-            let track = allTracks[random]
-            if !(await history.hasPlay(for: track.SHA1)),
-               !(await history.hasSkip(for: track.SHA1)),
-               !isInQueue(track.SHA1),
-               isPlayable(track)
-            {
-                randomTrack = track
-            }
-        }
-        guard let randomTrack else {
-            throw AudioPlayerError.noTrackAvailable
-        }
-        player.play(sha1Hash: randomTrack.SHA1)
-        return randomTrack
+        player.play(sha1Hash: track.SHA1)
+        return track
     }
 
     // Whether the catalog can resolve this track to a URL. Offline, a catalog row
@@ -194,30 +187,7 @@ public class AsyncAudioPlayer: AsyncAudioPlayerType {
     }
 
     public func playNewRandomTrack(forArtist artist: String) async throws -> AudioTrack {
-        var randomTrack: AudioTrack?
-        var max = 100
-        let tracksForThisArtist = fetcher?.tracks(forArtist: artist) ?? []
-        guard tracksForThisArtist.count > 0 else {
-            throw AudioPlayerError.noTrackAvailable
-        }
-        while randomTrack == nil,
-              max > 0
-        {
-            max -= 1
-            let track = tracksForThisArtist[Int.random(in: 0..<tracksForThisArtist.count)]
-            if !(await history.hasPlay(for: track.SHA1)),
-               !(await history.hasSkip(for: track.SHA1)),
-               !isInQueue(track.SHA1),
-               isPlayable(track)
-            {
-                randomTrack = track
-            }
-        }
-        guard let randomTrack else {
-            throw AudioPlayerError.noTrackAvailable
-        }
-        player.play(sha1Hash: randomTrack.SHA1)
-        return randomTrack
+        try playNewRandom(from: fetcher?.tracks(forArtist: artist) ?? [])
     }
 
     public func clearPlayingQueue() async throws -> Bool {
