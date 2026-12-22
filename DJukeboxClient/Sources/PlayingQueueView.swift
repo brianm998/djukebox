@@ -22,16 +22,19 @@ public struct PlayingQueueView: View {
     }
     
     public var body: some View {
-        List {
-            ForEach(QueueRow.rows(for: trackFetcher.pendingTracks)) { row in
-                TrackDetail(track: row.track,
-                            trackFetcher: self.trackFetcher,
-                            playOnTap: false)
+        VStack(spacing: 0) {
+            DownloadStatusView(trackFetcher: trackFetcher)
+            List {
+                ForEach(QueueRow.rows(for: trackFetcher.pendingTracks)) { row in
+                    TrackDetail(track: row.track,
+                                trackFetcher: self.trackFetcher,
+                                playOnTap: false)
+                }
+                  .onDelete(perform: delete)
+                  .onMove(perform: move)
             }
-              .onDelete(perform: delete)
-              .onMove(perform: move)
+            .djListChrome()
         }
-        .djListChrome()
     }
 
     func move(source: IndexSet, destination: Int) {

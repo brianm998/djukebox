@@ -5,10 +5,11 @@ import DJukeboxCommon
 
 public protocol LocalTrackType: TrackFinderType {
     func keepLocal(sha1Hash: String, closure: @escaping @Sendable (Bool) -> Void)
-    // Download a batch, one at a time. The batch holds no reference to this
+    // Download a batch, a few at a time. The batch holds no reference to this
     // store; the returned task finishes when the batch does.
     func keepLocal(sha1Hashes: [String]) -> Task<Void, Never>
-    func clearLocalStore()
+    // Forgets the downloads at once; the files are deleted in the background.
+    @MainActor func clearLocalStore()
     var downloadedTracks: [AudioTrack] { get }
     var downloadedTrackMap: [String: AudioTrack] { get }
     // the server's track list, for filling in rows rebuilt from bare files
@@ -45,7 +46,7 @@ public class LocalTracks: LocalCache, LocalTrackType, @unchecked Sendable {
 
     private let cacheDir: URL?
     private let databaseURL: URL?
-    private let downloads: TrackDownloads
+    let downloads: TrackDownloads
 
     // legacy metadata manifest, migrated into the database once on first launch
     private var tracksJsonURL: URL? {
@@ -79,6 +80,9 @@ public class LocalTracks: LocalCache, LocalTrackType, @unchecked Sendable {
     private var reconcilePending = true
     // for tests to wait on
     private(set) var reconcileTask: Task<Void, Never>?
+    private(set) var clearTask: Task<Void, Never>?
+    // the scan must not bring back files that are waiting to be deleted
+    private var clearedDuringReconcile = false
 
     public convenience init(trackFinder: TrackCatalog) {
         self.init(trackFinder: trackFinder, directory: Self.migratedDirectory())
@@ -170,7 +174,8 @@ public class LocalTracks: LocalCache, LocalTrackType, @unchecked Sendable {
                 self.keptDuringReconcile.removeAll()
                 // a file may have been downloaded or cleared since the scan saw it
                 let current = self.downloadedTrackMap
-                let additions: [AudioTrack] = recovered.compactMap { track in
+                let found = self.clearedDuringReconcile ? [] : recovered
+                let additions: [AudioTrack] = found.compactMap { track in
                     guard current[track.SHA1] == nil,
                           let url = self.cacheDirURL(forFilename: track.SHA1, withExtention: "mp3"),
                           FileManager.default.fileExists(atPath: url.path)
@@ -281,36 +286,50 @@ public class LocalTracks: LocalCache, LocalTrackType, @unchecked Sendable {
         return head.count >= 3 && head[0] == 0xFF && (head[1] & 0xE0) == 0xE0
     }
 
+    @MainActor
     public func clearLocalStore() {
-        var kept = 0
-        if let cacheDir = self.cacheDir,
-           let list = try? FileManager.default.contentsOfDirectory(at: cacheDir,
-                                                                   includingPropertiesForKeys: nil)
-        {
-            // remove the cached audio only; leave the database file (its
-            // contents are emptied below) so the open connection stays valid.
-            // Per-file catch: the background reconcile scan can delete a junk
-            // placeholder concurrently, and one missing file must not abort
-            // the clear before the database/catalog resets below.
-            for url in list where url.pathExtension == "mp3" {
-                do {
-                    try FileManager.default.removeItem(at: url)
-                } catch {
-                    Log.e("error \(error)")
-                    if FileManager.default.fileExists(atPath: url.path) { kept += 1 }
-                }
-            }
+        downloads.cancelAll()
+        // nothing may be downloaded while the old files are still going away
+        downloads.hold()
+        if reconcilePending {
+            clearedDuringReconcile = true
+            keptDuringReconcile.removeAll()
         }
         self.db?.clear()
         self.catalog.withLock { $0 = CatalogState() }
-        // everything just went uncached — repaint the browse lists white. This is a
-        // non-isolated method (part of LocalTrackType) that may be called from the
-        // main actor (TrackFetcher.clearCache()) or elsewhere, so hop explicitly
-        // rather than assume the caller's context.
-        Task { @MainActor [weak fetcher, kept] in
+        // everything just went uncached — repaint the browse lists white
+        fetcher?.cacheDidChange()
+
+        let cacheDir = self.cacheDir
+        clearTask = Task { @MainActor [previous = clearTask, downloads, weak fetcher] in
+            await previous?.value
+            let kept = await Task.detached(priority: .utility) {
+                Self.deleteAudioFiles(in: cacheDir)
+            }.value
+            downloads.release()
             if kept > 0 { fetcher?.report("Couldn't delete \(kept) cached files") }
-            fetcher?.cacheDidChange()
         }
+    }
+
+    // Removes the cached audio only; the database file stays (its rows are
+    // already gone) so the open connection stays valid. Per-file catch: the
+    // background reconcile scan can delete a junk placeholder concurrently, and
+    // one missing file must not stop the rest. Returns how many are still there.
+    private static func deleteAudioFiles(in cacheDir: URL?) -> Int {
+        guard let cacheDir,
+              let list = try? FileManager.default.contentsOfDirectory(at: cacheDir,
+                                                                      includingPropertiesForKeys: nil)
+        else { return 0 }
+        var kept = 0
+        for url in list where url.pathExtension == "mp3" {
+            do {
+                try FileManager.default.removeItem(at: url)
+            } catch {
+                Log.e("error \(error)")
+                if FileManager.default.fileExists(atPath: url.path) { kept += 1 }
+            }
+        }
+        return kept
     }
 
     // The in-memory catalog: the track list and its SHA1 index, always updated
@@ -418,14 +437,7 @@ public class LocalTracks: LocalCache, LocalTrackType, @unchecked Sendable {
         db?.upsert(track)
         if reconcilePending { keptDuringReconcile.insert(track.SHA1) }
         insertDownloaded(track)
-        guard let fetcher else { return }
-        if fetcher.useLocalContentOnly {
-            // the UI lists the local catalog, which just grew
-            fetcher.refreshTracks()
-        } else {
-            // a newly cached track re-tints its artist/album/song rows
-            fetcher.cacheDidChange()
-        }
+        fetcher?.trackWasCached(track)
     }
 
     public func audioTrack(forHash sha1Hash: String) -> AudioTrackType? {

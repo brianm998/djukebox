@@ -69,6 +69,7 @@ public struct BigButtonView: View {
     // the state is hoisted here and the sheets hang off the bar itself)
     @State private var showingPlayUntil = false
     @State private var showingPlayFor = false
+    @State private var confirmingClearCache = false
 
     public init(trackFetcher: TrackFetcher,
                 onScan: @escaping () -> Void,
@@ -129,7 +130,7 @@ public struct BigButtonView: View {
                     Section("Library & Cache") {
                         Button("Refresh Tracks") { self.trackFetcher.refreshTracksForUser() }
                         Button("Cache Queue") { self.trackFetcher.cacheQueue() }
-                        Button("Clear Cache", role: .destructive) { self.trackFetcher.clearCache() }
+                        Button("Clear Cache…", role: .destructive) { self.confirmingClearCache = true }
                     }
                 } label: {
                     Label("Controls", systemImage: "ellipsis.circle")
@@ -137,6 +138,11 @@ public struct BigButtonView: View {
                 .fixedSize()
 
                 Spacer()
+            }
+            .confirmationDialog("Delete all downloaded tracks from this Mac?",
+                                isPresented: $confirmingClearCache) {
+                Button("Delete Downloads", role: .destructive) { self.trackFetcher.clearCache() }
+                Button("Cancel", role: .cancel) { }
             }
             .sheet(isPresented: $showingPlayUntil) {
                 PlayUntilSheet(trackFetcher: trackFetcher, isPresented: $showingPlayUntil)

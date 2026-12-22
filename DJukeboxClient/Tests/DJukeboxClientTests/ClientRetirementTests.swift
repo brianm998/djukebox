@@ -41,8 +41,8 @@ private struct Sandbox {
 
     // A client of a server that refuses connections, with its catalog filled in.
     @MainActor
-    func makeClient() -> Client {
-        let client = Client(serverURL: "http://127.0.0.1:1", token: "tok",
+    func makeClient(token: String = "tok") -> Client {
+        let client = Client(serverURL: "http://127.0.0.1:1", token: token,
                             initialQueueType: .local,
                             restoring: RuntimeState(isPaused: true, isOffline: false,
                                                     playingQueue: .local),
@@ -125,6 +125,7 @@ struct ClientRetirementTests {
         defer { client.shutdown() }
         sandbox.server.open()
         await batch.value
+        await client.trackFetcher.cachePublishTask?.value
 
         #expect(client.trackFetcher.downloadedTracks.map { $0.SHA1 }.sorted() == ["a", "b"])
         #expect(client.trackFetcher.cachedTrackSHA1s == ["a", "b"])
@@ -142,5 +143,40 @@ struct ClientRetirementTests {
 
         let database = try #require(LocalDatabase(path: sandbox.databaseURL.path))
         #expect(database.allTracks().map { $0.SHA1 }.sorted() == ["a", "b"])
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func failedDownloadsReachTheErrorBanner() async throws {
+        let sandbox = try Sandbox()
+        defer { try? FileManager.default.removeItem(at: sandbox.dir) }
+        // the server answers 401 to this token
+        let client = sandbox.makeClient(token: "bad")
+        defer { client.shutdown() }
+
+        let batch = try #require(client.trackFetcher.cache(tracks: sandbox.tracks))
+        sandbox.server.open()
+        await batch.value
+
+        #expect(client.trackFetcher.userError?.message == "Couldn't download 2 of 2 tracks.")
+    }
+
+    @Test(.timeLimit(.minutes(1)))
+    func clearingTheCacheMidDownloadIsNotAFailure() async throws {
+        let sandbox = try Sandbox()
+        defer { try? FileManager.default.removeItem(at: sandbox.dir) }
+        let client = sandbox.makeClient()
+        defer { client.shutdown() }
+
+        let batch = try #require(client.trackFetcher.cache(tracks: sandbox.tracks))
+        // let the batch reach the queue, so that there is something to drop
+        let deadline = Date(timeIntervalSinceNow: 10)
+        while !client.trackFetcher.downloads.progress.isActive && Date() < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        client.trackFetcher.clearCache()
+        sandbox.server.open()
+        await batch.value
+
+        #expect(client.trackFetcher.userError == nil)
     }
 }
