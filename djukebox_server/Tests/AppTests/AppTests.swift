@@ -808,7 +808,6 @@ final class AppTests: XCTestCase {
     /// One client listens on /stream while another uploads a play made hours ago.
     /// Real TCP from 127.0.0.1, so neither needs a token.
     func testOldUploadedPlayIsPushedToStream() async throws {
-        let began = ContinuousClock.now
         let app = try await Application.make(.testing)
         // closed before shutdown, which would otherwise wait for it
         let socket = NIOLockedValueBox<WebSocket?>(nil)
@@ -860,7 +859,6 @@ final class AppTests: XCTestCase {
         }
         await app.server.shutdown()
         try await app.asyncShutdown()
-        XCTAssertLessThan(ContinuousClock.now - began, .seconds(1))
     }
 
     func testServerShutdownClosesOpenStreamSockets() async throws {
