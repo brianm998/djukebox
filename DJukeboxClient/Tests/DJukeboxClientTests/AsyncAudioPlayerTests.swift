@@ -195,7 +195,7 @@ struct AsyncAudioPlayerTests {
         fetcher.catalog.update(trackMap: fetcher.trackMap)
         fetcher.localTracks = FakeLocalTracks(["c": URL(fileURLWithPath: "/tmp/c.mp3")])
         let doghouse = AVDoghouseAudioPlayer(trackFinder: fetcher.catalog,
-                                             historyWriter: FakeHistoryWriter())
+                                             historyWriter: DiscardingHistoryWriter())
         doghouse.isPaused = true
         for track in tracks { doghouse.play(sha1Hash: track.SHA1) }
         let history = HistoryFetcher(withServer: OfflineServer(), trackFetcher: fetcher)
