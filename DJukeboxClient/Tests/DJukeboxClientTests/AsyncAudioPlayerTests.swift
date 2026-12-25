@@ -185,4 +185,87 @@ struct AsyncAudioPlayerTests {
         #expect(fake.moves.isEmpty)
         withExtendedLifetime(fetcher) {}
     }
+
+    // "a" (streamed) is playing, with "b" (streamed) and "c" (downloaded)
+    // pending, when the client goes offline.
+    private func makeOfflineQueue(server: SilentServer) throws -> (AVDoghouseAudioPlayer, TrackFetcher) {
+        let tracks = ["a", "b", "c"].map { makeTrack($0) }
+        let fetcher = TrackFetcher(withServer: OfflineServer(url: server.url))
+        fetcher.trackMap = Dictionary(uniqueKeysWithValues: tracks.map { ($0.SHA1, $0) })
+        fetcher.catalog.update(trackMap: fetcher.trackMap)
+        fetcher.localTracks = FakeLocalTracks(["c": URL(fileURLWithPath: "/tmp/c.mp3")])
+        let doghouse = AVDoghouseAudioPlayer(trackFinder: fetcher.catalog,
+                                             historyWriter: FakeHistoryWriter())
+        doghouse.isPaused = true
+        for track in tracks { doghouse.play(sha1Hash: track.SHA1) }
+        let history = HistoryFetcher(withServer: OfflineServer(), trackFetcher: fetcher)
+        fetcher.add(queueType: .local,
+                    withPlayer: AsyncAudioPlayer(player: doghouse, fetcher: fetcher, history: history))
+        try fetcher.watch(queue: .local)
+        fetcher.useLocalContentOnly = true
+        #expect(fetcher.catalog.track(forHash: "a") == nil)
+        return (doghouse, fetcher)
+    }
+
+    @Test func goingOfflineKeepsStreamedTracksInTheQueue() async throws {
+        let server = try SilentServer()
+        let (_, fetcher) = try makeOfflineQueue(server: server)
+        let player = try #require(fetcher.audioPlayer.player)
+
+        let queue = try await player.listPlayingQueue()
+
+        #expect(queue.tracks.map { $0.SHA1 } == ["a", "b", "c"])
+    }
+
+    @Test func offlineStopAndMoveActOnTheIntendedTracks() async throws {
+        let server = try SilentServer()
+        let (doghouse, fetcher) = try makeOfflineQueue(server: server)
+        let player = try #require(fetcher.audioPlayer.player)
+
+        let queue = try await player.movePlayingTrack(withHash: "c", fromIndex: 1, toIndex: 0)
+        #expect(queue.tracks.map { $0.SHA1 } == ["a", "c", "b"])
+
+        _ = try await player.stopPlayingTrack(withHash: "a", atIndex: -1)
+        #expect(doghouse.playingTrack?.SHA1 == "c")
+        #expect(doghouse.trackQueue == ["b"])
+    }
+
+    @Test func theSavedQueueKeepsStreamedTracksAfterGoingOffline() throws {
+        let server = try SilentServer()
+        let (_, fetcher) = try makeOfflineQueue(server: server)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+
+        fetcher.persistRuntimeState(to: url)
+
+        let saved = RuntimeState.saved(defaultPlayingQueue: .local, from: url)
+        #expect(saved.playingTrack == "a")
+        #expect(saved.pendingTracks == ["b", "c"])
+    }
+}
+
+// Accepts connections (into its backlog) and never answers, so a stream from it
+// stays loading instead of failing.
+private final class SilentServer {
+    private let socketFD: Int32
+    let url: String
+
+    init() throws {
+        socketFD = socket(AF_INET, SOCK_STREAM, 0)
+        var address = sockaddr_in()
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_addr.s_addr = inet_addr("127.0.0.1")
+        var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+        let ok = withUnsafeMutablePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(socketFD, $0, length) == 0 && listen(socketFD, 16) == 0
+                    && getsockname(socketFD, $0, &length) == 0
+            }
+        }
+        try #require(ok)
+        url = "http://127.0.0.1:\(UInt16(bigEndian: address.sin_port))"
+    }
+
+    deinit { close(socketFD) }
 }
