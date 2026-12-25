@@ -179,6 +179,48 @@ struct LiveActivityTokenRelayTests {
         #expect(next.calls == ["DELETE a"])
     }
 
+    @Test func modeToggleRetriesTheRemovalOfAnEndedActivity() async {
+        for startLocal in [false, true] {
+            let server = FakeTokenServer()
+            let delays = Delays()
+            // the first retry never elapses, so only the mode toggle can resend
+            let relay = LiveActivityTokenRelay(sleep: { delay in
+                delays.record(delay)
+                if delays.all.count == 1 { try await Task.sleep(for: .seconds(3600)) }
+            })
+            await relay.serverChanged(server)
+            await relay.modeChanged(local: startLocal)
+            await relay.tokenUpdated(activityId: "a", token: "ab12")
+            server.deleteFailures = 2
+            await relay.activityEnded(activityId: "a")
+            let before = server.calls.count
+            await relay.modeChanged(local: !startLocal)
+            await relay.waitForRetries()
+            // the resend fails too and is retried until it goes through
+            #expect(Array(server.calls.dropFirst(before)) == ["DELETE a", "DELETE a"])
+        }
+    }
+
+    @Test func sameServerAgainSendsNothing() async {
+        let server = FakeTokenServer()
+        let relay = LiveActivityTokenRelay()
+        await relay.serverChanged(server)
+        await relay.tokenUpdated(activityId: "a", token: "ab12")
+        await relay.serverChanged(server)
+        #expect(server.calls == ["POST a ab12"])
+    }
+
+    @Test func chainedOperationsRunInOrder() async {
+        let chain = SerialTaskChain()
+        var order: [Int] = []
+        chain.add {
+            try? await Task.sleep(for: .milliseconds(50))
+            order.append(1)
+        }
+        await chain.add { order.append(2) }.value
+        #expect(order == [1, 2])
+    }
+
     @Test func deleteOvertakenByServerModeRegistersAgain() async {
         let server = FakeTokenServer()
         let relay = LiveActivityTokenRelay()

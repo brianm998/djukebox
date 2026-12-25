@@ -54,6 +54,31 @@ struct TrackArtworkTests {
         #expect(await cache.loadCount == 1)
     }
 
+    @Test func artlessFileDoesNotHideTheAlbumsArt() async throws {
+        let plain = try Self.makeMP3(withArt: false)
+        let art = try Self.makeMP3(withArt: true)
+        defer {
+            try? FileManager.default.removeItem(at: plain)
+            try? FileManager.default.removeItem(at: art)
+        }
+        let cache = TrackArtwork()
+        let key = TrackArtwork.key(artist: "A", album: "B")
+        #expect(await cache.artwork(forKey: key, fileURLs: [plain]) == nil)
+        #expect(await cache.artwork(forKey: key, fileURLs: [plain, art]) == Self.png)
+        #expect(await cache.loadCount == 2)
+    }
+
+    @Test func concurrentLoadsOfOneKeyTakeOneCacheSlot() async throws {
+        let url = try Self.makeMP3(withArt: true)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let cache = TrackArtwork(capacity: 1)
+        let key = TrackArtwork.key(artist: "A", album: "B")
+        async let first = cache.artwork(forKey: key, fileURLs: [url])
+        async let second = cache.artwork(forKey: key, fileURLs: [url])
+        _ = await (first, second)
+        #expect(await cache.cachedArtwork(forKey: key) == Self.png)
+    }
+
     @Test func cacheHitAvoidsReloading() async throws {
         let url = try Self.makeMP3(withArt: true)
         defer { try? FileManager.default.removeItem(at: url) }
