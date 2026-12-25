@@ -193,13 +193,13 @@ public class Client {
                                                // fetcher.masterGainDB, which is @MainActor, F30).
                                                // No server, or offline: skip the per-track saved-gain
                                                // lookup and just apply master.
-                                               let offline = await MainActor.run { fetcher?.useLocalContentOnly ?? false }
+                                               let offline = await fetcher?.useLocalContentOnly ?? false
                                                var db: Double? = nil
                                                if server.hasServer && !offline {
                                                    db = try? await server.savedGain(forHash: hash)
                                                }
                                                // read last: it may have changed during the lookup
-                                               let currentMasterGainDB = await MainActor.run { fetcher?.masterGainDB ?? 0 }
+                                               let currentMasterGainDB = await fetcher?.masterGainDB ?? 0
                                                return (db ?? 0) + currentMasterGainDB
                                            },
                                            levelMeter: levelMeter,
