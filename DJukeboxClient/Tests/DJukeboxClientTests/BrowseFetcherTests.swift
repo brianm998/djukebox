@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 import DJukeboxCommon
 @testable import DJukeboxClient
@@ -83,4 +84,51 @@ struct BrowseFetcherTests {
         #expect(browse.queueType == .remote)
         #expect(underlyingPlayer(of: browse) === remote)
     }
+
+#if os(macOS)
+    private struct EnvironmentProbe: View {
+        @Environment(\.browseFetcher) private var browseFetcher
+        let seen: (TrackFetcher?) -> Void
+
+        var body: some View {
+            seen(browseFetcher)
+            return Color.clear
+        }
+    }
+
+    // queue, history and now-playing panels are bound to the shared client, but
+    // their artist and album links must drive this window's browse panels
+    @Test(arguments: [PanelKind.playingList, .history, .playingControls, .allSearch])
+    func linksInAPanelDriveTheWindowsBrowseFetcher(kind: PanelKind) throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("links-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let shared = Client(serverURL: "http://127.0.0.1:1", token: "tok",
+                            initialQueueType: .local,
+                            restoring: RuntimeState(isPaused: true, isOffline: false,
+                                                    playingQueue: .local),
+                            makeLocalTracks: {
+            LocalTracks(trackFinder: $0, directory: dir, scanDisk: false)
+        })
+        defer { shared.shutdown() }
+        shared.trackFetcher.persistsOnQueueChange = false
+        shared.trackFetcher.allTracks = [makeTrack("a")]
+        let browse = shared.browsingCopy()
+        var seen: TrackFetcher?
+        let context = PanelContext(windowID: UUID(), browseClient: browse, sharedClient: shared) { _, _ in
+            AnyView(EnvironmentProbe { seen = $0 })
+        }
+        let view = NSHostingView(rootView: LayoutView(root: .leaf(Panel(kind)), context: context) { _ in }
+            .environmentObject(PanelDragSession()))
+        view.frame = NSRect(x: 0, y: 0, width: 400, height: 300)
+        view.layoutSubtreeIfNeeded()
+
+        let links = TrackDetail.linkFetcher(browse: seen, playback: context.client(for: kind).trackFetcher)
+        #expect(links === browse.trackFetcher)
+        links.showAlbums(forArtist: "Artist")
+        #expect(browse.trackFetcher.albums.count == 1)
+        #expect(shared.trackFetcher.albums.isEmpty)
+    }
+#endif
 }
