@@ -49,6 +49,9 @@ struct NodeView: View {
             PanelContainer(panel: panel, windowID: context.windowID, onClose: { onClose(panel.id) }) {
                 context.makeView(panel, context.client(for: panel.kind))
             }
+            // A different panel landing in this position must appear anew, so
+            // that it reports its frame and can be dropped on.
+            .id(panel.id)
         case let .split(sid, axis, children, fractions):
             SplitView(splitID: sid, axis: axis, children: children, fractions: fractions,
                       context: context, onClose: onClose, onFractions: onFractions)

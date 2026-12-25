@@ -69,9 +69,9 @@ public struct PanelContainer<Content: View>: View {
         // simultaneousGesture (matching the row drag) so it isn't swallowed.
         .simultaneousGesture(
             DragGesture(minimumDistance: 6, coordinateSpace: .global)
-                .onChanged { _ in
-                    if !dragSession.isDragging {
-                        dragSession.beginMove(panel: panel, sourceWindow: windowID)
+                .onChanged { drag in
+                    dragSession.begin(from: drag.startLocation) {
+                        .move(panel: panel, sourceWindowID: windowID)
                     }
                     dragSession.update(screenPoint: NSEvent.mouseLocation)
                 }

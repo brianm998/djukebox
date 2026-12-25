@@ -36,8 +36,6 @@ public final class PanelDragSession: ObservableObject {
     @Published var payload: DragPayload?
     @Published var dropTarget: DropTarget?
 
-    var isDragging: Bool { payload != nil }
-
     /// leaf frames in SwiftUI global space, per window. Not @Published — it changes
     /// constantly during layout; the overlay reads it when `dropTarget` changes.
     private var leafFrames: [UUID: [UUID: CGRect]] = [:]
@@ -60,16 +58,17 @@ public final class PanelDragSession: ObservableObject {
 
     // MARK: drag lifecycle
 
-    func beginMove(panel: Panel, sourceWindow: UUID) {
-        payload = .move(panel: panel, sourceWindowID: sourceWindow)
-    }
+    /// Where the gesture that set `payload` started.
+    private var gestureStart: CGPoint?
 
-    func beginCreate(panel: Panel) {
-        payload = .create(panel: panel)
-    }
-
-    func beginWindow(sourceWindow: UUID) {
-        payload = .window(sourceWindowID: sourceWindow)
+    /// Called on every change of a drag gesture. A new start location means a new
+    /// gesture: one that was cancelled never reaches `end`, so its payload is
+    /// still here and must be replaced.
+    func begin(from start: CGPoint, _ makePayload: () -> DragPayload) {
+        guard payload == nil || gestureStart != start else { return }
+        gestureStart = start
+        payload = makePayload()
+        dropTarget = nil
     }
 
     func update(screenPoint: CGPoint) {
@@ -110,7 +109,7 @@ public final class PanelDragSession: ObservableObject {
         case .create(let panel):
             if let target = dropTarget {
                 controller.handleCreate(panel, target: target)
-            } else {
+            } else if !controller.isInsideAnyWindow(screenPoint) {
                 controller.newWindow(root: .leaf(panel), at: screenPoint,
                                      size: NSSize(width: 340, height: 520))
             }

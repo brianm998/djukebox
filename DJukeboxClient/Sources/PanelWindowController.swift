@@ -196,7 +196,7 @@ public final class PanelWindowController: NSObject, NSWindowDelegate, Observable
 
     // MARK: - Tear-out (drag a panel / artist / album out to a new window)
 
-    private func isInsideAnyWindow(_ screenPoint: CGPoint) -> Bool {
+    func isInsideAnyWindow(_ screenPoint: CGPoint) -> Bool {
         windowUnder(screenPoint) != nil
     }
 
@@ -209,7 +209,7 @@ public final class PanelWindowController: NSObject, NSWindowDelegate, Observable
         // If it's the only panel in the window, it already has its own window.
         guard let newRoot = model.root.removingLeaf(id: panel.id) else { return }
         model.root = newRoot
-        newWindow(root: .leaf(Panel(panel.kind)), at: screenPoint,
+        newWindow(root: .leaf(Panel(panel.kind, binding: panel.binding)), at: screenPoint,
                   size: NSSize(width: 380, height: 500))
     }
 
