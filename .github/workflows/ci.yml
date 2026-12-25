@@ -97,6 +97,16 @@ jobs:
         run: swift test 2>&1 | tee "$RUNNER_TEMP/common-test.build-log"
         working-directory: DJukeboxCommon
 
+      # Races only show under Thread Sanitizer (MacAudioPlayerConcurrencyTests
+      # proves nothing without it). Its own scratch path: instrumented objects
+      # must not mix with the ordinary build.
+      - name: "DJukeboxCommon: test under Thread Sanitizer"
+        if: ${{ !cancelled() && steps.common-build.outcome == 'success' }}
+        run: swift test --sanitize=thread --scratch-path .build/tsan 2>&1 | tee "$RUNNER_TEMP/common-tsan.build-log"
+        env:
+          TSAN_OPTIONS: halt_on_error=1
+        working-directory: DJukeboxCommon
+
       # ── Server: build + test
       - name: "Server: cache"
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
