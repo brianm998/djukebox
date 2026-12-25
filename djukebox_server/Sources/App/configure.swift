@@ -214,7 +214,8 @@ func announceAfterBinding(_ app: Application,
                           announce: @escaping @Sendable (Int) -> Void = advertiseService)
 {
     app.servers.use { app in
-        AnnouncingServer(base: app.http.server.shared, announce: announce)
+        AnnouncingServer(base: app.http.server.shared, announce: announce,
+                         streamSockets: app.streamSockets)
     }
 }
 

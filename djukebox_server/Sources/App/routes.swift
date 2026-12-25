@@ -488,6 +488,7 @@ func playerRoutes(_ protected: any RoutesBuilder) throws {
     // second, redundant belt-and-suspenders guard (same rule: loopback or token)
     // kept from before the middleware existed, using the non-throwing form since
     // by this point we're already committed to the WebSocket protocol.
+    let streamSockets = app.streamSockets
     protected.webSocket("stream") { req, ws in
         let authControl = AuthController(pairing: pairingService, trackFinder: trackFinder)
         guard authControl.authorizes(req) else {
@@ -498,6 +499,7 @@ func playerRoutes(_ protected: any RoutesBuilder) throws {
         let loopback = isLoopback(req)
         let token = req.headers.first(name: "Authorization")
         ws.pingInterval = streamPingInterval
+        streamSockets.add(ws)
         let session = StreamSession(ws: ws) {
             isTrusted(loopback: loopback, credential: token, pairing: pairingService)
         }

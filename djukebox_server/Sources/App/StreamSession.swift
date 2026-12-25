@@ -1,5 +1,6 @@
 import Vapor
 import DJukeboxCommon
+import Foundation
 
 // Lets one write be outstanding at a time: meter frames are only worth their
 // latest value, so they are dropped, not queued, while a peer isn't keeping up.
@@ -23,6 +24,56 @@ final class UnsentFrameGate: @unchecked Sendable {
         }
         write(promise)
         return true
+    }
+}
+
+// The open /stream sockets of one Application. The HTTP server waits for them
+// (up to 10 s) before it stops, so they are closed first.
+// @unchecked Sendable: both properties are guarded by lock.
+final class StreamSockets: @unchecked Sendable {
+    private let lock = NSLock()
+    private var open: [ObjectIdentifier: WebSocket] = [:]
+    private var closed = false
+
+    func add(_ ws: WebSocket) {
+        let late = lock.withLock {
+            if !closed { open[ObjectIdentifier(ws)] = ws }
+            return closed
+        }
+        if late {
+            close(ws)
+        } else {
+            ws.onClose.whenComplete { _ in
+                self.lock.withLock { self.open[ObjectIdentifier(ws)] = nil }
+            }
+        }
+    }
+
+    /// Closes every socket, and any added from now on.
+    func closeAll() {
+        let sockets = lock.withLock {
+            closed = true
+            return Array(open.values)
+        }
+        sockets.forEach(close)
+    }
+
+    private func close(_ ws: WebSocket) {
+        ws.eventLoop.execute { _ = ws.close(code: .goingAway) }
+    }
+}
+
+extension Application {
+    private struct StreamSocketsKey: StorageKey {
+        typealias Value = StreamSockets
+    }
+
+    // set by routes(), before the server can accept anything
+    var streamSockets: StreamSockets {
+        if let sockets = storage[StreamSocketsKey.self] { return sockets }
+        let sockets = StreamSockets()
+        storage[StreamSocketsKey.self] = sockets
+        return sockets
     }
 }
 
