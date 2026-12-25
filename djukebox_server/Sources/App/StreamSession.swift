@@ -1,6 +1,5 @@
 import Vapor
 import DJukeboxCommon
-import Foundation
 
 // Lets one write be outstanding at a time: meter frames are only worth their
 // latest value, so they are dropped, not queued, while a peer isn't keeping up.
@@ -68,7 +67,7 @@ extension Application {
         typealias Value = StreamSockets
     }
 
-    // set by routes(), before the server can accept anything
+    // first set by announceAfterBinding(), before the server can accept anything
     var streamSockets: StreamSockets {
         if let sockets = storage[StreamSocketsKey.self] { return sockets }
         let sockets = StreamSockets()
