@@ -116,21 +116,27 @@ public class Client {
     
 
     @MainActor
-    public convenience init(serverURL: String, token: String, initialQueueType initialQueue: PlayingQueueType = .local, restoring state: RuntimeState? = nil) {
+    public convenience init(serverURL: String,
+                            token: String,
+                            initialQueueType initialQueue: PlayingQueueType = .local,
+                            restoring state: RuntimeState? = nil,
+                            environment: ClientEnvironment = .live)
+    {
         self.init(serverURL: serverURL, token: token, initialQueueType: initialQueue, restoring: state,
-                  makeLocalTracks: { LocalTracks(trackFinder: $0) })
+                  environment: environment, onUnauthorized: nil, makeLocalTracks: nil)
     }
 
-    // Tests pass a LocalTracks that stays out of the real Caches directory.
+    // Tests may pass their own LocalTracks; nil builds the environment's.
     @MainActor
     init(serverURL: String,
          token: String,
          initialQueueType initialQueue: PlayingQueueType,
          restoring state: RuntimeState?,
-         session: URLSession = .shared,
-         onUnauthorized: (@Sendable () -> Void)? = nil,
-         makeLocalTracks: (TrackCatalog) -> LocalTracks)
+         environment: ClientEnvironment,
+         onUnauthorized: (@Sendable () -> Void)?,
+         makeLocalTracks: ((TrackCatalog) -> LocalTracks)?)
     {
+        let session = environment.session
         // the server connection for tracks and history
         self.serverConnection = ServerConnection(toUrl: serverURL, withToken: token,
                                                  session: session,
@@ -140,13 +146,19 @@ public class Client {
         let fetcher = TrackFetcher(withServer: serverConnection)
         self.trackFetcher = fetcher
         fetcher.persistsOnQueueChange = true
+        fetcher.stateFileURL = environment.runtimeStateURL
 
         // this allows clients to keep some tracks locally (i.e. offline).
         // Wired up before initialize(): setting useLocalContentOnly there fires
         // refreshTracks() via its didSet, which needs localTracks in place when
         // restoring offline mode. (An explicit refreshTracks() used to follow as
         // a workaround, fetching the whole catalog from the server a second time.)
-        let localTracks = makeLocalTracks(self.trackFetcher.catalog)
+        let localTracks: LocalTracks
+        if let makeLocalTracks {
+            localTracks = makeLocalTracks(fetcher.catalog)
+        } else {
+            localTracks = LocalTracks(trackFinder: fetcher.catalog, environment: environment)
+        }
         localTracks.fetcher = fetcher
         trackFetcher.localTracks = localTracks
 
@@ -220,7 +232,7 @@ public class Client {
 
         // after the players are added, before initialize() enqueues a restored
         // track, so that track starts at the saved master level
-        fetcher.masterGainStore = MasterGainStore(defaults: .standard)
+        fetcher.masterGainStore = MasterGainStore(defaults: environment.defaults)
 
         // Drives the VU meter: reads the local tap's meter for local playback, or
         // the levels pushed over /stream for remote playback (it consults
@@ -279,7 +291,8 @@ public class Client {
         self.nowPlaying = coordinator
 #endif
 
-        let runtimeState = state ?? RuntimeState.saved(defaultPlayingQueue: initialQueue)
+        let runtimeState = state ?? RuntimeState.saved(defaultPlayingQueue: initialQueue,
+                                                          from: environment.runtimeStateURL)
 
         trackFetcher.initialize(with: runtimeState)
 
