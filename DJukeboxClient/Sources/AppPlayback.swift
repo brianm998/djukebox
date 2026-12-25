@@ -40,7 +40,8 @@ public final class AppPlayback: ObservableObject {
     public func ensureStarted() {
         guard !started else { return }
         started = true
-        browser.startAtLaunch(savedState: RuntimeState.saved(defaultPlayingQueue: .local))
+        browser.startAtLaunch(savedState: RuntimeState.saved(defaultPlayingQueue: .local,
+                                                          from: browser.environment.runtimeStateURL))
     }
 
     public func appBecameActive() {

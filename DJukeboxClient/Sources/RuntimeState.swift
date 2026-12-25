@@ -76,12 +76,6 @@ public class RuntimeState: LocalCache, Encodable, Decodable {
                             pendingTracks: pendingTracks)
     }
 
-    private static var url: URL? {
-        return LocalCache.urlForLibrary(appending: ["State"])?
-          .appendingPathComponent("RuntimeState")
-          .appendingPathExtension("json")
-    }
-
     // the on-disk format, kept apart from the file I/O so it can be tested
     func encoded() throws -> Data {
         return try RuntimeState.encoder.encode(self)
@@ -112,12 +106,6 @@ public class RuntimeState: LocalCache, Encodable, Decodable {
         lastWrittenData[url] = data
     }
 
-    func save() {
-        save(to: RuntimeState.url)
-    }
-
-    // `url` is a parameter so tests can use a temporary directory instead of
-    // the real ~/Library/State.
     func save(to url: URL?) {
         if let url {
             do {
@@ -133,10 +121,6 @@ public class RuntimeState: LocalCache, Encodable, Decodable {
         } else {
             Log.e("RuntimeState url unavailable; state not saved")
         }
-    }
-
-    static func saved(defaultPlayingQueue: PlayingQueueType = .local) -> RuntimeState {
-        return saved(defaultPlayingQueue: defaultPlayingQueue, from: RuntimeState.url)
     }
 
     // Loads the state saved at `url`, or the defaults when there is no file or

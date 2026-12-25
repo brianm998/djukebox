@@ -11,33 +11,6 @@ public class LocalCache {
         return nil
     }
 
-    //Creating a folder 
-    internal static func urlForLibrary(appending: [String]) -> URL? {
-
-        if let libDir = self.libDir {
-
-            var path: URL = libDir
-
-            for subdir in appending {
-                path = path.appendingPathComponent(subdir)
-            }
-            
-            if !FileManager.default.fileExists(atPath: path.path) {
-                do {
-                    try FileManager.default.createDirectory(at: path,
-                                                            withIntermediateDirectories: true,
-                                                            attributes: nil)
-                    
-                } catch let err {
-                    Log.e("could not create directory \(path.path): \(err.localizedDescription)")
-                }
-            }
-
-            return path
-        }
-        return nil
-    }
-
     static let databaseName = "local_tracks.sqlite3"
 
     /// Moves the files of `legacy` into `destination` and returns the directory
