@@ -389,6 +389,12 @@ public final class JukeboxDatabase: @unchecked Sendable {
 
     // MARK: - track catalog reconciliation
 
+    /// Raise this when the parser starts keeping something it used to drop, so
+    /// that the next `reconcile` re-reads unchanged sidecars whose stored row is
+    /// missing it (a NULL `duration`).
+    private static let sidecarParserVersion = 1
+    private static let sidecarParserVersionKey = "sidecar_parser_version"
+
     /// Fills `trackFinder` with the catalog as last stored, without looking at
     /// the disk, so it can be served while `reconcile` runs.
     public func loadStoredCatalog(into trackFinder: TrackFinder) throws {
@@ -397,7 +403,7 @@ public final class JukeboxDatabase: @unchecked Sendable {
 
     /// Walks `musicDir`, reconciles what is on disk against the DB (incremental:
     /// JSON is only re-parsed when a sidecar is new or its modification time
-    /// changed), and rebuilds `trackFinder.tracks` to reflect what is currently
+    /// changed, or once after a parser upgrade), and rebuilds `trackFinder.tracks` to reflect what is currently
     /// available on disk. Tracks/files no longer present are flagged
     /// `available = 0` rather than deleted, so history keeps resolving them.
     /// After a disk error nothing is flagged: what was not seen may still be there.
@@ -409,6 +415,9 @@ public final class JukeboxDatabase: @unchecked Sendable {
         // 1. existing state from the DB
         let existingFiles = (try? loadTrackFiles()) ?? [:]      // json_path -> row
         let existingMeta = (try? loadTrackMetadata()) ?? [:]    // sha1 -> AudioTrack
+
+        let parsedBy = (try? metaValue(forKey: Self.sidecarParserVersionKey)).flatMap { Int($0) } ?? 0
+        let reparseMissingDurations = parsedBy < Self.sidecarParserVersion
 
         // 2. walk the tree (filesystem only — no DB I/O here)
         var seen = Set<String>()                                 // json_paths found this scan
@@ -426,6 +435,7 @@ public final class JukeboxDatabase: @unchecked Sendable {
             if let row = existingFiles[jsonPath],
                abs(row.mtime - mtime) < 0.001,
                let track = existingMeta[row.sha1],
+               !(reparseMissingDurations && track.Duration == nil),
                FileManager.default.fileExists(atPath: row.audioPath)
             {
                 // unchanged sidecar with a reachable audio file: reuse stored
@@ -482,6 +492,9 @@ public final class JukeboxDatabase: @unchecked Sendable {
                     }
                     try execOnQueue("UPDATE tracks SET available=0 WHERE sha1 NOT IN (SELECT DISTINCT sha1 FROM track_files WHERE available=1);")
                     try execOnQueue("UPDATE tracks SET available=1 WHERE sha1 IN (SELECT DISTINCT sha1 FROM track_files WHERE available=1);")
+                    // only a scan that saw the whole library has repaired it
+                    try setMetaOnQueue(key: Self.sidecarParserVersionKey,
+                                       value: "\(Self.sidecarParserVersion)")
                 }
                 try execOnQueue("COMMIT;")
             } catch {

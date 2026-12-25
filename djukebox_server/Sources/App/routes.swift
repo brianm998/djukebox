@@ -78,12 +78,11 @@ public struct AudioTrack: Content, AudioTrackType {
     }
 
     private func sanitizeDuration() -> String? {
-        if let duration = self.Duration,
-           let index = duration.firstIndex(of: "(")
-        {
-            return String(duration[..<index])
-        }
-        return nil
+        // "0:07:11 (approx)" or plain "0:07:11"
+        guard let duration = self.Duration else { return nil }
+        let clock = duration.prefix { $0 != "(" }
+          .trimmingCharacters(in: .whitespacesAndNewlines)
+        return clock.isEmpty ? nil : clock
     }
     
     public var sanitized: AudioTrack {
