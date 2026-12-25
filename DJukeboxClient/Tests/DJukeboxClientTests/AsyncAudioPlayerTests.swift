@@ -251,7 +251,9 @@ private final class SilentServer {
     let url: String
 
     init() throws {
-        socketFD = socket(AF_INET, SOCK_STREAM, 0)
+        // a local: the closure below can't capture self before url is set
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        socketFD = fd
         var address = sockaddr_in()
         address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         address.sin_family = sa_family_t(AF_INET)
@@ -259,8 +261,8 @@ private final class SilentServer {
         var length = socklen_t(MemoryLayout<sockaddr_in>.size)
         let ok = withUnsafeMutablePointer(to: &address) { pointer in
             pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                bind(socketFD, $0, length) == 0 && listen(socketFD, 16) == 0
-                    && getsockname(socketFD, $0, &length) == 0
+                bind(fd, $0, length) == 0 && listen(fd, 16) == 0
+                    && getsockname(fd, $0, &length) == 0
             }
         }
         try #require(ok)
