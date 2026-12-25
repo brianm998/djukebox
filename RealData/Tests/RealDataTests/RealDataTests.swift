@@ -20,9 +20,9 @@ private func env(_ key: String) throws -> String {
 }
 
 /// Polls `condition` until it holds or `timeout` seconds pass. Returns whether it held.
-@discardableResult
+@MainActor @discardableResult
 private func wait(timeout: TimeInterval = 90,
-                  _ condition: () async throws -> Bool) async rethrows -> Bool {
+                  _ condition: @MainActor () async throws -> Bool) async rethrows -> Bool {
     let deadline = Date(timeIntervalSinceNow: timeout)
     while Date() < deadline {
         if try await condition() { return true }
@@ -38,6 +38,7 @@ private struct ServerQueue {
     let position: Double?
 }
 
+@MainActor
 private struct Server {
     let base: String
 
@@ -96,7 +97,7 @@ struct RealDataTests {
     let hashC = (try? env("RD_HASH_C")) ?? ""
     let hashBad = (try? env("RD_HASH_BAD")) ?? ""
 
-    var server: Server { Server(base: url) }
+    private var server: Server { Server(base: url) }
 
     // MARK: server, real player
 
