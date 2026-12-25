@@ -1,7 +1,15 @@
 import SwiftUI
 import DJukeboxCommon
 
+extension EnvironmentValues {
+    // The fetcher behind a window's browse panels, set by LayoutView on macOS.
+    // Unset on iPad and iPhone, where one fetcher does both jobs.
+    @Entry var browseFetcher: TrackFetcher?
+}
+
 public struct TrackDetail: View {
+    @Environment(\.browseFetcher) private var browseFetcher
+
     var track: AudioTrack
     var trackFetcher: TrackFetcher
 
@@ -19,17 +27,26 @@ public struct TrackDetail: View {
         self.playOnTap = playOnTap
     }
     
+    // What the artist and album links drive. Playback stays on `trackFetcher`.
+    static func linkFetcher(browse: TrackFetcher?, playback: TrackFetcher) -> TrackFetcher {
+        browse ?? playback
+    }
+
+    private var links: TrackFetcher {
+        Self.linkFetcher(browse: browseFetcher, playback: trackFetcher)
+    }
+
     public var body: some View {
         HStack(alignment: .center) {
             if layoutIsLarge() {
                 Button(action: {
-                           self.trackFetcher.showAlbums(forArtist: self.track.Artist)
+                           self.links.showAlbums(forArtist: self.track.Artist)
                        }) {
                     Text(track.Credit).underline().foregroundStyle(DJTheme.neonCyan)
                 }.buttonStyle(.plain)
                 if self.hasAlbum(track) {
                     Button(action: {
-                               self.trackFetcher.showTracks(for: self.track)
+                               self.links.showTracks(for: self.track)
                            }) {
                         Text(track.Album!).underline().foregroundStyle(DJTheme.neonCyan)
                     }.buttonStyle(.plain)
