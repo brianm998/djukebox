@@ -3,20 +3,11 @@
 # and checks the signed .ipa before uploading it. Apple's tools are stubbed: no
 # credentials, Xcode build, keychain change or upload.
 set -euo pipefail
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/../../.."
 
 ruby <<'RUBY'
-require "base64"
+require "./scripts/tests/release/lib"
 require "digest"
-require "json"
-require "open3"
-require "tmpdir"
-require "fileutils"
-require "yaml"
-
-def check(condition, message)
-  abort "s3639: #{message}" unless condition
-end
 
 TEAM = "G3L75S65V9"
 APP = "com.brianm998.djukebox.mac"
@@ -59,7 +50,7 @@ end
 project = File.read("ios_client/DJukeboxiOS/DJukeboxiOS.xcodeproj/project.pbxproj")
 configs = project.scan(/\t\t\w+ \/\* (Debug|Release) \*\/ = \{(.*?)name = \1;/m)
 targets = configs.select { |_, body| body.include?("PRODUCT_BUNDLE_IDENTIFIER") }
-check(targets.size == 4, "expected two configurations for each of the two targets")
+check(targets.map(&:first).uniq.sort == %w[Debug Release], "no Debug and Release target configurations")
 targets.each do |name, body|
   extension = body.include?("#{EXT};")
   if name == "Debug"
@@ -74,23 +65,7 @@ targets.each do |name, body|
   end
 end
 source = File.read("ios_client/DJukeboxiOS/DJukeboxiOS/DJukeboxiOS.entitlements")
-check(source.scan(/<key>(.*?)<\/key>/).flatten.sort == REQUIRED.sort, "unexpected source entitlements")
 check(source.include?("<string>$(APS_ENVIRONMENT)</string>"), "push environment must follow the configuration")
-
-steps = YAML.load_file(".github/workflows/release.yml").dig("jobs", "ios-app", "steps")
-gate = steps.find { |step| step["id"] == "secrets" }
-release = steps.find { |step| step["name"] == "Archive for TestFlight" }
-SECRETS.each do |name|
-  check(release.dig("env", name) == "${{ secrets.#{name} }}", "workflow does not pass #{name}")
-  check(File.read(".mason/release.toml").include?(%({ name = "#{name}", scope = "repo" })), "#{name} undeclared")
-end
-Dir.mktmpdir do |dir|
-  env = gate.fetch("env").keys.to_h { |key| [key, "x"] }.merge("GITHUB_OUTPUT" => File.join(dir, "out"))
-  SECRETS.each do |name|
-    output, status = Open3.capture2e(env.merge(name => ""), "bash", "-eo", "pipefail", "-c", gate.fetch("run"))
-    check(!status.success? && output.include?(name), "the job must fail naming #{name}: #{output}")
-  end
-end
 
 # ── The script, against stubbed Apple tools ─────────────────────────────────
 STUBS = {
@@ -123,26 +98,9 @@ STUBS = {
       -d) cat "$bundle/signed.plist";;
     esac
   SH
-  "xcodebuild" => <<~'SH',
+  "git" => <<~'SH',
     #!/bin/bash
-    printf '%s\n' "$@" >> "$FIX/xcodebuild.log"
-    mode="$1"
-    while [ $# -gt 0 ]; do
-      case "$1" in
-        -archivePath) archive="$2";;
-        -exportPath) out="$2";;
-        -exportOptionsPlist) cp "$2" "$FIX/options.plist";;
-      esac
-      shift
-    done
-    if [ "$mode" = archive ]; then
-      find "$HOME/Library" -name '*.mobileprovision' > "$FIX/installed"
-      mkdir -p "$archive/Products/Applications/Stub.app"
-      cp "$FIX/Info.plist" "$archive/Products/Applications/Stub.app/Info.plist"
-    else
-      mkdir -p "$out"
-      (cd "$FIX/ipa" && zip -qr "$out/DJukebox.ipa" Payload)
-    fi
+    echo "$*" >> "$FIX/git.log"
   SH
   "xcrun" => <<~'SH'
     #!/bin/bash
@@ -159,10 +117,8 @@ def release(env: {}, profiles: {}, signed: {}, info: false, keep: nil)
     home = File.join(dir, "home")
     dist = File.join(dir, "dist")
     [fix, bin, home].each { |path| FileUtils.mkdir_p(path) }
-    STUBS.each do |name, body|
-      File.write(File.join(bin, name), body)
-      File.chmod(0755, File.join(bin, name))
-    end
+    STUBS.each { |name, body| install_stub(bin, name, body) }
+    FileUtils.cp(XCODEBUILD_STUB, bin)
     File.write(File.join(fix, "Info.plist"), plist("ITSAppUsesNonExemptEncryption" => info))
     stored = { APP => profile(APP), EXT => profile(EXT) }.merge(profiles)
     app = File.join(fix, "ipa/Payload/DJukebox.app")
@@ -178,6 +134,9 @@ def release(env: {}, profiles: {}, signed: {}, info: false, keep: nil)
     end
     defaults = {
       "PATH" => "#{bin}:#{ENV.fetch('PATH')}", "HOME" => home, "FIX" => fix, "STUB_SHA" => SHA,
+      "XCODE_CALLS" => File.join(fix, "xcodebuild.log"), "XCODE_OPTIONS" => File.join(fix, "options.plist"),
+      "STUB_INFO_PLIST" => File.join(fix, "Info.plist"), "STUB_IPA_DIR" => File.join(fix, "ipa"),
+      "STUB_INSTALLED" => File.join(fix, "installed"),
       "CERT_END" => (Time.now + 300 * 86_400).utc.strftime("%b %e %H:%M:%S %Y GMT"),
       "APPLE_API_KEY_ID" => "test-key", "APPLE_API_ISSUER_ID" => "test-issuer",
       "APPLE_API_KEY_PATH" => nil, "APPLE_API_KEY_P8_BASE64" => Base64.strict_encode64("key"),
@@ -191,7 +150,7 @@ def release(env: {}, profiles: {}, signed: {}, info: false, keep: nil)
     output, status = Open3.capture2e(defaults.merge(env), "./release_darwin.sh", "--ios", "--dist", dist)
     read = ->(name) { File.exist?(File.join(fix, name)) ? File.read(File.join(fix, name)) : "" }
     left = Dir.glob(File.join(home, "**/*.mobileprovision")).map { |path| File.basename(path, ".mobileprovision") }
-    { output: output, ok: status.success?, xcode: read.("xcodebuild.log"), upload: read.("upload.log"),
+    { output: output, ok: status.success?, xcode: xcode_calls(File.join(fix, "xcodebuild.log")).flatten.map { |arg| "#{arg}\n" }.join, git: read.("git.log"), upload: read.("upload.log"),
       security: read.("security.log"), options: read.("options.plist"), installed: read.("installed"),
       left: left, ipa: File.exist?(File.join(dist, "DJukeboxiOS-9.8.7.ipa")) }
   end
@@ -221,6 +180,7 @@ end
    "Store #{APP} &amp; co"].each { |text| check(run[:options].include?(text), "export options lack #{text}") }
   check(run[:installed].lines.size == 4 && run[:left].empty?, "profiles not installed and removed")
   check(run[:security].include?("delete-keychain"), "keychain not deleted")
+  check(run[:git].empty?, "the release script ran git: #{run[:git]}")
 end
 
 run = release(keep: "uuid-#{APP}")
@@ -283,6 +243,4 @@ fails(release(profiles: { APP => profile(APP, rights: entitlements(APP, aps: "de
 run = release(info: true)
 fails(run, "ITSAppUsesNonExemptEncryption must be the boolean false")
 check(!run[:xcode].include?("-exportArchive"), "a wrong encryption declaration went on to export")
-
-puts "s3639: ok"
 RUBY

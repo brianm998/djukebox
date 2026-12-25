@@ -72,6 +72,11 @@ jobs:
         id: toolchain
         run: echo "id=$(xcodebuild -version | awk '/Build version/ {print $3}')" >> "$GITHUB_OUTPUT"
 
+      # ── Release pipeline scripts: Apple's tools stubbed, no credentials
+      - name: "Release scripts: test"
+        if: ${{ !cancelled() }}
+        run: scripts/tests/run.sh
+
       # ── DJukeboxCommon: build + test
       - name: "DJukeboxCommon: cache"
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
