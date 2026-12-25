@@ -2,10 +2,12 @@ import Vapor
 
 /// Vapor's HTTP server, plus a call to `announce` with the bound port after each
 /// successful start. A lifecycle handler can't do this: they all run before
-/// `serve` reads its options and binds.
+/// `serve` reads its options and binds. Shutting down closes the /stream sockets
+/// first, or the server would wait out its 10 s timeout for them.
 struct AnnouncingServer: Server {
     let base: HTTPServer
     let announce: @Sendable (Int) -> Void
+    let streamSockets: StreamSockets
 
     var onShutdown: EventLoopFuture<Void> { base.onShutdown }
 
@@ -22,10 +24,12 @@ struct AnnouncingServer: Server {
 
     @available(*, noasync, message: "Use the async shutdown() method instead.")
     func shutdown() {
+        streamSockets.closeAll()
         base.shutdown()
     }
 
     func shutdown() async {
+        streamSockets.closeAll()
         await base.shutdown()
     }
 

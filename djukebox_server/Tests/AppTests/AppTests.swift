@@ -809,6 +809,8 @@ final class AppTests: XCTestCase {
     /// Real TCP from 127.0.0.1, so neither needs a token.
     func testOldUploadedPlayIsPushedToStream() async throws {
         let app = try await Application.make(.testing)
+        // closed before shutdown, which would otherwise wait for it
+        let socket = NIOLockedValueBox<WebSocket?>(nil)
         do {
             audioPlayer = FakeAudioPlayer()
             try configure(app)
@@ -818,6 +820,7 @@ final class AppTests: XCTestCase {
             let (frames, continuation) = AsyncStream.makeStream(of: String.self)
             try await WebSocket.connect(to: "ws://127.0.0.1:\(port)/stream",
                                         on: app.eventLoopGroup) { ws in
+                socket.withLockedValue { $0 = ws }
                 ws.onText { _, text in continuation.yield(text) }
             }
             let timeout = Task {
@@ -847,12 +850,46 @@ final class AppTests: XCTestCase {
                 }
             }
             XCTAssertEqual(pushed, [Double(time)])
+            try await socket.withLockedValue { $0 }?.close().get()
         } catch {
+            try? await socket.withLockedValue { $0 }?.close().get()
             await app.server.shutdown()
             try? await app.asyncShutdown()
             throw error
         }
         await app.server.shutdown()
+        try await app.asyncShutdown()
+    }
+
+    func testServerShutdownClosesOpenStreamSockets() async throws {
+        let app = try await Application.make(.testing)
+        do {
+            audioPlayer = FakeAudioPlayer()
+            try configure(app)
+            try await app.server.start(address: .hostname("127.0.0.1", port: 0))
+            let port = try XCTUnwrap(app.http.server.shared.localAddress?.port)
+
+            let connected = XCTestExpectation(description: "the session is pushing")
+            connected.assertForOverFulfill = false
+            let closed = XCTestExpectation(description: "server closed the socket")
+            try await WebSocket.connect(to: "ws://127.0.0.1:\(port)/stream",
+                                        on: app.eventLoopGroup) { ws in
+                ws.onText { _, _ in connected.fulfill() }
+                ws.onClose.whenComplete { _ in closed.fulfill() }
+            }
+            let seeded = await XCTWaiter().fulfillment(of: [connected], timeout: 5)
+            XCTAssertEqual(seeded, .completed)
+
+            let start = ContinuousClock.now
+            await app.server.shutdown()
+            XCTAssertLessThan(ContinuousClock.now - start, .seconds(5))
+            let result = await XCTWaiter().fulfillment(of: [closed], timeout: 5)
+            XCTAssertEqual(result, .completed)
+        } catch {
+            await app.server.shutdown()
+            try? await app.asyncShutdown()
+            throw error
+        }
         try await app.asyncShutdown()
     }
 
