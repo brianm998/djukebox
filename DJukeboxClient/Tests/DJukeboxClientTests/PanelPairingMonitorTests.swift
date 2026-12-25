@@ -6,7 +6,7 @@ import Testing
 @MainActor
 struct PanelPairingMonitorTests {
     private func makeBrowser() -> ServerBrowser {
-        ServerBrowser(initialQueueType: .remote, autoFallbackToLocal: true, searchTimeout: 0.2)
+        ServerBrowser(initialQueueType: .remote, autoFallbackToLocal: true, searchTimeout: 0.2, environment: makeEnvironment())
     }
 
     private func makeController(_ browser: ServerBrowser) -> PanelWindowController {

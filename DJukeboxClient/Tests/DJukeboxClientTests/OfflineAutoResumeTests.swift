@@ -42,7 +42,7 @@ struct OfflineAutoResumeTests {
         for saved in [RuntimeState(playingQueue: .local),
                       RuntimeState(isOffline: true, playingQueue: .local)] {
             let browser = ServerBrowser(autoFallbackToLocal: true, autoResumeOffline: true,
-                                        searchTimeout: 0.2)
+                                        searchTimeout: 0.2, environment: makeEnvironment())
             browser.startAtLaunch(savedState: saved)
             guard case .searching = browser.state else {
                 Issue.record("expected .searching, got \(browser.state)")
@@ -53,7 +53,7 @@ struct OfflineAutoResumeTests {
     }
 
     @Test func macStyleBrowserIgnoresSavedPlaylist() {
-        let browser = ServerBrowser(autoFallbackToLocal: true, searchTimeout: 0.2)
+        let browser = ServerBrowser(autoFallbackToLocal: true, searchTimeout: 0.2, environment: makeEnvironment())
         browser.startAtLaunch(savedState: RuntimeState(isOffline: true, playingQueue: .local, playingTrack: "a"))
         guard case .searching = browser.state else {
             Issue.record("expected .searching")

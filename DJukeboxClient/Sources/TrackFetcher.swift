@@ -247,7 +247,7 @@ public class TrackFetcher {
         persistRuntimeState(to: stateFileURL)
     }
 
-    // `url` is for tests; nil means the real state file. Only the on-device queue
+    // nil (a fetcher no Client owns) saves nothing. Only the on-device queue
     // is ours to keep: a remote session's queue belongs to the server, and
     // writing it would replace the last offline queue.
     func persistRuntimeState(to url: URL?) {
@@ -260,8 +260,6 @@ public class TrackFetcher {
         lastPersisted = .now
         if let url {
             runtimeState.save(to: url)
-        } else {
-            runtimeState.save()
         }
     }
 
