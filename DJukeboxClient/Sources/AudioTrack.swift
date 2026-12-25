@@ -112,28 +112,18 @@ public final class AudioTrack: Decodable,
                          AudioTrackType,
                          Sendable
 {
+    // One key compared in sequence, so the order is transitive and does not
+    // depend on the input order. Tracks without an album or a number go last;
+    // SHA1 breaks ties.
     public static func < (lhs: AudioTrack, rhs: AudioTrack) -> Bool {
-        if lhs.Artist == rhs.Artist {
-            // dig in deeper
-            if let lhsAlbum = lhs.Album,
-               let rhsAlbum = rhs.Album
-            {
-                if lhsAlbum == rhsAlbum,
-                   let lhsTrackNumberStr = lhs.TrackNumber,
-                   let rhsTrackNumberStr = rhs.TrackNumber,
-                   let lhsTrackNumber = trackNumber(from: lhsTrackNumberStr),
-                   let rhsTrackNumber = trackNumber(from: rhsTrackNumberStr)
-                {
-                    return lhsTrackNumber < rhsTrackNumber
-                } else {
-                    return lhsAlbum < rhsAlbum
-                }
-            } else {
-                return lhs.Title < rhs.Title
-            }
-        } else {
-            return lhs.Artist < rhs.Artist
-        }
+        return lhs.sortKey < rhs.sortKey
+    }
+
+    private var sortKey: (String, Int, String, Int, String, String) {
+        (Artist,
+         Album == nil ? 1 : 0, Album ?? "",
+         TrackNumber.flatMap(Self.trackNumber(from:)) ?? Int.max,
+         Title, SHA1)
     }
     
     fileprivate static func trackNumber(from stringForm: String) -> Int? {
