@@ -1,0 +1,36 @@
+#!/bin/bash
+# A stand-in for xcodebuild. Appends each call to $XCODE_CALLS, one line per
+# call with tab-separated arguments.
+#   archive         makes Stub.app, with the file $STUB_INFO_PLIST as its
+#                   Info.plist; lists the installed provisioning profiles in
+#                   $STUB_INSTALLED, when set
+#   -exportArchive  copies the export options to $XCODE_OPTIONS, when set; fails
+#                   when FAIL_EXPORT=true; zips $STUB_IPA_DIR/Payload, when set,
+#                   into DJukebox.ipa
+(IFS=$'\t'; printf '%s\n' "$*") >> "$XCODE_CALLS"
+mode="$1"
+contents=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -archivePath) archive="$2";;
+    -exportPath) out="$2";;
+    -exportOptionsPlist) [ -z "${XCODE_OPTIONS:-}" ] || cp "$2" "$XCODE_OPTIONS";;
+    generic/platform=macOS) contents=Contents;;
+  esac
+  shift
+done
+if [ "$mode" = archive ]; then
+  [ -z "${STUB_INSTALLED:-}" ] || find "$HOME/Library" -name '*.mobileprovision' > "$STUB_INSTALLED"
+  app="$archive/Products/Applications/Stub.app/$contents"
+  mkdir -p "$app"
+  cp "$STUB_INFO_PLIST" "$app/Info.plist"
+elif [ "$mode" = -exportArchive ]; then
+  if [ "${FAIL_EXPORT:-}" = true ]; then
+    echo "error: No signing certificate Mac Installer Distribution found" >&2
+    exit 1
+  fi
+  if [ -n "${STUB_IPA_DIR:-}" ]; then
+    mkdir -p "$out"
+    (cd "$STUB_IPA_DIR" && zip -qr "$out/DJukebox.ipa" Payload)
+  fi
+fi
