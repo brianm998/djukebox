@@ -860,7 +860,7 @@ final class AppTests: XCTestCase {
         }
         await app.server.shutdown()
         try await app.asyncShutdown()
-        XCTFail("TIMING \(ContinuousClock.now - began)")
+        XCTAssertLessThan(ContinuousClock.now - began, .seconds(1))
     }
 
     func testServerShutdownClosesOpenStreamSockets() async throws {
