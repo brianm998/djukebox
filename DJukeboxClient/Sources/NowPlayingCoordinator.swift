@@ -3,15 +3,14 @@ import AVFoundation
 import Foundation
 import MediaPlayer
 import UIKit
-import os
 import DJukeboxCommon
 
 // Connects playback to the iOS system: the lock screen / Control Center "Now
 // Playing" info, the remote (lock screen, headphone button, car) commands, and
 // the audio-session interruption and route-change notifications.
 //
-// TrackFetcher calls refresh() whenever what it displays changes; commands act
-// on whichever queue (local or remote) is active. This is the only observer of
+// TrackFetcher calls refresh() whenever what it displays changes; what the
+// commands do is in RemoteCommandHandler. This is the only observer of
 // the interruption and route-change notifications; what they do to playback is
 // in PlaybackInterruptions.
 //
@@ -19,10 +18,6 @@ import DJukeboxCommon
 // playback path broke offline playback before. AppDelegate sets the category.
 @MainActor
 public final class NowPlayingCoordinator {
-
-    private enum Command: Sendable {
-        case play, pause, togglePlayPause, nextTrack
-    }
 
     // The command center and info center are process-wide, but a new Client (and
     // so a new coordinator) is built on every scan/reconnect: the newest one
@@ -37,16 +32,15 @@ public final class NowPlayingCoordinator {
     private var interruptionTask: Task<Void, Never>?
     private var routeChangeTask: Task<Void, Never>?
 
-    // Whether there is a player and a current track to act on, kept by refresh()
-    // so a command handler (which MediaPlayer may call off the main actor) can
-    // answer .commandFailed at once instead of claiming success for nothing.
-    private let canHandleCommands = OSAllocatedUnfairLock(initialState: false)
+    private let commands: RemoteCommandHandler
 
     init(trackFetcher: TrackFetcher) {
         self.trackFetcher = trackFetcher
-        self.interruptions = PlaybackInterruptions(trackFetcher: trackFetcher)
+        let interruptions = PlaybackInterruptions(trackFetcher: trackFetcher)
+        self.interruptions = interruptions
+        self.commands = RemoteCommandHandler(trackFetcher: trackFetcher, interruptions: interruptions)
         Self.current = self
-        registerRemoteCommands()
+        commands.register(on: .shared())
         observeInterruptions()
         observeRouteChanges()
         refresh()
@@ -71,31 +65,15 @@ public final class NowPlayingCoordinator {
         guard Self.current === self else { return }
 
         let center = MPNowPlayingInfoCenter.default()
-        let commandCenter = MPRemoteCommandCenter.shared()
-        let nextTrackCommand = commandCenter.nextTrackCommand
-        let transportCommands = [commandCenter.playCommand,
-                                 commandCenter.pauseCommand,
-                                 commandCenter.togglePlayPauseCommand] as [MPRemoteCommand]
+        commands.refresh(.shared())
 
-        // In server mode the phone makes no sound, so the system panel would only
-        // show a silent session (0:00, play glyph) above the Live Activity: treat
-        // the remote queue like "nothing playing".
-        guard let trackFetcher, trackFetcher.queueType == .local,
-              let track = trackFetcher.currentTrack
-        else {
-            canHandleCommands.withLock { $0 = false }
-            nextTrackCommand.isEnabled = false
-            for command in transportCommands { command.isEnabled = false }
+        guard let trackFetcher, let track = commands.localTrack else {
             center.nowPlayingInfo = nil
             center.playbackState = .stopped
             return
         }
-        let hasPlayer = trackFetcher.audioPlayer.player != nil
-        canHandleCommands.withLock { $0 = hasPlayer }
-        nextTrackCommand.isEnabled = true
-        for command in transportCommands { command.isEnabled = true }
 
-        let paused = isActiveQueuePaused
+        let paused = commands.isActiveQueuePaused
 
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: track.Title,
@@ -155,38 +133,6 @@ public final class NowPlayingCoordinator {
         }
     }
 
-    private var isActiveQueuePaused: Bool {
-        guard let trackFetcher else { return true }
-        switch trackFetcher.queueType {
-        case .local:
-            return trackFetcher.queues[.local]?.isPaused ?? true
-        case .remote:
-            // the playing queue carries the server's state
-            return trackFetcher.playingQueue?.isPaused ?? true
-        }
-    }
-
-    // MARK: - remote commands
-
-    private func registerRemoteCommands() {
-        let center = MPRemoteCommandCenter.shared()
-        register(center.playCommand, as: .play)
-        register(center.pauseCommand, as: .pause)
-        register(center.togglePlayPauseCommand, as: .togglePlayPause)
-        register(center.nextTrackCommand, as: .nextTrack)
-        // no previous track or seeking: the queues can't do either
-        for unsupported in [center.previousTrackCommand,
-                            center.seekBackwardCommand,
-                            center.seekForwardCommand,
-                            center.skipBackwardCommand,
-                            center.skipForwardCommand,
-                            center.changePlaybackPositionCommand] as [MPRemoteCommand]
-        {
-            unsupported.removeTarget(nil)
-            unsupported.isEnabled = false
-        }
-    }
-
     // Called when the owning Client is retired (ServerBrowser shuts the old client
     // down before building its replacement): drop this coordinator's command
     // targets and Now Playing info, so a stale handler never lingers and the
@@ -195,65 +141,12 @@ public final class NowPlayingCoordinator {
     func retire() {
         interruptionTask?.cancel()
         routeChangeTask?.cancel()
-        canHandleCommands.withLock { $0 = false }
+        commands.retire()
         guard Self.current === self else { return }
         Self.current = nil
-        let center = MPRemoteCommandCenter.shared()
-        for command in [center.playCommand,
-                        center.pauseCommand,
-                        center.togglePlayPauseCommand,
-                        center.nextTrackCommand] as [MPRemoteCommand]
-        {
-            command.removeTarget(nil)
-            command.isEnabled = false
-        }
+        commands.unregister(from: .shared())
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         MPNowPlayingInfoCenter.default().playbackState = .stopped
-    }
-
-    private func register(_ remoteCommand: MPRemoteCommand, as command: Command) {
-        remoteCommand.removeTarget(nil) // drop any previous coordinator's handler
-        remoteCommand.isEnabled = true
-        // @Sendable: MediaPlayer does not promise to call this on the main actor
-        remoteCommand.addTarget { @Sendable [weak self, canHandle = self.canHandleCommands] _ in
-            guard self != nil, canHandle.withLock({ $0 }) else {
-                return .commandFailed
-            }
-            Task { @MainActor in
-                await self?.perform(command)
-            }
-            return .success
-        }
-    }
-
-    private func perform(_ command: Command) async {
-        guard let trackFetcher,
-              let player = trackFetcher.audioPlayer.player
-        else { return }
-
-        do {
-            switch command {
-            case .play:
-                interruptions.cancelResume()
-                _ = try await player.resumePlaying()
-            case .pause:
-                interruptions.cancelResume()
-                // guarded: pausing the local player twice would resume it
-                if !isActiveQueuePaused {
-                    _ = try await player.pausePlaying()
-                }
-            case .togglePlayPause:
-                await perform(isActiveQueuePaused ? .play : .pause)
-                return
-            case .nextTrack:
-                guard let track = trackFetcher.currentTrack else { return }
-                // index -1 means "the playing track", which skips it on both queues
-                _ = try await player.stopPlayingTrack(withHash: track.SHA1, atIndex: -1)
-            }
-        } catch {
-            trackFetcher.report("The remote control command failed", error)
-        }
-        trackFetcher.refreshQueue()
     }
 
     // MARK: - interruptions and route changes

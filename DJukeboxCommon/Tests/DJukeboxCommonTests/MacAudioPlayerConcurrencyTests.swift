@@ -29,7 +29,7 @@ private struct SilentHistoryWriter: HistoryWriterType {
     func writeSkip(of sha1: String, at date: Date) throws {}
 }
 
-// Run under Thread Sanitizer by scripts/exit/s3654.sh.
+// Only proves anything under Thread Sanitizer, which ci.yml runs this package with.
 @Suite struct MacAudioPlayerConcurrencyTests {
     @Test func concurrentReadsWhileTracksAdvance() {
         let player = MacAudioPlayer(trackFinder: MissingFileTrackFinder(),
