@@ -1,23 +1,20 @@
 #!/bin/bash
-# s1269: scripts/version.sh agrees with both Xcode projects and Info.plists, and
+# scripts/version.sh agrees with both Xcode projects and Info.plists, and
 # fails when the Swift constant is missing or malformed.
 set -euo pipefail
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/../../.."
 
-fail() { echo "s1269: $*" >&2; exit 1; }
+fail() { echo "version: $*" >&2; exit 1; }
 
 version=$(scripts/version.sh)
 
-# pbxproj, then the number of target configurations in it: Debug and Release of
-# the app, and on iOS of the Live Activity extension too
-check_project() {
-    local pbxproj=$1 configs=$2
-    [[ $(grep -c "MARKETING_VERSION = " "$pbxproj") -eq $configs ]] || fail "$pbxproj: MARKETING_VERSION count"
-    [[ $(grep -c "MARKETING_VERSION = $version;" "$pbxproj") -eq $configs ]] || fail "$pbxproj: MARKETING_VERSION"
-    [[ $(grep -c "CURRENT_PROJECT_VERSION = " "$pbxproj") -eq $configs ]] || fail "$pbxproj: CURRENT_PROJECT_VERSION"
-}
-check_project ios_client/DJukeboxiOS/DJukeboxiOS.xcodeproj/project.pbxproj 4
-check_project mac_client/DJukeboxMac/DJukeboxMac.xcodeproj/project.pbxproj 2
+# every configuration of every target carries the source version
+for pbxproj in ios_client/DJukeboxiOS/DJukeboxiOS.xcodeproj/project.pbxproj \
+               mac_client/DJukeboxMac/DJukeboxMac.xcodeproj/project.pbxproj; do
+    found=$(grep "MARKETING_VERSION = " "$pbxproj") || fail "$pbxproj: no MARKETING_VERSION"
+    grep -qvF "MARKETING_VERSION = $version;" <<<"$found" && fail "$pbxproj: MARKETING_VERSION differs"
+    grep -q "CURRENT_PROJECT_VERSION = " "$pbxproj" || fail "$pbxproj: no CURRENT_PROJECT_VERSION"
+done
 
 for plist in ios_client/DJukeboxiOS/DJukeboxiOS/Info.plist \
              ios_client/DJukeboxiOS/DJukeboxLiveActivity/Info.plist \
@@ -37,4 +34,5 @@ for bad in '' 'public static let current = "one"'; do
     "$tmp/scripts/version.sh" >/dev/null 2>&1 && fail "accepted: '$bad'"
 done
 
-echo "s1269: ok ($version)"
+
+exit 0

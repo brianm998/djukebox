@@ -2,12 +2,12 @@
 # CI's warning gate (scripts/check-warnings.sh): fails on a warning from this
 # repository, passes on a dependency's.
 set -euo pipefail
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/../../.."
 
 T=$(mktemp -d)
 trap 'rm -rf "$T"' EXIT
 check() { bash scripts/check-warnings.sh /ws "$T/log" >/dev/null 2>&1; }
-fail() { echo "FAIL: $1"; exit 1; }
+fail() { echo "check_warnings: $1" >&2; exit 1; }
 
 printf '%s\n' \
   '/ws/DJukeboxClient/.build/checkouts/x/A.swift:1:2: warning: theirs' \
@@ -28,4 +28,3 @@ done
 
 printf '/ws/djukebox_server/A.swift:1:2: \033[0;1;33mwarning: \033[1;39mours\033[0m\n' >"$T/log"
 if check; then fail "passed a coloured warning"; fi
-echo ok

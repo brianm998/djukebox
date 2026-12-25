@@ -20,7 +20,7 @@ next = "test"
 [step.test]
 type = "test"
 category = "testing"
-suites = ["swift-common", "swift-server", "swift-client"]
+suites = ["swift-common", "swift-server", "swift-client", "release-scripts"]
 max_rounds = 3
 on_red = "develop"
 next = "land"
@@ -36,17 +36,24 @@ on_red = "develop"
 # has a `build` key: the landing batch tier (landing.toml) runs the suites whole over the merged tree.
 
 # Which suites a change needs, in the test step and in the landing batch. A path no glob names
-# runs all three. A path two globs name gets both lists, so a README inside a package still runs
+# runs every suite. A path two globs name gets both lists, so a README inside a package still runs
 # that package's suite.
 [impact]
 "DJukeboxCommon/**" = ["swift-common", "swift-server", "swift-client"]
+"DJukeboxCommon/Sources/DJukeboxCommon/Version.swift" = ["release-scripts"]
 "DJukeboxClient/**" = ["swift-client"]
 "djukebox_server/**" = ["swift-server"]
-"mac_client/**" = ["swift-client"]
-"ios_client/**" = ["swift-client"]
+"mac_client/**" = ["swift-client", "release-scripts"]
+"ios_client/**" = ["swift-client", "release-scripts"]
+# What release-scripts reads and no Swift suite looks at.
+"release_darwin.sh" = ["release-scripts"]
+"scripts/**" = ["release-scripts"]
+".github/**" = ["release-scripts"]
+"djukebox_server/scripts/**" = ["release-scripts"]
+"djukebox_server/launchd/**" = ["release-scripts"]
 "docs/**" = []
 "**/*.md" = []
-# No suite reads the exit scripts, and nearly every task adds one.
+# No suite reads the exit scripts (they still get release-scripts from "scripts/**").
 "scripts/exit/**" = []
 # The real-data suite runs on a schedule, not in the test step.
 "RealData/**" = []
@@ -79,6 +86,15 @@ parser = "regex"
 pass_regex = "^test (.+) \\.\\.\\. ok$"
 fail_regex = "^test (.+) \\.\\.\\. FAILED$"
 min_tests = 1
+
+# release_darwin.sh, release.yml, version.sh and check-warnings.sh, with Apple's tools stubbed
+# (needs macOS, no credentials).
+[suite.release-scripts]
+command = "bash scripts/tests/run.sh 2>&1"
+parser = "regex"
+pass_regex = "^test (.+) \\.\\.\\. ok$"
+fail_regex = "^test (.+) \\.\\.\\. FAILED$"
+min_tests = 6
 
 # MASON files a ticket when the CI workflow (.github/workflows/ci.yml) goes red on develop, and a
 # red gate freezes landing until it is green again. Needs a github-actions [ci] section in the

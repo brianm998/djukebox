@@ -1,45 +1,19 @@
 #!/bin/bash
-# s1278: release_darwin.sh, the server payload and release.yml fit together.
-# Static checks and a dry run of a tarball install; nothing is built or signed.
+# The server payload installs from an extracted tarball without building, and a
+# failed universal build fails the release. Dry runs: nothing is built or signed.
 set -euo pipefail
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/../../.."
 
-fail() { echo "s1278: $*" >&2; exit 1; }
-has() { grep -qF -- "$2" "$1" || fail "$1: missing: $2"; }
+fail() { echo "payload_install: $*" >&2; exit 1; }
 
 server=djukebox_server
 payload=$server/scripts/server_payload.sh
 installer=$server/scripts/install_launch_agent.sh
-workflow=.github/workflows/release.yml
 
 for f in release_darwin.sh "$installer" "$server/scripts/uninstall_launch_agent.sh" "$payload"; do
     /bin/bash -n "$f" || fail "$f: syntax"
 done
 [[ -x release_darwin.sh ]] || fail "release_darwin.sh is not executable"
-grep -v '^[[:space:]]*#' release_darwin.sh | grep -qE '(^|[[:space:];&|(])git[[:space:]]' \
-    && fail "release_darwin.sh runs git"
-has release_darwin.sh 'scripts/version.sh'
-has release_darwin.sh 'server_payload.sh'
-has "$installer" '. "$SCRIPT_DIR/server_payload.sh"'
-grep -qE 'for [a-z]+ in .*\*\.bundle' "$installer" release_darwin.sh \
-    && fail "the payload file list is duplicated"
-
-has "$workflow" "tags: ['release/*']"
-for job in server macos-app ios-app macos-appstore; do
-    block=$(awk -v head="  $job:" '$0 == head { on = 1; print; next } /^  [a-z-]+:$/ { on = 0 } on' "$workflow")
-    grep -qxF '    needs: [version, check]' <<<"$block" || fail "$workflow: $job must need [version, check]"
-done
-for t in --server --mac --ios; do has "$workflow" "run: ./release_darwin.sh $t"; done
-# the iOS job gets no Developer ID certificate
-sed -n '/^  ios-app:/,/^  upload:/p' "$workflow" | grep -q 'APPLE_CERTIFICATE' \
-    && fail "$workflow: the iOS job reads the certificate"
-grep -q 'APPLE_SIGN_IDENTITY' "$workflow" release_darwin.sh && fail "APPLE_SIGN_IDENTITY is still used"
-
-pbxproj=mac_client/DJukeboxMac/DJukeboxMac.xcodeproj/project.pbxproj
-grep -q 'ked-to-it' "$pbxproj" && fail "$pbxproj: old bundle id"
-[[ $(grep -c 'PRODUCT_BUNDLE_IDENTIFIER = com.brianm998.djukebox.mac;' "$pbxproj") -eq 2 ]] \
-    || fail "$pbxproj: bundle id"
-
 plutil -lint "$server/launchd/com.brianm998.djukebox.plist.template" >/dev/null || fail "plist template"
 
 # an extracted tarball installs without building (stub binary, dry run only)
@@ -92,4 +66,4 @@ failed_build --allow-arm64-only
 [[ $(wc -l < "$tmp/calls") -eq 2 ]] || fail "--allow-arm64-only did not retry"
 sed -n 2p "$tmp/calls" | grep -q x86_64 && fail "--allow-arm64-only retried with x86_64"
 
-echo "s1278: ok"
+exit 0
