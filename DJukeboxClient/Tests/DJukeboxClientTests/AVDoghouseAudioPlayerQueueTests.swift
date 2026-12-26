@@ -63,7 +63,7 @@ struct AVDoghouseAudioPlayerQueueTests {
     @Test func stopRemovesTheEntryAtTheIndex() {
         let player = makeDoghouse(queue: ["a", "b", "a"])
 
-        player.stopPlaying(sha1Hash: "a", atIndex: 2)
+        #expect(player.stopPlaying(sha1Hash: "a", atIndex: 2))
 
         #expect(player.trackQueue == ["a", "b"])
     }
@@ -72,7 +72,7 @@ struct AVDoghouseAudioPlayerQueueTests {
     func stopFindsATrackWhoseIndexIsStale(index: Int) {
         let player = makeDoghouse(queue: ["a", "b", "c"])
 
-        player.stopPlaying(sha1Hash: "b", atIndex: index)
+        #expect(player.stopPlaying(sha1Hash: "b", atIndex: index))
 
         #expect(player.trackQueue == ["a", "c"])
     }
@@ -81,7 +81,7 @@ struct AVDoghouseAudioPlayerQueueTests {
     func stopLeavesTheQueueAlone(hash: String, index: Int) {
         let player = makeDoghouse(queue: ["a", "b"])
 
-        player.stopPlaying(sha1Hash: hash, atIndex: index)
+        #expect(!player.stopPlaying(sha1Hash: hash, atIndex: index))
 
         #expect(player.trackQueue == ["a", "b"])
     }
@@ -96,7 +96,7 @@ struct AVDoghouseAudioPlayerQueueTests {
         player.isPaused = true
         player.trackQueue = ["a", "b", "c", "d"]
 
-        player.stopPlaying(sha1Hash: "a", atIndex: -1)
+        #expect(player.stopPlaying(sha1Hash: "a", atIndex: -1))
 
         #expect(player.trackQueue == ["d"])
         #expect(player.player.items().count == 1)
