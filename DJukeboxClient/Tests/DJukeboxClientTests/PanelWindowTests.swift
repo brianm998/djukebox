@@ -185,9 +185,11 @@ struct PanelWindowTests {
                             initialQueueType: .local,
                             restoring: RuntimeState(isPaused: true, isOffline: false,
                                                     playingQueue: .local),
+                            environment: makeEnvironment(), onUnauthorized: nil,
                             makeLocalTracks: {
             LocalTracks(trackFinder: $0, directory: dir, scanDisk: false)
         })
+        defer { client.shutdown() }
         client.trackFetcher.persistsOnQueueChange = false
 
         let first = Panel(.history), second = Panel(.allSearch)
