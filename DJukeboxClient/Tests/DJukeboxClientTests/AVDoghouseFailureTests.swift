@@ -47,7 +47,7 @@ struct AVDoghouseFailureTests {
         }
 
         #expect(player.playingTrack?.SHA1 == "good")
-        #expect(player.trackQueue.isEmpty)
+        #expect(player.trackQueue == ["unknown"])   // passed over, still queued
         #expect(player.player.items().count == 1)
     }
 
