@@ -13,6 +13,8 @@ public enum JukeboxDatabaseError: Error {
     case prepare(String)
     case step(String)
     case notADirectory(String)
+    // the client named no usable volume scope, or left out a field it needs
+    case invalidScope(String)
 }
 
 /// What one `ingest` did: how many tracks it added or updated, and why each of
@@ -737,8 +739,11 @@ public final class JukeboxDatabase: @unchecked Sendable {
             let stmt = try prepareOnQueue("SELECT value FROM meta WHERE key=?;")
             defer { sqlite3_finalize(stmt) }
             bind(stmt, 1, key)
-            if sqlite3_step(stmt) == SQLITE_ROW { return columnText(stmt, 0) }
-            return nil
+            switch sqlite3_step(stmt) {
+            case SQLITE_ROW: return columnText(stmt, 0)
+            case SQLITE_DONE: return nil
+            default: throw JukeboxDatabaseError.step(String(cString: sqlite3_errmsg(db)))
+            }
         }
     }
 
@@ -766,24 +771,24 @@ public final class JukeboxDatabase: @unchecked Sendable {
     /// The canonical storage key for a scope. Throws if the fields required by
     /// the scope are missing (so a malformed request can't create a junk row).
     private func volumeKey(scope: String, sha1: String?, artist: String?, album: String?) throws -> String {
-        switch scope {
-        case "track":
+        switch VolumeScope(rawValue: scope) {
+        case .track:
             guard let sha1, !sha1.isEmpty else {
-                throw JukeboxDatabaseError.step("track volume adjustment requires a sha1")
+                throw JukeboxDatabaseError.invalidScope("track volume adjustment requires a sha1")
             }
             return sha1
-        case "album":
+        case .album:
             guard let artist, !artist.isEmpty, let album = album, !album.isEmpty else {
-                throw JukeboxDatabaseError.step("album volume adjustment requires artist and album")
+                throw JukeboxDatabaseError.invalidScope("album volume adjustment requires artist and album")
             }
             return artist + Self.volumeKeySeparator + album
-        case "artist":
+        case .artist:
             guard let artist, !artist.isEmpty else {
-                throw JukeboxDatabaseError.step("artist volume adjustment requires an artist")
+                throw JukeboxDatabaseError.invalidScope("artist volume adjustment requires an artist")
             }
             return artist
-        default:
-            throw JukeboxDatabaseError.step("unknown volume scope \(scope)")
+        case nil:
+            throw JukeboxDatabaseError.invalidScope("unknown volume scope \(scope)")
         }
     }
 
@@ -869,21 +874,27 @@ public final class JukeboxDatabase: @unchecked Sendable {
 
     /// Every stored adjustment, for listing back to clients.
     public func allVolumeAdjustments()
-      -> [(scope: String, sha1: String?, artist: String?, album: String?, decibels: Double)] {
-        (try? queue.sync {
+      throws -> [(scope: String, sha1: String?, artist: String?, album: String?, decibels: Double)] {
+        try queue.sync {
             var ret: [(scope: String, sha1: String?, artist: String?, album: String?, decibels: Double)] = []
             let stmt = try prepareOnQueue(
               "SELECT scope, sha1, artist, album, decibels FROM volume_adjustment;")
             defer { sqlite3_finalize(stmt) }
-            while sqlite3_step(stmt) == SQLITE_ROW {
+            var status = sqlite3_step(stmt)
+            while status == SQLITE_ROW {
                 ret.append((scope: columnText(stmt, 0) ?? "",
                             sha1: columnText(stmt, 1),
                             artist: columnText(stmt, 2),
                             album: columnText(stmt, 3),
                             decibels: sqlite3_column_double(stmt, 4)))
+                status = sqlite3_step(stmt)
+            }
+            // a failed step must not pass for the end of a shorter list
+            guard status == SQLITE_DONE else {
+                throw JukeboxDatabaseError.step(String(cString: sqlite3_errmsg(db)))
             }
             return ret
-        }) ?? []
+        }
     }
 
     // MARK: - master volume
@@ -894,10 +905,9 @@ public final class JukeboxDatabase: @unchecked Sendable {
     // compose additively.
     private static let masterGainMetaKey = "master_gain_db"
 
-    /// The global master gain (dB). 0 (full volume) when unset or on any error, so
-    /// playback never breaks.
-    public func masterGainDecibels() -> Double {
-        guard let raw = try? metaValue(forKey: Self.masterGainMetaKey),
+    /// The global master gain (dB). 0 (full volume) when unset.
+    public func masterGainDecibels() throws -> Double {
+        guard let raw = try metaValue(forKey: Self.masterGainMetaKey),
               let db = Double(raw) else { return 0 }
         return db
     }

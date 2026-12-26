@@ -14,6 +14,7 @@ final class FakeAudioPlayer: AudioPlayerType, @unchecked Sendable {
 
     private(set) var skipCount = 0
     private(set) var shuffleCount = 0
+    private(set) var liveGains: [Double] = []
 
     func play(sha1Hash: String) { trackQueue.append(sha1Hash) }
 
@@ -36,6 +37,8 @@ final class FakeAudioPlayer: AudioPlayerType, @unchecked Sendable {
         trackQueue.insert(hash, at: toIndex)
         return true
     }
+
+    func setLivePlaybackGain(decibels: Double) { liveGains.append(decibels) }
 
     // order is left alone so tests stay deterministic
     func shuffleQueue() { shuffleCount += 1 }
