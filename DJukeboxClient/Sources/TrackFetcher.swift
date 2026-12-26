@@ -311,24 +311,24 @@ public class TrackFetcher {
         }
     }
 
-    // saved hashes can outlive their tracks (evicted from the cache, removed from
-    // the server), so drop the ones the catalog no longer knows
+    // Saved hashes can outlive their tracks (removed from the server), so drop
+    // the ones the server's catalog no longer knows. Offline, the catalog holds
+    // only the downloads and can't tell a removed track from a streamed one, so
+    // every hash is kept.
     private func playable(_ state: RuntimeState) -> RuntimeState {
-        func isKnown(_ hash: String) -> Bool {
-            // track(forHash:) also requires a playable URL (a local file, or a server)
-            if catalog.track(forHash: hash) != nil { return true }
-            Log.i("saved track \(hash) can't be played any more; skipping it")
+        func keeps(_ hash: String) -> Bool {
+            if !canReachServer || catalog.track(forHash: hash) != nil { return true }
+            Log.i("saved track \(hash) is gone from the catalog; dropping it")
             return false
         }
-        let playingTrack = state.playingTrack.flatMap { isKnown($0) ? $0 : nil }
         // a saved position belongs to the saved track; don't seek another one to it
-        let lostPlayingTrack = state.playingTrack != nil && playingTrack == nil
+        let lostPosition = state.playingTrack.map { catalog.track(forHash: $0) == nil } ?? false
         return RuntimeState(isPaused: state.isPaused,
                             isOffline: state.isOffline,
                             playingQueue: state.playingQueue,
-                            playingTrack: playingTrack,
-                            playingTrackPosition: lostPlayingTrack ? nil : state.playingTrackPosition,
-                            pendingTracks: state.pendingTracks.filter(isKnown))
+                            playingTrack: state.playingTrack.flatMap { keeps($0) ? $0 : nil },
+                            playingTrackPosition: lostPosition ? nil : state.playingTrackPosition,
+                            pendingTracks: state.pendingTracks.filter(keeps))
     }
     
     func initialize(with runtimeState: RuntimeState) {

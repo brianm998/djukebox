@@ -308,10 +308,17 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
     public func skip(sha1Hash: String) -> Bool {
         if player.items().isEmpty {
             // Nothing is loaded, so the UI's "playing" track is really the
-            // head of trackQueue (stranded after a failed advance). Drop it
-            // and load the next one, so Stop always moves on.
-            let dropped = trackQueue.first == sha1Hash
-            if dropped { trackQueue.removeFirst() }
+            // first queued track that can be shown (stranded after a failed
+            // advance, or unplayable offline). Drop it and load the next one,
+            // so Stop always moves on.
+            let shown = trackQueue.firstIndex { trackFinder.audioTrack(forHash: $0) != nil }
+            var dropped = false
+            if let index = trackQueue.first == sha1Hash ? 0 : shown,
+               trackQueue[index] == sha1Hash
+            {
+                trackQueue.remove(at: index)
+                dropped = true
+            }
             seekTime = nil
             serviceQueue()   // starts the new item unless paused
             if player.items().isEmpty { closeAdvanceHold() }
@@ -345,6 +352,16 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
 
     public func play(sha1Hash: String, alwaysAdd: Bool = false) {
         _ = enqueue(sha1Hash: sha1Hash, alwaysAdd: alwaysAdd)
+    }
+
+    // Put back a saved hash. One with no URL right now (a stream while offline)
+    // is queued all the same, to be skipped until it can play.
+    public func restore(sha1Hash: String) {
+        if trackFinder.track(forHash: sha1Hash) != nil {
+            play(sha1Hash: sha1Hash)
+        } else {
+            trackQueue.append(sha1Hash)
+        }
     }
 
     // play(), reporting whether it inserted an item into the player (false when
@@ -556,18 +573,25 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
 
     // Load the queue head, continuing from where it failed if it was held.
     private func loadHead() {
-        seekTime = isHeld ? heldPosition.map { CMTime(seconds: $0, preferredTimescale: 600) } : nil
+        // the held position belongs to the head: not to a track loaded in its place
+        let headPlays = trackQueue.first.map { trackFinder.track(forHash: $0) != nil } ?? false
+        seekTime = isHeld && headPlays
+            ? heldPosition.map { CMTime(seconds: $0, preferredTimescale: 600) } : nil
         serviceQueue()
     }
 
-    // Hand the player the next queued track, dropping any hash that no longer
-    // resolves to a URL: stopping at one would leave the doghouse empty for good.
+    // Hand the player the next queued track that resolves to a URL. Those that
+    // don't (streams while offline) are passed over and stay queued.
     fileprivate func serviceQueue() {
         releaseHold()
-        while !trackQueue.isEmpty {
-            let nextTrack = trackQueue.removeFirst()
-            if enqueue(sha1Hash: nextTrack, alwaysAdd: true) { return }
-            Log.w("skipping queued track \(nextTrack): it no longer resolves to a playable URL")
+        for index in trackQueue.indices {
+            let nextTrack = trackQueue[index]
+            if enqueue(sha1Hash: nextTrack, alwaysAdd: true) {
+                // enqueue(alwaysAdd:) never touches trackQueue, so index holds
+                trackQueue.remove(at: index)
+                return
+            }
+            Log.i("passing over queued track \(nextTrack): no playable URL for it now")
         }
     }
     

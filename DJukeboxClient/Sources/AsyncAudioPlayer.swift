@@ -125,9 +125,18 @@ public class AsyncAudioPlayer: AsyncAudioPlayerType {
         player.playingTrackPosition = runtimeState.playingTrackPosition
 
         if let playingHash = runtimeState.playingTrack {
-            player.play(sha1Hash: playingHash)
+            restore(playingHash)
         }
         for hash in runtimeState.pendingTracks {
+            restore(hash)
+        }
+    }
+
+    // the doghouse keeps a saved hash it can't play yet; play() would drop it
+    private func restore(_ hash: String) {
+        if let doghouse = player as? AVDoghouseAudioPlayer {
+            doghouse.restore(sha1Hash: hash)
+        } else {
             player.play(sha1Hash: hash)
         }
     }
