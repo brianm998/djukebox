@@ -70,7 +70,7 @@ struct ActionFailureTests {
 
     @Test func failedVolumeSaveIsNotSuccess() async {
         let fetcher = makeFetcher()
-        let saved = await fetcher.setVolume(decibels: 3, scope: .track, for: makeTrack("a")).value
+        let saved = await fetcher.setVolume(decibels: 3, scope: .track, for: makeTrack("a"))
         #expect(!saved)
         #expect(fetcher.userError?.message.hasPrefix("Couldn't save the volume") == true)
     }

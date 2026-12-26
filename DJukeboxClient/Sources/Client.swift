@@ -182,10 +182,7 @@ public class Client {
         fetcher.stateFileURL = environment.runtimeStateURL
 
         // this allows clients to keep some tracks locally (i.e. offline).
-        // Wired up before initialize(): setting useLocalContentOnly there fires
-        // refreshTracks() via its didSet, which needs localTracks in place when
-        // restoring offline mode. (An explicit refreshTracks() used to follow as
-        // a workaround, fetching the whole catalog from the server a second time.)
+        // Wired up before start(): an offline load lists the local tracks.
         let localTracks: LocalTracks
         if let makeLocalTracks {
             localTracks = makeLocalTracks(fetcher.catalog)
@@ -311,6 +308,7 @@ public class Client {
                                                           from: environment.runtimeStateURL)
 
         trackFetcher.initialize(with: runtimeState)
+        trackFetcher.start()
 
         // The stream is only open while online. Decided after initialize(), which
         // may restore offline mode, so that case never attempts a connection.

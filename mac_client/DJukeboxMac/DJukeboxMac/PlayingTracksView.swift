@@ -124,7 +124,7 @@ public struct BigButtonView: View {
                     Section("Queue") {
                         Button("Shuffle Queue") { self.trackFetcher.shuffleQueue() }
                         Button("Clear Queue", role: .destructive) { self.trackFetcher.clearPlayingQueue() }
-                        Button("Refresh Queue") { self.trackFetcher.refreshQueueForUser() }
+                        Button("Refresh Queue") { self.trackFetcher.refreshQueue(reportingFailure: true) }
                     }
                     Section("Library & Cache") {
                         Button("Refresh Tracks") { self.trackFetcher.refreshTracksForUser() }

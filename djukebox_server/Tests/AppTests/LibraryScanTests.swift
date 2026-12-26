@@ -67,6 +67,51 @@ final class LibraryScanTests: XCTestCase {
         return Set(finder.tracks.keys)
     }
 
+    func testLegacyHistoryLines() throws {
+        let lines = ["aaa,100,1", "bbb,200.5,0", "", "ccc,300", "ddd,soon,1",
+                     "eee,400,1,extra", "fff,500,2", "ggg,600,0"]
+        try lines.joined(separator: "\r\n")
+          .write(to: root.appendingPathComponent("history_1.txt"), atomically: true, encoding: .utf8)
+        // neither is a history file
+        try "hhh,700,1".write(to: root.appendingPathComponent("notes.csv"),
+                              atomically: true, encoding: .utf8)
+        try Data([0xff, 0xfe, 0x00]).write(to: root.appendingPathComponent("._history_1.txt"))
+
+        let events = try History.legacyEvents(inDirectory: root.path)
+        XCTAssertEqual(events.map { "\($0.sha1) \($0.time) \($0.fullyPlayed)" },
+                       ["aaa 100.0 true", "bbb 200.5 false", "ggg 600.0 false"])
+    }
+
+    func testUnreadableLegacyHistoryIsImportedByALaterStart() throws {
+        let database = try JukeboxDatabase(path: root.appendingPathComponent("db.sqlite").path)
+        let folder = root.appendingPathComponent("history", isDirectory: true)
+
+        // no folder, as when its volume is not mounted
+        importLegacyHistoryIfNeeded(into: database, from: folder.path)
+        XCTAssertFalse(database.isLegacyHistoryImported())
+
+        // a file that cannot be decoded holds back the whole import
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try "aaa,100,1\n".write(to: folder.appendingPathComponent("history_1.txt"),
+                                atomically: true, encoding: .utf8)
+        let bad = folder.appendingPathComponent("history_2.txt")
+        try Data([0xff, 0xfe, 0x00]).write(to: bad)
+        importLegacyHistoryIfNeeded(into: database, from: folder.path)
+        XCTAssertFalse(database.isLegacyHistoryImported())
+        XCTAssertEqual(database.count(ofTable: "play_history"), 0)
+
+        try "bbb,200,0\n".write(to: bad, atomically: true, encoding: .utf8)
+        importLegacyHistoryIfNeeded(into: database, from: folder.path)
+        XCTAssertTrue(database.isLegacyHistoryImported())
+        XCTAssertEqual(database.count(ofTable: "play_history"), 2)
+
+        // once only
+        try "ccc,300,1\n".write(to: folder.appendingPathComponent("history_3.txt"),
+                                atomically: true, encoding: .utf8)
+        importLegacyHistoryIfNeeded(into: database, from: folder.path)
+        XCTAssertEqual(database.count(ofTable: "play_history"), 2)
+    }
+
     func testDiskErrorLeavesUnseenTracksAvailable() throws {
         let database = try JukeboxDatabase(path: root.appendingPathComponent("db.sqlite").path)
         try write("top", in: music, sha1: "top", title: "Top")

@@ -198,7 +198,7 @@ public struct SmallButtonView: View {
                               self.showingPlayForPicker = true
                           }
                           Button(volumeLabel) { self.showingVolumePicker = true }
-                          Button("Refresh Queue") { self.trackFetcher.refreshQueueForUser() }
+                          Button("Refresh Queue") { self.trackFetcher.refreshQueue(reportingFailure: true) }
                           Button("Refresh Tracks") { self.trackFetcher.refreshTracksForUser() }
                           Button("Cache Current Queue") { self.trackFetcher.cacheQueue() }
                           Button("Clear Cache…", role: .destructive) { self.confirmingClearCache = true }
