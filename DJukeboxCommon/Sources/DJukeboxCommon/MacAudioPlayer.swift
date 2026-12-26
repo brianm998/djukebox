@@ -9,9 +9,9 @@ import os
 // the playing track and its duration, the playing and paused flags) lives in
 // `State` behind `stateLock`, and is handed out as copies. The remaining stored
 // vars (the current file, the play generation, the meter tap and reschedule flags)
-// are only touched on the dispatch queue. The playback position is asked of the
-// player node; `State` keeps what is needed to answer when the node cannot (while
-// paused, or after the engine has stopped).
+// are only touched on the dispatch queue. So is the engine graph: other threads
+// read the playback position from a wall clock in `State`, which the dispatch
+// queue anchors to the player node.
 //
 // Playback runs through an AVAudioEngine graph — playerNode -> eq -> mainMixer —
 // rather than a bare AVAudioPlayer, because AVAudioPlayer.volume is clamped to
@@ -35,7 +35,7 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
         // when the clock was last started; nil while it is stopped
         var anchorInstant: SuspendingClock.Instant?
 
-        // The position by the wall clock, for when the player node can't say.
+        // The last anchored position, plus the time the clock has run since.
         var clockPosition: TimeInterval {
             guard let anchorInstant else { return anchorPosition }
             let elapsed = anchorInstant.duration(to: .now).components
@@ -78,18 +78,15 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
     // playing. It stays where it was across a pause.
     public var playingTrackPosition: TimeInterval? {
         get {
-            let state = stateLock.withLock { $0 }
-            guard state.playingTrack != nil else { return nil }
-            guard state.anchorInstant != nil else { return state.anchorPosition }
-            return nodePosition(segmentStart: state.segmentStart) ?? state.clockPosition
+            stateLock.withLock { $0.playingTrack == nil ? nil : $0.clockPosition }
         }
         set(newValue) {
             Log.w("seeking is unimplemented")
         }
     }
 
-    // The player node's sample clock is reset (via stop()) before each segment is
-    // scheduled. nil while the node is paused or the engine is stopped, or before
+    // must be called on dispatchQueue. The player node's sample clock is reset
+    // (via stop()) before each segment is scheduled. nil while the node is paused or the engine is stopped, or before
     // the node has rendered.
     private func nodePosition(segmentStart: TimeInterval) -> TimeInterval? {
         // a node that has not rendered yet can report a time with neither field
@@ -413,8 +410,8 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
     // makes sure the engine is running and plays the file from `startFrame`.
     // Throws only if the engine won't start.
     private func startPlayback(of file: AVAudioFile, fromFrame startFrame: AVAudioFramePosition) throws {
-        // Reset the node first so its sample clock — which drives
-        // playingTrackPosition — starts at 0 for this segment.
+        // Reset the node first so its sample clock — which holdPosition() reads —
+        // starts at 0 for this segment.
         playerNode.stop()
         let format = file.processingFormat
         engine.connect(playerNode, to: eq, format: format)
@@ -455,13 +452,15 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
                                        at: nil, completionCallbackType: callbackType,
                                        completionHandler: completion)
         }
-        playerNode.play()
+        // published before play(), so the node's new clock is never added to the
+        // last segment's start
         let start = Double(startFrame) / format.sampleRate
         stateLock.withLock {
             $0.segmentStart = start
             $0.anchorPosition = start
             $0.anchorInstant = .now
         }
+        playerNode.play()
         Log.d("player playing \(playerNode.isPlaying)")
     }
 
@@ -494,6 +493,9 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
             engine.mainMixerNode.removeTap(onBus: 0)
             didInstallMeterTap = false
         }
+        // no tap, no new levels: don't keep reporting the last ones if the player
+        // is paused or the restart fails
+        meterLevels.withLock { $0 = (left: 0, right: 0) }
         let outputFormat = engine.outputNode.outputFormat(forBus: 0)
         // connecting with an empty format (no output device) raises
         if outputFormat.channelCount > 0, outputFormat.sampleRate > 0 {
@@ -534,7 +536,8 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
     // Compute per-channel RMS for one buffer and fold it into the moving average.
     // When the node is paused/idle the engine keeps delivering silent buffers, so
     // the average decays to zero on its own — the meter goes dark without any
-    // explicit reset. Runs on the realtime audio thread: no allocations, no locks
+    // explicit reset (configurationChanged(), which removes the tap, has to zero
+    // it). Runs on the realtime audio thread: no allocations, no locks
     // beyond the single guarded write.
     private func measure(_ buffer: AVAudioPCMBuffer) {
         guard let channels = buffer.floatChannelData else { return }
