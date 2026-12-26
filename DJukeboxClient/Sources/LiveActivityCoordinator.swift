@@ -16,7 +16,8 @@ public final class LiveActivityCoordinator: LiveActivityObserver {
     private var cancellables = Set<AnyCancellable>()
     private var activity: Activity<DJukeboxActivityAttributes>?
     private var lastState: DJukeboxActivityContentState?
-    private var pending: Task<Void, Never>?
+    // updates reach the activity in the order they were made
+    private let pushes = SerialTaskChain()
     // leaves each activity's push token with the connected server
     private let relay = LiveActivityTokenRelay()
     // per activity id: the tasks watching its push token and its end
@@ -196,7 +197,7 @@ public final class LiveActivityCoordinator: LiveActivityObserver {
         lastState = state
         let content = ActivityContent(state: state, staleDate: staleDate(for: state))
         let id = activity.id
-        pending = Task { await Self.push(id: id, content: content) }
+        pushes.add { await Self.push(id: id, content: content) }
     }
 
     // Nonisolated so the (non-Sendable) Activity values never cross actors.

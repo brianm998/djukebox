@@ -27,6 +27,7 @@ let package = Package(
         .executableTarget(name: "Run", dependencies: ["App"]),
         .testTarget(name: "AppTests", dependencies: [
             .target(name: "App"),
+            "CSQLite",
             .product(name: "XCTVapor", package: "vapor"),
         ])
     ],

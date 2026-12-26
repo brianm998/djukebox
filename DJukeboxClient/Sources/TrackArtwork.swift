@@ -3,7 +3,7 @@ import Foundation
 
 // Loads embedded cover art (ID3 APIC, MP4 covr, via the common artwork key) from
 // downloaded audio files. Platform-neutral: it returns encoded image bytes and the
-// UI layer makes a UIImage. Results are cached per album (artist + album), and files
+// UI layer makes a UIImage. Art is cached per album (artist + album), and files
 // without art are remembered so they are not opened again.
 public actor TrackArtwork {
     public static let shared = TrackArtwork()
@@ -16,7 +16,7 @@ public actor TrackArtwork {
     public private(set) var loadCount = 0
 
     private var found: [String: Data] = [:]
-    private var missing: Set<String> = []
+    private var missing: Set<URL> = []
     private var order: [String] = []
     private let capacity: Int
 
@@ -27,17 +27,18 @@ public actor TrackArtwork {
     // `fileURLs` are tried in order until one carries art
     public func artwork(forKey key: String, fileURLs: [URL]) async -> Data? {
         if let data = found[key] { return data }
-        if missing.contains(key) { return nil }
-        for url in fileURLs {
+        for url in fileURLs where !missing.contains(url) {
             loadCount += 1
             if let data = await Self.loadEmbeddedArtwork(from: url) {
-                found[key] = data
-                order.append(key)
-                if order.count > capacity { found[order.removeFirst()] = nil }
+                // another load of this key may have finished while we waited
+                if found.updateValue(data, forKey: key) == nil {
+                    order.append(key)
+                    if order.count > capacity { found[order.removeFirst()] = nil }
+                }
                 return data
             }
+            missing.insert(url)
         }
-        missing.insert(key)
         return nil
     }
 

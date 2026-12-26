@@ -1,4 +1,5 @@
 @testable import App
+import CSQLite
 import XCTest
 
 /// Scans of a private library into a private database: no server state.
@@ -31,6 +32,29 @@ final class LibraryScanTests: XCTestCase {
         try Data().write(to: directory.appendingPathComponent("\(name).mp3"))
     }
 
+    /// Rewrites a sidecar with `duration`, leaving its modification time alone.
+    private func setDuration(_ duration: String, of name: String) throws {
+        let url = music.appendingPathComponent("\(name).json")
+        let mtime = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate])
+        var sidecar = try JSONDecoder().decode([String: String].self, from: Data(contentsOf: url))
+        sidecar["Duration"] = duration
+        try JSONEncoder().encode(sidecar).write(to: url)
+        try FileManager.default.setAttributes([.modificationDate: mtime], ofItemAtPath: url.path)
+    }
+
+    private func execute(_ sql: String) throws {
+        var db: OpaquePointer?
+        defer { sqlite3_close_v2(db) }
+        XCTAssertEqual(sqlite3_open(root.appendingPathComponent("db.sqlite").path, &db), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(db, sql, nil, nil, nil), SQLITE_OK, sql)
+    }
+
+    private func scannedDuration(_ database: JukeboxDatabase, of sha1: String) -> String? {
+        let finder = TrackFinder()
+        database.reconcile(musicDir: music.path, into: finder)
+        return (finder.audioTrack(forHash: sha1) as? AudioTrack)?.Duration
+    }
+
     private func scan(_ database: JukeboxDatabase) -> Set<String> {
         let finder = TrackFinder()
         database.reconcile(musicDir: music.path, into: finder)
@@ -58,6 +82,32 @@ final class LibraryScanTests: XCTestCase {
         try FileManager.default.removeItem(at: music.appendingPathComponent("sub/deep.json"))
         XCTAssertEqual(scan(database), ["top"])
         XCTAssertEqual(try stored(database), ["top"])
+    }
+
+    func testRepairsDurationsDroppedByAnOlderParserOnce() throws {
+        // a whole-second time, so restoring it is exact
+        let mtime = Date(timeIntervalSince1970: 1_700_000_000)
+        let database = try JukeboxDatabase(path: root.appendingPathComponent("db.sqlite").path)
+        for name in ["plain", "none"] {
+            try write(name, in: music, sha1: name, title: name)
+            try FileManager.default.setAttributes(
+              [.modificationDate: mtime],
+              ofItemAtPath: music.appendingPathComponent("\(name).json").path)
+        }
+        try setDuration("0:07:11", of: "plain")
+        XCTAssertEqual(scan(database), ["plain", "none"])
+
+        // what an older server left behind: no duration, no parser version
+        try execute("UPDATE tracks SET duration=NULL; DELETE FROM meta WHERE key='sidecar_parser_version';")
+        XCTAssertEqual(scannedDuration(database, of: "plain"), "0:07:11")
+        let finder = TrackFinder()
+        try database.loadStoredCatalog(into: finder)
+        XCTAssertEqual((finder.audioTrack(forHash: "plain") as? AudioTrack)?.Duration, "0:07:11")
+
+        // from then on unchanged sidecars are not read again, even for rows
+        // that still have no duration
+        try setDuration("0:01:00", of: "none")
+        XCTAssertNil(scannedDuration(database, of: "none"))
     }
 
     func testSidecarWithoutTitleIsListedUnderItsFileName() throws {
