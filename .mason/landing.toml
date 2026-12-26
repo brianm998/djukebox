@@ -9,4 +9,4 @@ base = "develop"
 # its own base, so two green tasks can still break `develop` together (decision 1312).
 [[tier]]
 name   = "batch"
-suites = ["swift-common", "swift-server", "swift-client", "release-scripts"]
+suites = ["swift-common", "swift-server", "swift-client", "swift-app-mac", "swift-app-ios", "release-scripts"]

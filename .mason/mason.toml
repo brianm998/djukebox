@@ -20,7 +20,7 @@ next = "test"
 [step.test]
 type = "test"
 category = "testing"
-suites = ["swift-common", "swift-server", "swift-client", "release-scripts"]
+suites = ["swift-common", "swift-server", "swift-client", "swift-app-mac", "swift-app-ios", "release-scripts"]
 max_rounds = 3
 on_red = "develop"
 next = "land"
@@ -38,25 +38,33 @@ on_red = "develop"
 when = ["development", "test_step"]
 
 # A project with suites runs its test step on a node (placement mode "remote"); without them the
-# step runs on the coordinator. The "swift" prefix sends each suite to a node with Xcode. No suite
-# has a `build` key: the landing batch tier (landing.toml) runs the suites whole over the merged tree.
+# step runs on the coordinator. The "swift" prefix sends each suite to a node with Xcode.
+#
+# The suites run the scripts CI and release.yml run (scripts/ci/), so a warning, a rewritten
+# Package.resolved or a MARKETING_VERSION mismatch fails here too. Each `build` runs first and is
+# all a `testing: none` task runs. There is no .mason/smoke-tests.txt (it lists cargo targets), so
+# file tasks `medium`, not `smoke`.
 
 # Which suites a change needs, in the test step and in the landing batch. A path no glob names
 # runs every suite. A path two globs name gets both lists, so a README inside a package still runs
 # that package's suite.
 [impact]
-"DJukeboxCommon/**" = ["swift-common", "swift-server", "swift-client"]
+"DJukeboxCommon/**" = ["swift-common", "swift-server", "swift-client", "swift-app-mac", "swift-app-ios"]
 "DJukeboxCommon/Sources/DJukeboxCommon/Version.swift" = ["release-scripts"]
-"DJukeboxClient/**" = ["swift-client"]
+"DJukeboxClient/**" = ["swift-client", "swift-app-mac", "swift-app-ios"]
 "djukebox_server/**" = ["swift-server"]
-"mac_client/**" = ["swift-client", "release-scripts"]
-"ios_client/**" = ["swift-client", "release-scripts"]
+"mac_client/**" = ["swift-app-mac", "release-scripts"]
+"ios_client/**" = ["swift-app-ios", "release-scripts"]
 # What release-scripts reads and no Swift suite looks at.
 "release_darwin.sh" = ["release-scripts"]
 "scripts/**" = ["release-scripts"]
 ".github/**" = ["release-scripts"]
 "djukebox_server/scripts/**" = ["release-scripts"]
 "djukebox_server/launchd/**" = ["release-scripts"]
+# What the Swift suites themselves run.
+"scripts/ci/**" = ["swift-common", "swift-server", "swift-client", "swift-app-mac", "swift-app-ios"]
+"scripts/check-warnings.sh" = ["swift-common", "swift-server", "swift-client", "swift-app-mac", "swift-app-ios"]
+"scripts/preflight-ios-simulator.sh" = ["swift-app-ios"]
 "docs/**" = []
 "**/*.md" = []
 # No suite reads the exit scripts (they still get release-scripts from "scripts/**").
@@ -67,30 +75,49 @@ when = ["development", "test_step"]
 
 [suite.swift-common]
 level = "fast"
-command = "swift test --package-path DJukeboxCommon 2>&1"
+build = "bash scripts/ci/test-package.sh --build DJukeboxCommon 2>&1"
+command = "bash scripts/ci/test-package.sh --test DJukeboxCommon 2>&1"
 parser = "swift-testing"
 min_tests = 1
 
 [suite.swift-server]
 level = "fast"
-command = "swift test --package-path djukebox_server 2>&1"
+build = "bash scripts/ci/test-package.sh --build djukebox_server 2>&1"
+command = "bash scripts/ci/test-package.sh --test djukebox_server 2>&1"
 parser = "xctest"
 min_tests = 1
 
-# Also compiles the RealData tests (their run is scheduled, see swift-real-data) and builds the macOS app (ci.yml job macos-app) and the iOS app (ci.yml job ios) so compile
-# errors in either go red before landing. The builds run before the tests, all joined with `&&`, so a
-# non-zero xcodebuild exit fails the suite, and both apps are built before any test can fail. Each
-# app's derived data is in the checkout's own .build (dd-mac, dd-ios), so runs in different checkouts on one node do not share an Xcode build database.
-# The preflight goes first: a node whose Xcode lacks the iOS platform reports swift-client-MISSING.
+# Also compiles the RealData tests (their run is scheduled, see swift-real-data).
 [suite.swift-client]
 level = "fast"
-command = '''bash scripts/preflight-ios-simulator.sh 2>&1 && (cd mac_client/DJukeboxMac && xcodebuild build -project DJukeboxMac.xcodeproj -scheme DJukebox -destination 'platform=macOS' -derivedDataPath ../../.build/dd-mac CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO -quiet 2>&1) && (cd ios_client/DJukeboxiOS && xcodebuild build -project DJukeboxiOS.xcodeproj -scheme DJukeboxiOS -destination 'generic/platform=iOS Simulator' -derivedDataPath ../../.build/dd-ios CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO -quiet 2>&1) && swift build --build-tests --package-path RealData 2>&1 && swift test --package-path DJukeboxClient 2>&1'''
+build = "bash scripts/ci/test-package.sh --build DJukeboxClient 2>&1 && bash scripts/ci/test-package.sh --build RealData 2>&1"
+command = "bash scripts/ci/test-package.sh --test DJukeboxClient 2>&1"
 # Runs only the named tests: a diagnostic (`run_check` with `suite`), a `tests` check scoped by name,
-# and the second run of a failed test. It leaves out the app builds, which is why they come first in
-# `command`: a test that passes here ran only after both apps had built. `--filter` takes one pattern
-# each, and a name is cut at its first `(` (Swift Testing reports `name(argument:)`).
+# and the second run of a failed test. `--filter` takes one pattern each, and a name is cut at its
+# first `(` (Swift Testing reports `name(argument:)`).
 rerun = '''set --; for t in {tests}; do set -- "$@" --filter "${t%%(*}"; done; swift test --package-path DJukeboxClient "$@" 2>&1'''
 parser = "swift-testing"
+min_tests = 1
+
+# The apps have no tests here: the build is the check, and `command` only reports that it passed
+# (build-app.sh leaves its stamp only when it did).
+[suite.swift-app-mac]
+level = "fast"
+build = "bash scripts/ci/build-app.sh mac 2>&1"
+command = "bash scripts/ci/build-app.sh --report mac 2>&1"
+parser = "regex"
+pass_regex = "^test (.+) \\.\\.\\. ok$"
+fail_regex = "^test (.+) \\.\\.\\. FAILED$"
+min_tests = 1
+
+# The preflight goes first: a node whose Xcode lacks the iOS platform reports swift-app-ios-MISSING.
+[suite.swift-app-ios]
+level = "fast"
+build = "bash scripts/preflight-ios-simulator.sh 2>&1 && bash scripts/ci/build-app.sh ios 2>&1"
+command = "bash scripts/ci/build-app.sh --report ios 2>&1"
+parser = "regex"
+pass_regex = "^test (.+) \\.\\.\\. ok$"
+fail_regex = "^test (.+) \\.\\.\\. FAILED$"
 min_tests = 1
 
 # The slow real-data suite (real audio, the real server and client together). Listed in no
@@ -102,10 +129,11 @@ pass_regex = "^test (.+) \\.\\.\\. ok$"
 fail_regex = "^test (.+) \\.\\.\\. FAILED$"
 min_tests = 1
 
-# release_darwin.sh, release.yml, version.sh, check-warnings.sh and the swift-client preflight,
-# with Apple's tools stubbed (needs macOS, no credentials).
+# release_darwin.sh, release.yml, version.sh, check-warnings.sh, scripts/ci/ and the iOS preflight,
+# with Apple's tools stubbed (needs macOS, no credentials). Its build is the version check.
 [suite.release-scripts]
 level = "fast"
+build = "bash scripts/ci/check-version.sh 2>&1"
 command = "bash scripts/tests/run.sh 2>&1"
 parser = "regex"
 pass_regex = "^test (.+) \\.\\.\\. ok$"

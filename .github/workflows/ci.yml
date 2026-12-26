@@ -5,9 +5,9 @@ name: CI
 
 on:
   push:
-    branches: [main, develop]
+    branches: [develop]
   pull_request:
-    branches: [main, develop]
+    branches: [develop]
 
 # A newer push to a pull request cancels its older run; runs for pushes are
 # left to finish.
@@ -32,21 +32,7 @@ jobs:
       - uses: actions/checkout@v6
 
       - name: Check MARKETING_VERSION matches scripts/version.sh
-        run: |
-          V=$(scripts/version.sh)
-          status=0
-          for P in ios_client/DJukeboxiOS/DJukeboxiOS.xcodeproj/project.pbxproj \
-                   mac_client/DJukeboxMac/DJukeboxMac.xcodeproj/project.pbxproj; do
-            FOUND=$(sed -n 's/^[[:space:]]*MARKETING_VERSION = "\{0,1\}\([^";]*\)"\{0,1\};.*/\1/p' "$P")
-            if [[ -z "$FOUND" ]]; then
-              echo "::error file=$P::MARKETING_VERSION is not set"
-              status=1
-            elif grep -qvxF "$V" <<<"$FOUND"; then
-              echo "::error file=$P::MARKETING_VERSION ($(echo $FOUND)) differs from scripts/version.sh ($V)"
-              status=1
-            fi
-          done
-          exit $status
+        run: scripts/ci/check-version.sh
 
   # ── Apple: every macOS build and test, in one job ─────────────────────────
   # One job on purpose: `xcode-27` runners are scarce and shared, so each push
@@ -56,11 +42,6 @@ jobs:
     name: Apple builds and tests
     runs-on: xcode-27
     timeout-minutes: 45
-    # `bash` turns on pipefail, so a failed build still fails through `tee`.
-    defaults:
-      run:
-        shell: bash
-
     steps:
       - uses: actions/checkout@v6
 
@@ -86,26 +67,18 @@ jobs:
           key: ci-common-${{ steps.toolchain.outputs.id }}-${{ hashFiles('DJukeboxCommon/Package.swift') }}
           restore-keys: ci-common-${{ steps.toolchain.outputs.id }}-
 
-      - name: "DJukeboxCommon: build"
-        id: common-build
+      - name: "DJukeboxCommon: build and test"
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
-        run: swift build 2>&1 | tee "$RUNNER_TEMP/common-build.build-log"
-        working-directory: DJukeboxCommon
-
-      - name: "DJukeboxCommon: test"
-        if: ${{ !cancelled() && steps.common-build.outcome == 'success' }}
-        run: swift test 2>&1 | tee "$RUNNER_TEMP/common-test.build-log"
-        working-directory: DJukeboxCommon
+        run: scripts/ci/test-package.sh DJukeboxCommon
 
       # Races only show under Thread Sanitizer (MacAudioPlayerConcurrencyTests
       # proves nothing without it). Its own scratch path: instrumented objects
       # must not mix with the ordinary build.
       - name: "DJukeboxCommon: test under Thread Sanitizer"
-        if: ${{ !cancelled() && steps.common-build.outcome == 'success' }}
-        run: swift test --sanitize=thread --scratch-path .build/tsan 2>&1 | tee "$RUNNER_TEMP/common-tsan.build-log"
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: scripts/ci/test-package.sh DJukeboxCommon --sanitize=thread --scratch-path .build/tsan
         env:
           TSAN_OPTIONS: halt_on_error=1
-        working-directory: DJukeboxCommon
 
       # ── Server: build + test
       - name: "Server: cache"
@@ -116,26 +89,9 @@ jobs:
           key: ci-server-${{ steps.toolchain.outputs.id }}-${{ hashFiles('djukebox_server/Package.resolved') }}
           restore-keys: ci-server-${{ steps.toolchain.outputs.id }}-
 
-      - name: "Server: build"
-        id: server-build
+      - name: "Server: build and test"
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
-        run: swift build 2>&1 | tee "$RUNNER_TEMP/server-build.build-log"
-        working-directory: djukebox_server
-
-      - name: "Server: test"
-        if: ${{ !cancelled() && steps.server-build.outcome == 'success' }}
-        run: swift test 2>&1 | tee "$RUNNER_TEMP/server-test.build-log"
-        working-directory: djukebox_server
-
-      # A build that has to re-resolve rewrites the lockfile, so what was built
-      # is not what is committed.
-      - name: "Server: Package.resolved unchanged"
-        if: ${{ !cancelled() && steps.server-build.outcome == 'success' }}
-        run: |
-          git diff --exit-code -- djukebox_server/Package.resolved || {
-            echo "::error file=djukebox_server/Package.resolved::the build changed Package.resolved; commit the resolved file"
-            exit 1
-          }
+        run: scripts/ci/test-package.sh djukebox_server
 
       # ── DJukeboxClient: build + test
       - name: "DJukeboxClient: cache"
@@ -146,51 +102,20 @@ jobs:
           key: ci-client-${{ steps.toolchain.outputs.id }}-${{ hashFiles('DJukeboxClient/Package.swift', 'DJukeboxCommon/Package.swift') }}
           restore-keys: ci-client-${{ steps.toolchain.outputs.id }}-
 
-      - name: "DJukeboxClient: build"
-        id: client-build
+      - name: "DJukeboxClient: build and test"
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
-        run: swift build 2>&1 | tee "$RUNNER_TEMP/client-build.build-log"
-        working-directory: DJukeboxClient
-
-      - name: "DJukeboxClient: test"
-        if: ${{ !cancelled() && steps.client-build.outcome == 'success' }}
-        run: swift test 2>&1 | tee "$RUNNER_TEMP/client-test.build-log"
-        working-directory: DJukeboxClient
+        run: scripts/ci/test-package.sh DJukeboxClient
 
       # The real-data suite runs on a schedule, so only compile it here
       - name: "RealData: build"
-        if: ${{ !cancelled() && steps.client-build.outcome == 'success' }}
-        run: swift build --build-tests --package-path RealData 2>&1 | tee "$RUNNER_TEMP/real-data-build.build-log"
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: scripts/ci/test-package.sh --build RealData
 
-      # ── iOS app: build for simulator (no signing)
+      # ── The apps: unsigned builds (iOS for the simulator)
       - name: "iOS App: build"
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
-        run: |
-          xcodebuild build \
-            -project DJukeboxiOS.xcodeproj \
-            -scheme DJukeboxiOS \
-            -destination 'generic/platform=iOS Simulator' \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$RUNNER_TEMP/ios.build-log"
-        working-directory: ios_client/DJukeboxiOS
+        run: scripts/ci/build-app.sh ios
 
-      # ── macOS app: build check (no signing)
       - name: "macOS App: build"
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
-        run: |
-          xcodebuild build \
-            -project DJukeboxMac.xcodeproj \
-            -scheme DJukebox \
-            -destination 'platform=macOS' \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO 2>&1 | tee "$RUNNER_TEMP/mac.build-log"
-        working-directory: mac_client/DJukeboxMac
-
-      # ── Warnings: none from this repository, in any of the builds above.
-      # A failed job saves no cache, so the file that warned is compiled, and
-      # warns, again on the next run.
-      - name: "No warnings"
-        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
-        run: scripts/check-warnings.sh "$GITHUB_WORKSPACE" "$RUNNER_TEMP"/*.build-log
+        run: scripts/ci/build-app.sh mac
