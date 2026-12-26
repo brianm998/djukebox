@@ -21,7 +21,8 @@ check || fail "a dependency's warning failed the gate"
 for line in \
   '/ws/DJukeboxClient/Sources/A.swift:1:2: warning: ours' \
   '/ws/ios_client/P.xcodeproj: warning: ours' \
-  "warning: 'djukebox_server': ours"; do
+  "warning: 'djukebox_server': ours" \
+  "warning: 'realdata': ours"; do
   echo "$line" >"$T/log"
   if check; then fail "passed: $line"; fi
 done

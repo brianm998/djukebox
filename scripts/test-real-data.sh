@@ -9,9 +9,10 @@
 # What it does:
 #   1. makes three short spoken m4a files and a truncated (corrupt) one in a
 #      temporary directory, with JSON sidecars written the way mp3.pl does
-#   2. builds and starts the real server on a free localhost port, with its
-#      database, music and history paths inside that directory
-#   3. runs RealData/ (swift-testing) against it
+#   2. builds and starts the real server on a localhost port the system picks,
+#      with its database, music and history paths inside that directory
+#   3. runs RealData/ (swift-testing) against it, for at most
+#      RD_TEST_TIMEOUT seconds (default 900), building included
 # Prints `test <name> ... ok|FAILED` lines and exits non-zero on any failure.
 # The server is stopped and the directory removed on exit, even on failure.
 
@@ -22,9 +23,24 @@ REPO=$(pwd)
 TMP_ROOT=$(cd "${TMPDIR:-/tmp}" && pwd -P)
 WORK=$(mktemp -d "$TMP_ROOT/djukebox-real-data.XXXXXX") || exit 2
 SERVER_PID=""
+TEST_PID=""
+TEST_LIMIT=${RD_TEST_TIMEOUT:-900}
 failed=0
 
+# kill_tree <pid>: the process and everything it started, children first
+# (swift test runs the tests in a child of its own)
+kill_tree() {
+    local child
+    for child in $(pgrep -P "$1"); do
+        kill_tree "$child"
+    done
+    kill -9 "$1" 2>/dev/null
+}
+
 cleanup() {
+    if [ -n "$TEST_PID" ] && kill -0 "$TEST_PID" 2>/dev/null; then
+        kill_tree "$TEST_PID"
+    fi
     if [ -n "$SERVER_PID" ] && kill -0 "$SERVER_PID" 2>/dev/null; then
         kill "$SERVER_PID" 2>/dev/null
         for _ in $(seq 1 50); do
@@ -47,7 +63,7 @@ fail() {
     exit 1
 }
 
-for tool in say afconvert afinfo curl swift; do
+for tool in say afconvert afinfo curl pgrep swift; do
     command -v "$tool" >/dev/null 2>&1 || fail "setup" "missing tool: $tool"
 done
 
@@ -71,7 +87,7 @@ make_fixture() {
     [ -n "$secs" ] || fail "fixture-$name" "afinfo gave no duration"
     awk -v s="$secs" 'BEGIN { exit !(s >= 4) }' \
         || fail "fixture-$name" "fixture is only $secs s long"
-    eval "DUR_$name=$secs"
+    printf -v "DUR_$name" '%s' "$secs"
     local clock
     clock=$(awk -v s="$secs" 'BEGIN { s = int(s); printf "%d:%02d:%02d", s/3600, (s%3600)/60, s%60 }')
     printf '{"Artist":"RealData","Band":"RealData","Title":"%s","Filename":"%s.m4a","SHA1":"%s","Duration":"%s"}\n' \
@@ -92,27 +108,19 @@ echo "building the server..." >&2
 swift build --package-path djukebox_server --product Run >&2 || fail "build-server" "swift build failed"
 BIN_DIR=$(swift build --package-path djukebox_server --show-bin-path) || fail "build-server" "no bin path"
 
-# a free port on localhost
-PORT=""
-for _ in $(seq 1 50); do
-    candidate=$((20000 + RANDOM % 30000))
-    if ! curl -s -o /dev/null --max-time 1 "http://127.0.0.1:$candidate/version"; then
-        PORT=$candidate
-        break
-    fi
-done
-[ -n "$PORT" ] || fail "start-server" "no free port"
-
 DJUKEBOX_DB_PATH="$WORK/db.sqlite" \
 DJUKEBOX_MUSIC_DIR="$MUSIC" \
 DJUKEBOX_HISTORY_DIR="$HISTORY" \
-    "$BIN_DIR/Run" serve --hostname 127.0.0.1 --port "$PORT" > "$WORK/server.log" 2>&1 &
+    "$BIN_DIR/Run" serve --hostname 127.0.0.1 --port 0 > "$WORK/server.log" 2>&1 &
 SERVER_PID=$!
 
+# port 0: the system picks a free one, and Vapor logs which
 up=0
+PORT=""
 for _ in $(seq 1 300); do
     kill -0 "$SERVER_PID" 2>/dev/null || break
-    if curl -s -f -o /dev/null --max-time 2 "http://127.0.0.1:$PORT/version"; then
+    PORT=$(sed -nE 's#.*Server started on http://127\.0\.0\.1:([0-9]+).*#\1#p' "$WORK/server.log" | head -n 1)
+    if [ -n "$PORT" ] && curl -s -f -o /dev/null --max-time 2 "http://127.0.0.1:$PORT/version"; then
         up=1
         break
     fi
@@ -128,8 +136,25 @@ export RD_URL="http://127.0.0.1:$PORT"
 export RD_HASH_A="$HASH_A" RD_HASH_B="$HASH_B" RD_HASH_C="$HASH_C" RD_HASH_BAD="$HASH_BAD"
 export RD_DUR_A="$DUR_A" RD_DUR_B="$DUR_B" RD_DUR_C="$DUR_C"
 
-swift test --package-path RealData > "$WORK/swift-test.log" 2>&1
+swift test --package-path RealData > "$WORK/swift-test.log" 2>&1 &
+TEST_PID=$!
+deadline=$((SECONDS + TEST_LIMIT))
+timed_out=0
+while kill -0 "$TEST_PID" 2>/dev/null; do
+    if [ "$SECONDS" -ge "$deadline" ]; then
+        timed_out=1
+        kill_tree "$TEST_PID"
+        break
+    fi
+    sleep 1
+done
+wait "$TEST_PID"
 status=$?
+TEST_PID=""
+if [ "$timed_out" = 1 ]; then
+    echo "test real-data-timeout ... FAILED"
+    echo "swift test did not finish within $TEST_LIMIT s" >&2
+fi
 
 # swift-testing prints "✔ Test name() passed after ..." / "✘ Test name() failed after ..."
 seen=$(sed -nE 's/^[^T]*Test "?([A-Za-z0-9_]+)(\(\))?"? (passed|failed) after .*/\1 \3/p' "$WORK/swift-test.log")
@@ -145,7 +170,7 @@ done <<< "$seen"
 
 if [ "$status" -ne 0 ]; then
     failed=1
-    [ -n "$seen" ] || echo "test real-data-build ... FAILED"
+    [ -n "$seen" ] || [ "$timed_out" = 1 ] || echo "test real-data-build ... FAILED"
     grep -E "error|Issue|failed" "$WORK/swift-test.log" | head -40 >&2
     echo "--- server log tail ---" >&2
     tail -n 30 "$WORK/server.log" >&2

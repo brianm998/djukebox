@@ -157,6 +157,11 @@ jobs:
         run: swift test 2>&1 | tee "$RUNNER_TEMP/client-test.build-log"
         working-directory: DJukeboxClient
 
+      # The real-data suite runs on a schedule, so only compile it here
+      - name: "RealData: build"
+        if: ${{ !cancelled() && steps.client-build.outcome == 'success' }}
+        run: swift build --build-tests --package-path RealData 2>&1 | tee "$RUNNER_TEMP/real-data-build.build-log"
+
       # ── iOS app: build for simulator (no signing)
       - name: "iOS App: build"
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}

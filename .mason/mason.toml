@@ -61,8 +61,8 @@ when = ["development", "test_step"]
 "**/*.md" = []
 # No suite reads the exit scripts (they still get release-scripts from "scripts/**").
 "scripts/exit/**" = []
-# The real-data suite runs on a schedule, not in the test step.
-"RealData/**" = []
+# The real-data suite runs on a schedule, not in the test step; swift-client compiles it.
+"RealData/**" = ["swift-client"]
 "scripts/test-real-data.sh" = []
 
 [suite.swift-common]
@@ -77,14 +77,14 @@ command = "swift test --package-path djukebox_server 2>&1"
 parser = "xctest"
 min_tests = 1
 
-# Also builds the macOS app (ci.yml job macos-app) and the iOS app (ci.yml job ios) so compile
+# Also compiles the RealData tests (their run is scheduled, see swift-real-data) and builds the macOS app (ci.yml job macos-app) and the iOS app (ci.yml job ios) so compile
 # errors in either go red before landing. The builds run before the tests, all joined with `&&`, so a
 # non-zero xcodebuild exit fails the suite, and both apps are built before any test can fail. Each
 # app's derived data is in the checkout's own .build (dd-mac, dd-ios), so runs in different checkouts on one node do not share an Xcode build database.
 # The preflight goes first: a node whose Xcode lacks the iOS platform reports swift-client-MISSING.
 [suite.swift-client]
 level = "fast"
-command = '''bash scripts/preflight-ios-simulator.sh 2>&1 && (cd mac_client/DJukeboxMac && xcodebuild build -project DJukeboxMac.xcodeproj -scheme DJukebox -destination 'platform=macOS' -derivedDataPath ../../.build/dd-mac CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO -quiet 2>&1) && (cd ios_client/DJukeboxiOS && xcodebuild build -project DJukeboxiOS.xcodeproj -scheme DJukeboxiOS -destination 'generic/platform=iOS Simulator' -derivedDataPath ../../.build/dd-ios CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO -quiet 2>&1) && swift test --package-path DJukeboxClient 2>&1'''
+command = '''bash scripts/preflight-ios-simulator.sh 2>&1 && (cd mac_client/DJukeboxMac && xcodebuild build -project DJukeboxMac.xcodeproj -scheme DJukebox -destination 'platform=macOS' -derivedDataPath ../../.build/dd-mac CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO -quiet 2>&1) && (cd ios_client/DJukeboxiOS && xcodebuild build -project DJukeboxiOS.xcodeproj -scheme DJukeboxiOS -destination 'generic/platform=iOS Simulator' -derivedDataPath ../../.build/dd-ios CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO -quiet 2>&1) && swift build --build-tests --package-path RealData 2>&1 && swift test --package-path DJukeboxClient 2>&1'''
 # Runs only the named tests: a diagnostic (`run_check` with `suite`), a `tests` check scoped by name,
 # and the second run of a failed test. It leaves out the app builds, which is why they come first in
 # `command`: a test that passes here ran only after both apps had built. `--filter` takes one pattern
