@@ -43,7 +43,7 @@ public final class PanelWindowController: NSObject, NSWindowDelegate, Observable
 
     public let dragSession = PanelDragSession()
     // Replaced by tests, which must not touch the real layout file or put windows
-    // on screen. `layoutURL` nil means the real file.
+    // on screen. `layoutURL` comes from the browser's environment.
     var layoutURL: URL?
     var showWindow: (NSWindow) -> Void = { $0.makeKeyAndOrderFront(nil) }
     /// The windows on screen, frontmost first.
@@ -64,6 +64,7 @@ public final class PanelWindowController: NSObject, NSWindowDelegate, Observable
                 makeView: @escaping @MainActor (Panel, Client) -> AnyView) {
         self.browser = browser
         self.makeView = makeView
+        self.layoutURL = browser.environment.panelLayoutURL
         super.init()
         dragSession.controller = self
         // `state` changes whenever the connected client is replaced.

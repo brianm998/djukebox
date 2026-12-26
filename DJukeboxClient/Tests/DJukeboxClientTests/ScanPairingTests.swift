@@ -31,7 +31,7 @@ private final class PairingStub: URLProtocol {
 @MainActor
 struct ScanPairingTests {
     private func makeBrowser() -> ServerBrowser {
-        let browser = ServerBrowser(autoFallbackToLocal: true, searchTimeout: 0.2)
+        let browser = ServerBrowser(autoFallbackToLocal: true, searchTimeout: 0.2, environment: makeEnvironment())
         browser.pairingSession = PairingStub.session()
         return browser
     }
@@ -84,7 +84,8 @@ struct ScanPairingTests {
     }
 
     @Test func expiredRequestSaysSoAndCanRetry() async {
-        let pairing = PairingClient(serverURL: "http://s404.test", deviceName: "test",
+        let pairing = PairingClient(serverURL: "http://s404.test", store: makeEnvironment().pairingStore,
+                                    deviceName: "test",
                                     session: PairingStub.session()) { _ in }
         pairing.pollInterval = .milliseconds(20)
         pairing.start()

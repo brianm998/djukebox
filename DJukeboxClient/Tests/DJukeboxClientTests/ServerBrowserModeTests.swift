@@ -5,7 +5,7 @@ import Testing
 @MainActor
 struct ServerBrowserModeTests {
     private func makeBrowser() -> ServerBrowser {
-        ServerBrowser(initialQueueType: .remote, autoFallbackToLocal: true, searchTimeout: 0.2)
+        ServerBrowser(initialQueueType: .remote, autoFallbackToLocal: true, searchTimeout: 0.2, environment: makeEnvironment())
     }
 
     // a browser connected to a (dead) server, without any discovery

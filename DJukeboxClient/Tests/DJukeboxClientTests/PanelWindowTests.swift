@@ -11,7 +11,7 @@ struct PanelWindowTests {
 
     // No window is put on screen, and the real layout file is left alone.
     private func makeController() -> PanelWindowController {
-        let browser = ServerBrowser(initialQueueType: .remote, autoFallbackToLocal: true, searchTimeout: 0.2)
+        let browser = ServerBrowser(initialQueueType: .remote, autoFallbackToLocal: true, searchTimeout: 0.2, environment: makeEnvironment())
         let controller = PanelWindowController(browser: browser) { _, _ in AnyView(EmptyView()) }
         controller.layoutURL = layoutURL
         controller.showWindow = { _ in }

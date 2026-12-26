@@ -27,7 +27,7 @@ public struct LayoutStore: Codable, Sendable {
 
     public init(windows: [WindowLayout]) { self.windows = windows }
 
-    public static func load(from url: URL? = nil) -> LayoutStore? {
+    public static func load(from url: URL?) -> LayoutStore? {
         guard let data = LayoutStorage.loadData(from: url),
               let store = try? JSONDecoder().decode(LayoutStore.self, from: data)
         else { return nil }
@@ -36,13 +36,13 @@ public struct LayoutStore: Codable, Sendable {
 
     // Encoding + the disk write happen off the main actor: self is a Sendable
     // value type, so a Task.detached can carry the snapshot there safely.
-    public func save(to url: URL? = nil) async {
+    public func save(to url: URL?) async {
         guard let data = try? JSONEncoder().encode(self) else { return }
         await Task.detached { LayoutStorage.save(data, to: url) }.value
     }
 
     /// Write before returning, for a change that mustn't be lost to a quit.
-    public func saveNow(to url: URL? = nil) {
+    public func saveNow(to url: URL?) {
         guard let data = try? JSONEncoder().encode(self) else { return }
         LayoutStorage.save(data, to: url)
     }

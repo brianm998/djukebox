@@ -99,15 +99,7 @@ public class ServerBrowser: ObservableObject {
 
     // Checks that a remembered server still answers with this token. Replaceable
     // so tests can exercise switchToServer without sockets.
-    var serverProbe: @MainActor (_ urlString: String, _ token: String) async -> Bool = { urlString, token in
-        guard let url = URL(string: "\(urlString)/queue") else { return false }
-        var request = URLRequest(url: url)
-        request.setValue(token, forHTTPHeaderField: "Authorization")
-        request.timeoutInterval = 4.0
-        guard let (_, response) = try? await URLSession.shared.data(for: request),
-              let http = response as? HTTPURLResponse else { return false }
-        return (200..<300).contains(http.statusCode)
-    }
+    var serverProbe: @MainActor (_ urlString: String, _ token: String) async -> Bool
 
     // the live client once connected, handy for non-SwiftUI callers (e.g. key handlers)
     public private(set) var currentClient: Client?
@@ -144,9 +136,11 @@ public class ServerBrowser: ObservableObject {
     // here so it survives any transient state changes)
     private var pairingClient: PairingClient?
     // replaceable so tests can drive the pairing flow without sockets
-    var pairingSession = URLSession.shared
+    var pairingSession: URLSession
     // what a connected client talks to the server with; replaceable for tests
-    var serverSession = URLSession.shared
+    var serverSession: URLSession
+    // where everything this browser and its clients keep on this machine goes
+    let environment: ClientEnvironment
     // counts the clients built, so a late 401 from a replaced one is ignored
     private var clientSerial = 0
 
@@ -156,8 +150,21 @@ public class ServerBrowser: ObservableObject {
                 autoResumeOffline: Bool = false,
                 tryLoopbackFirst: Bool = false,
                 loopbackPort: Int = 8080,
-                searchTimeout: TimeInterval = 12.0)
+                searchTimeout: TimeInterval = 12.0,
+                environment: ClientEnvironment = .live)
     {
+        self.environment = environment
+        self.pairingSession = environment.session
+        self.serverSession = environment.session
+        self.serverProbe = { [session = environment.session] urlString, token in
+            guard let url = URL(string: "\(urlString)/queue") else { return false }
+            var request = URLRequest(url: url)
+            request.setValue(token, forHTTPHeaderField: "Authorization")
+            request.timeoutInterval = 4.0
+            guard let (_, response) = try? await session.data(for: request),
+                  let http = response as? HTTPURLResponse else { return false }
+            return (200..<300).contains(http.statusCode)
+        }
         self.serviceType = serviceType
         self.initialQueueType = initialQueueType
         self.autoFallbackToLocal = autoFallbackToLocal
@@ -314,7 +321,7 @@ public class ServerBrowser: ObservableObject {
         // An empty server URL means the (unused) server calls just fail quietly;
         // everything the client shows comes from the on-device cache instead.
         let client = Client(serverURL: "", token: Self.loopbackToken, initialQueueType: .local,
-                            restoring: restoring)
+                            restoring: restoring, environment: environment)
         try? client.trackFetcher.watch(queue: .local)  // offline always plays local
         client.trackFetcher.useLocalContentOnly = true
         self.currentClient = client
@@ -358,7 +365,7 @@ public class ServerBrowser: ObservableObject {
             guard let self else { return }
             var response: URLResponse?
             do {
-                (_, response) = try await URLSession.shared.data(for: request)
+                (_, response) = try await self.environment.session.data(for: request)
             } catch {
                 response = nil
             }
@@ -519,7 +526,7 @@ public class ServerBrowser: ObservableObject {
             self.fail("\(urlString) is not a valid server address.", gen: gen)
             return
         }
-        let token = PairingStore.load()
+        let token = environment.pairingStore.load()
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         if let token {
@@ -530,7 +537,7 @@ public class ServerBrowser: ObservableObject {
             guard let self else { return }
             var response: URLResponse?
             do {
-                (_, response) = try await URLSession.shared.data(for: request)
+                (_, response) = try await self.environment.session.data(for: request)
             } catch {
                 guard gen == self.generation else { return }
                 self.fail("Couldn't reach the DJukebox server: \(error.localizedDescription)", gen: gen)
@@ -554,7 +561,8 @@ public class ServerBrowser: ObservableObject {
     func beginPairing(urlString: String, gen: Int) {
         guard gen == self.generation else { return }
         Log.i("not paired with \(urlString); starting pairing flow")
-        let pairing = PairingClient(serverURL: urlString, session: pairingSession) { [weak self] token in
+        let pairing = PairingClient(serverURL: urlString, store: environment.pairingStore,
+                                    session: pairingSession) { [weak self] token in
             guard let self, gen == self.generation else { return }
             self.connect(toURL: urlString, token: token, gen: gen)
         }
@@ -575,17 +583,19 @@ public class ServerBrowser: ObservableObject {
         currentClient?.shutdown()   // before the new client restores the saved state
         clientSerial += 1
         let serial = clientSerial
+        var environment = self.environment
+        environment.session = serverSession
         let client = Client(serverURL: urlString,
                             token: token,
                             initialQueueType: self.initialQueueType,
                             restoring: nil,
-                            session: serverSession,
+                            environment: environment,
                             onUnauthorized: { [weak self] in
                                 Task { @MainActor in
                                     self?.tokenRejected(by: urlString, clientSerial: serial)
                                 }
                             },
-                            makeLocalTracks: { LocalTracks(trackFinder: $0) })
+                            makeLocalTracks: nil)
         // we reached a server, so use it: don't restore a stale offline preference
         if client.trackFetcher.useLocalContentOnly {
             client.trackFetcher.useLocalContentOnly = false

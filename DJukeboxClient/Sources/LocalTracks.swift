@@ -36,8 +36,8 @@ public extension LocalTrackType {
 public class LocalTracks: LocalCache, LocalTrackType, @unchecked Sendable {
 
     // moves an older install's library out of Caches on the way
-    private static func migratedDirectory() -> URL? {
-        guard let libDir = LocalCache.libDir else { return nil }
+    private static func migratedDirectory(in libraryDirectory: URL?) -> URL? {
+        guard let libDir = libraryDirectory else { return nil }
         return LocalCache.migrateDirectory(
           from: libDir.appendingPathComponent("Caches/AudioTracks", isDirectory: true),
           to: libDir.appendingPathComponent("Application Support/DJukebox/AudioTracks",
@@ -84,8 +84,10 @@ public class LocalTracks: LocalCache, LocalTrackType, @unchecked Sendable {
     // the scan must not bring back files that are waiting to be deleted
     private var clearedDuringReconcile = false
 
-    public convenience init(trackFinder: TrackCatalog) {
-        self.init(trackFinder: trackFinder, directory: Self.migratedDirectory())
+    convenience init(trackFinder: TrackCatalog, environment: ClientEnvironment) {
+        self.init(trackFinder: trackFinder,
+                  directory: Self.migratedDirectory(in: environment.libraryDirectory),
+                  downloads: environment.downloads)
     }
 
     // Tests pass a temporary directory, or nil to stay off the disk entirely.

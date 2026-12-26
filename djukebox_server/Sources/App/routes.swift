@@ -498,6 +498,7 @@ func playerRoutes(_ protected: any RoutesBuilder) throws {
         let loopback = isLoopback(req)
         let token = req.headers.first(name: "Authorization")
         ws.pingInterval = streamPingInterval
+        req.application.streamSockets.add(ws)
         let session = StreamSession(ws: ws) {
             isTrusted(loopback: loopback, credential: token, pairing: pairingService)
         }
