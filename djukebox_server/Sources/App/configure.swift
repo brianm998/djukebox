@@ -93,7 +93,15 @@ public final class VolumeAdjustmentProvider: VolumeAdjustmentSource, @unchecked 
     public func gainDecibels(forHash sha1: String) -> Double {
         // the per-track/album/artist gain, plus the global master attenuation, so
         // the top-level knob composes with the per-scope adjustments.
-        database.effectiveGainDecibels(forHash: sha1) + database.masterGainDecibels()
+        let master: Double
+        do {
+            master = try database.masterGainDecibels()
+        } catch {
+            // playback must not break: play at full master volume
+            Log.e("could not read the master volume: \(error)")
+            master = 0
+        }
+        return database.effectiveGainDecibels(forHash: sha1) + master
     }
 }
 
