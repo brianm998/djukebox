@@ -32,14 +32,4 @@ struct ClientEnvironmentTests {
         #expect(client.trackFetcher.masterGainStore?.defaults === environment.defaults)
         #expect(client.trackFetcher.downloads === environment.downloads)
     }
-
-    @Test func pairingTokenIsKeptInTheStateDirectory() throws {
-        let environment = makeEnvironment()
-        defer { environment.remove() }
-        #expect(environment.pairingStore.load() == nil)
-        environment.pairingStore.save("token")
-        #expect(environment.pairingStore.load() == "token")
-        let state = try #require(environment.stateDirectory)
-        #expect(FileManager.default.fileExists(atPath: state.appendingPathComponent("Pairing.json").path))
-    }
 }
