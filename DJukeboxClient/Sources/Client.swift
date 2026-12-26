@@ -86,6 +86,39 @@ public class Client {
         }
     }
 
+    // Hands one /stream frame to whoever wants it.
+    @MainActor
+    static func route(_ frame: StreamFrame,
+                      monitor: AudioLevelMonitor?,
+                      fetcher: TrackFetcher?,
+                      history: HistoryFetcher?,
+                      historyWriter: ServerHistoryWriter?)
+    {
+        if frame.type == StreamFrame.connectedType {
+            // the server is back: upload what it missed
+            historyWriter?.drainPending()
+            // the push only carries the last hour; get anything older
+            history?.refresh()
+        }
+        if let levels = frame.levels {
+            monitor?.ingestRemoteLevels(levels)
+        }
+        if let queueFrame = frame.queue,
+           let fetcher, fetcher.queueType == .remote {
+            // The server's queue is only what we display in REMOTE mode;
+            // in local mode the on-device player owns the queue, so
+            // ignore server pushes.
+            fetcher.update(playingQueue: queueFrame)
+        }
+        if let positionFrame = frame.position,
+           let fetcher, fetcher.queueType == .remote {
+            fetcher.updateProgress(position: positionFrame.position, duration: positionFrame.duration)
+        }
+        if let historyFrame = frame.history {
+            history?.ingest(historyFrame)
+        }
+    }
+
     public func copy() -> Client {
         return Client(trackFetcher: self.trackFetcher,
                       historyFetcher: self.historyFetcher,
@@ -258,29 +291,11 @@ public class Client {
         let socket = ServerStreamSocket(baseURL: serverURL, token: token)
         self.streamSocket = socket
         if let socket {
-            self.streamTask = Task { @MainActor [weak monitor, weak fetcher, weak history] in
+            // the writer is weak too: the player holds it for as long as the fetcher
+            self.streamTask = Task { @MainActor [weak monitor, weak fetcher, weak history, weak historyWriter] in
                 for await frame in socket.frames {
-                    if frame.type == StreamFrame.connectedType {
-                        // the push only carries the last hour; get anything older
-                        history?.refresh()
-                    }
-                    if let levels = frame.levels {
-                        monitor?.ingestRemoteLevels(levels)
-                    }
-                    if let queueFrame = frame.queue,
-                       let fetcher, fetcher.queueType == .remote {
-                        // The server's queue is only what we display in REMOTE mode;
-                        // in local mode the on-device player owns the queue, so
-                        // ignore server pushes.
-                        fetcher.update(playingQueue: queueFrame)
-                    }
-                    if let positionFrame = frame.position,
-                       let fetcher, fetcher.queueType == .remote {
-                        fetcher.updateProgress(position: positionFrame.position, duration: positionFrame.duration)
-                    }
-                    if let historyFrame = frame.history {
-                        history?.ingest(historyFrame)
-                    }
+                    Self.route(frame, monitor: monitor, fetcher: fetcher,
+                               history: history, historyWriter: historyWriter)
                 }
             }
         }
@@ -310,8 +325,8 @@ public class Client {
             setStream(connected: true)
         }
 
-        // upload anything left over from offline use (a reconnect builds a new
-        // Client, so this covers both that and app start)
+        // upload anything left over from an earlier run or client (the stream's
+        // connected frame covers the server coming back while we run)
         historyWriter.drainPending()
 
         // (no historyFetcher.refresh() here: its init already fetched the full

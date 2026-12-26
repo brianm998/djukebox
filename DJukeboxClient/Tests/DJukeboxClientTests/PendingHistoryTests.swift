@@ -213,3 +213,95 @@ private func takeAll(_ store: LocalDatabase) -> [ServerHistoryEntry] {
     #expect(history.hasPlay(for: "played"))
     #expect(history.hasSkip(for: "skipped"))
 }
+
+// MARK: - ServerHistoryWriter
+
+// the onPosted entries of one writer
+private actor Posted {
+    private(set) var entries: [ServerHistoryEntry] = []
+    func add(_ entry: ServerHistoryEntry) { entries.append(entry) }
+}
+
+private func makeWriter(_ server: StubServer, _ store: LocalDatabase,
+                        offline: Bool = false, posted: Posted = Posted()) -> ServerHistoryWriter {
+    ServerHistoryWriter(server: server, store: store,
+                        isOffline: { offline },
+                        onPosted: { await posted.add($0) })
+}
+
+private let playDate = Date(timeIntervalSince1970: 10)
+private let skipDate = Date(timeIntervalSince1970: 20)
+
+@Test func writerOfflineStoresWithoutPosting() async throws {
+    let temp = try TempStore()
+    let store = try temp.open()
+    let server = StubServer()
+    let writer = makeWriter(server, store, offline: true)
+
+    try writer.writePlay(of: "a", at: playDate)
+    try writer.writeSkip(of: "b", at: skipDate)
+    await writer.waitUntilIdle()
+
+    #expect(server.attempts == 0)
+    #expect(takeAll(store) == [entry("a", 10), entry("b", 20, played: false)])
+}
+
+@Test func writerOnlinePostsAndReportsIt() async throws {
+    let temp = try TempStore()
+    let store = try temp.open()
+    let server = StubServer()
+    let posted = Posted()
+    let writer = makeWriter(server, store, posted: posted)
+
+    try writer.writePlay(of: "a", at: playDate)
+    await writer.waitUntilIdle()
+
+    #expect(server.posted == [entry("a", 10)])
+    #expect(await posted.entries == [entry("a", 10)])
+    #expect(store.oldestPendingHistory() == nil)
+}
+
+@Test func writerWithoutServerKeepsTheEntry() async throws {
+    let temp = try TempStore()
+    let store = try temp.open()
+    let server = StubServer()
+    server.hasServer = false
+    let writer = makeWriter(server, store)
+
+    try writer.writeSkip(of: "a", at: skipDate)
+    await writer.waitUntilIdle()
+
+    #expect(server.attempts == 0)
+    #expect(takeAll(store) == [entry("a", 20, played: false)])
+}
+
+@Test func writerDrainWhileOfflineDoesNothing() async throws {
+    let temp = try TempStore()
+    let store = try temp.open()
+    store.appendPendingHistory(entry("a", 10))
+    let server = StubServer()
+    let writer = makeWriter(server, store, offline: true)
+
+    writer.drainPending()
+    await writer.waitUntilIdle()
+
+    #expect(server.attempts == 0)
+    #expect(takeAll(store) == [entry("a", 10)])
+}
+
+@MainActor
+@Test func connectedFrameDrainsPendingHistory() async throws {
+    let temp = try TempStore()
+    let store = try temp.open()
+    store.appendPendingHistory(entry("a", 10))   // recorded during an outage
+    let server = StubServer()
+    let writer = makeWriter(server, store)
+    let connected = StreamFrame(type: StreamFrame.connectedType, levels: nil,
+                                queue: nil, position: nil, history: nil)
+
+    Client.route(connected, monitor: nil, fetcher: nil, history: nil, historyWriter: writer)
+    await writer.waitUntilIdle()
+
+    #expect(server.posted == [entry("a", 10)])
+    #expect(store.oldestPendingHistory() == nil)
+}
