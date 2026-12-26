@@ -45,6 +45,7 @@ struct RestoreStateTests {
                                               playingTrack: "a",
                                               playingTrackPosition: 12,
                                               pendingTracks: ["b", "missing-hash"]))
+        fetcher.start()
 
         #expect(fake.trackQueue == ["a", "b"])
         #expect(fake.isPaused)
@@ -61,6 +62,7 @@ struct RestoreStateTests {
                                               playingTrack: "missing-hash",
                                               playingTrackPosition: 12,
                                               pendingTracks: ["b"]))
+        fetcher.start()
 
         #expect(fake.trackQueue == ["b"])
         #expect(fake.playingTrackPosition == nil)
@@ -74,6 +76,7 @@ struct RestoreStateTests {
                                               playingQueue: .local,
                                               playingTrack: "a",
                                               pendingTracks: ["missing-hash", "c"]))
+        fetcher.start()
 
         #expect(fetcher.currentTrack?.SHA1 == "a")
         #expect(fetcher.pendingTracks.map { $0.SHA1 } == ["c"])

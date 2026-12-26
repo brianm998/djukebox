@@ -166,7 +166,7 @@ public struct RefreshQueueButton: View {
     }
 
     public var body: some View {
-        Button(action: { self.trackFetcher.refreshQueueForUser() }) {
+        Button(action: { self.trackFetcher.refreshQueue(reportingFailure: true) }) {
             Text("Refresh Q")
         }
     }
@@ -488,9 +488,9 @@ public struct TrackVolumeSheet: View {
         audition.committed = true
         saving = true
         saveFailure = nil
-        let save = trackFetcher.setVolume(decibels: decibels, scope: scope, for: track)
+        let level = decibels   // the level as tapped, not as the slider moves on
         Task {
-            let saved = await save.value
+            let saved = await trackFetcher.setVolume(decibels: level, scope: scope, for: track)
             saving = false
             if saved {
                 isPresented = false

@@ -18,6 +18,10 @@ public struct CatalogStatusView: View {
                 Text("Loading tracks…")
                   .foregroundStyle(DJTheme.textSecondary)
             }
+        case .failed where trackFetcher.useLocalContentOnly:
+            // nothing to retry: there is no local storage to read
+            Text("Couldn't load tracks.")
+              .foregroundStyle(DJTheme.textSecondary)
         case .failed:
             HStack {
                 Text("Couldn't load tracks. Retrying…")
