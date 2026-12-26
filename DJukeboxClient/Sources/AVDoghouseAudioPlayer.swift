@@ -35,8 +35,16 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         return nil
     }
 
+    // The one seek still waiting for the head item to be ready and playback to
+    // be wanted. Main thread only, like the rest of the seek state.
     var seekTime: CMTime?
-    
+    // what has been handed to AVFoundation and not answered, so that the
+    // several signals that can apply seekTime issue it only once
+    private var seekingTime: CMTime?
+    private weak var seekingItem: AVPlayerItem?
+    private(set) var seeksIssued = 0   // for tests
+    private var playingObservation: NSKeyValueObservation?
+
     // The playback point, in seconds, within the current item; nil when there is
     // none to report (no item, or one that hasn't loaded yet).
     public var playingTrackPosition: TimeInterval? {
@@ -53,12 +61,8 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
                 self.logPlayerStatus()
                 Log.i("trying to seek to \(seekTime)")
                 if isHeld { heldPosition = newValue }
-                if player.timeControlStatus == .paused {
-                    // keep the seek time around for later
-                    self.seekTime = seekTime
-                } else if let item = player.items().first {
-                    self.seek(to: seekTime, in: item)
-                }
+                self.seekTime = seekTime
+                applyPendingSeek()
             }
         }
     }
@@ -203,6 +207,10 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         super.init()
 
         player.automaticallyWaitsToMinimizeStalling = true
+        playingObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
+            guard player.timeControlStatus == .playing else { return }
+            Task { @MainActor in self?.applyPendingSeek() }
+        }
         let notifications = NotificationCenter.default.notifications(named: .AVPlayerItemDidPlayToEndTime)
         self.endOfItemTask = Task { [weak self] in
             for await note in notifications {
@@ -423,32 +431,38 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         if let skipped { forget(skipped) }
     }
 
-    // The seek belongs to `item`: once another track (or none) is at the head,
-    // the retry stops, so it can't move that track or keep a replaced player alive.
-    fileprivate func seek(to time: CMTime, in item: AVPlayerItem) {
-        guard player.items().first === item else { return }
-        self.logPlayerStatus()
-        if self.player.timeControlStatus == .playing {
-            self.player.seek(to: time) { success in
-                self.seekTime = nil
-            }
-        } else {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                self.seek(to: time, in: item)
-            }
+    // Seek the head item to seekTime, if it can be done now. Otherwise it stays
+    // pending: the item becoming ready, playback starting and resume all come
+    // back here.
+    private func applyPendingSeek() {
+        guard !isPaused, let time = seekTime,
+              let item = player.items().first, item.status == .readyToPlay,
+              !(seekingItem === item && seekingTime == time)
+        else { return }
+        Log.i("seeking to \(time)")
+        seekingItem = item
+        seekingTime = time
+        seeksIssued += 1
+        player.seek(to: time) { [weak self] success in
+            // called on whatever queue AVFoundation likes
+            DispatchQueue.main.async { self?.seekDidEnd(at: time, success: success) }
         }
     }
-    
+
+    // A seek that didn't finish stays pending, and a newer one is left alone.
+    private func seekDidEnd(at time: CMTime, success: Bool) {
+        if seekingTime == time { seekingTime = nil }
+        if success, seekTime == time { seekTime = nil }
+    }
+
     fileprivate func startPlayer() {
         Log.i()
         DispatchQueue.main.async {
+            // paused again before we got here
+            guard !self.isPaused else { return }
             self.logPlayerStatus()
             self.player.play()
-            if let seekTime = self.seekTime, let item = self.player.items().first {
-                Log.i("trying to seek to \(seekTime)")
-
-                self.seek(to: seekTime, in: item)
-            }
+            self.applyPendingSeek()
         }
     }
     
@@ -598,6 +612,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
     private func itemDidLoad(_ item: AVPlayerItem) {
         guard trackMap[item] != nil else { return }
         failuresInARow = 0
+        applyPendingSeek()
     }
 
     // A bad file is dropped and the queue moves on, else it stays the single
@@ -687,7 +702,13 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
     }
 
     public func shuffleQueue() {
-        trackQueue.shuffle()
+        // a held track is trackQueue[0] and is shown as current: it stays there,
+        // or its position would be applied to another track
+        if isHeld {
+            trackQueue[1...].shuffle()
+        } else {
+            trackQueue.shuffle()
+        }
     }
 
     // Live "audition": change the CURRENT track's gain right now (its tap picks it
