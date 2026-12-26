@@ -39,6 +39,10 @@ public struct StreamFrame: Decodable, Sendable {
 // delivered to the owner via an AsyncStream instead of four @Sendable callbacks.
 public actor ServerStreamSocket {
     private let request: URLRequest
+    // called when the server answers the upgrade with 401
+    private let onUnauthorized: (@Sendable () -> Void)?
+    // replaceable so tests can read what was logged
+    private let logWarning: @Sendable (String) -> Void
     private var task: URLSessionWebSocketTask?
     private var shouldConnect = false
 
@@ -66,7 +70,15 @@ public actor ServerStreamSocket {
 
     // Builds the ws(s):// URL from the http(s):// server URL. Fails (→ nil) when
     // there's no real host — e.g. the offline/local-only client.
-    public init?(baseURL: String, token: String) {
+    public init?(baseURL: String, token: String,
+                 onUnauthorized: (@Sendable () -> Void)? = nil) {
+        self.init(baseURL: baseURL, token: token, onUnauthorized: onUnauthorized,
+                  logWarning: { Log.w($0) })
+    }
+
+    init?(baseURL: String, token: String,
+          onUnauthorized: (@Sendable () -> Void)?,
+          logWarning: @escaping @Sendable (String) -> Void) {
         guard var comps = URLComponents(string: baseURL),
               let host = comps.host, !host.isEmpty else { return nil }
         comps.scheme = (comps.scheme == "https") ? "wss" : "ws"
@@ -76,6 +88,8 @@ public actor ServerStreamSocket {
         var req = URLRequest(url: url)
         req.setValue(token, forHTTPHeaderField: "Authorization")
         self.request = req
+        self.onUnauthorized = onUnauthorized
+        self.logWarning = logWarning
         (self.frames, self.continuation) = AsyncStream.makeStream(of: StreamFrame.self)
     }
 
@@ -183,6 +197,7 @@ public actor ServerStreamSocket {
     // chain with a plain loop over the async receive() API.
     private func readLoop(on t: URLSessionWebSocketTask) async {
         var announced = false
+        var loggedDecodeFailure = false
         while shouldConnect && task === t {
             do {
                 let message = try await t.receive()
@@ -194,13 +209,27 @@ public actor ServerStreamSocket {
                     continuation.yield(StreamFrame(type: StreamFrame.connectedType, levels: nil,
                                                    queue: nil, position: nil, history: nil))
                 }
-                if case .string(let text) = message,
-                   let data = text.data(using: .utf8),
-                   let frame = try? JSONDecoder().decode(StreamFrame.self, from: data) {
-                    continuation.yield(frame)
+                if case .string(let text) = message {
+                    do {
+                        continuation.yield(try JSONDecoder().decode(StreamFrame.self,
+                                                                    from: Data(text.utf8)))
+                    } catch {
+                        // once per connection: a wire mismatch repeats on every push
+                        if !loggedDecodeFailure {
+                            loggedDecodeFailure = true
+                            logWarning("ServerStreamSocket: can't decode a frame: \(error)")
+                        }
+                    }
                 }
             } catch {
                 guard task === t else { return }   // superseded by a newer connection
+                // the token was rejected: retrying with it can't succeed
+                if (t.response as? HTTPURLResponse)?.statusCode == 401 {
+                    Log.w("ServerStreamSocket: the server rejected this device's token")
+                    disconnect()
+                    onUnauthorized?()
+                    return
+                }
                 task = nil
                 continuation.yield(unavailableFrame)   // drop the meter to rest
                 if shouldConnect {
