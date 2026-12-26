@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import DJukeboxClient
 
@@ -125,15 +126,15 @@ struct ActionFailureTests {
     }
 
     @Test func aPollRefusedForItsTokenIsReportedOnce() async throws {
-        let (reports, report) = AsyncStream.makeStream(of: Void.self)
-        let monitor = makeMonitor(status: 401, onUnauthorized: { report.yield() })
+        let reports = OSAllocatedUnfairLock(initialState: 0)
+        let monitor = makeMonitor(status: 401,
+                                  onUnauthorized: { reports.withLock { $0 += 1 } })
         monitor.start()
+        // the suite can keep the main actor busy for seconds: wait for the first
+        await waitFor { reports.withLock { $0 } > 0 }
         // longer than the 2s poll interval, so a monitor still polling reports twice
         try await Task.sleep(for: .milliseconds(2500))
         monitor.stop()
-        report.finish()
-        var count = 0
-        for await _ in reports { count += 1 }
-        #expect(count == 1)
+        #expect(reports.withLock { $0 } == 1)
     }
 }

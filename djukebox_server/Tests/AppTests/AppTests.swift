@@ -34,11 +34,11 @@ final class AppTests: XCTestCase {
                          _ body: (any XCTApplicationTester, FakeAudioPlayer) async throws -> Void)
       async throws
     {
-        let app = try await Application.make(.testing)
+        let app = try await makeTestApp()
         do {
             let player = FakeAudioPlayer()
             audioPlayer = player
-            if let log { app.logger = log.logger }
+            if let log { app.logger = log.logger } // captures every level
             try configure(app)
             await waitForLibraryScan()
             // the tests share one pairing service, and its requests are limited
@@ -228,7 +228,7 @@ final class AppTests: XCTestCase {
         defer { for file in files { try? FileManager.default.removeItem(at: file) } }
         trackFinder.tracks = [:]
 
-        let app = try await Application.make(.testing)
+        let app = try await makeTestApp()
         libraryScanQueue.suspend()
         var held = true
         do {
@@ -385,7 +385,7 @@ final class AppTests: XCTestCase {
     // In-memory testing has no remote address, so the request is not trusted as
     // loopback and carries no token: it only succeeds if /version needs no auth.
     func testVersionEndpoint() async throws {
-        let app = try await Application.make(.testing)
+        let app = try await makeTestApp()
         try configure(app)
 
         try await app.testable().test(.GET, "version") { res async throws in
@@ -428,7 +428,7 @@ final class AppTests: XCTestCase {
         streamPingInterval = .milliseconds(200)
         defer { streamPingInterval = interval }
 
-        let app = try await Application.make(.testing)
+        let app = try await makeTestApp()
         do {
             audioPlayer = FakeAudioPlayer()
             try configure(app)
@@ -510,7 +510,7 @@ final class AppTests: XCTestCase {
     func testAnnouncesThePortFromTheServeOptions() async throws {
         let environment = Environment(name: "testing",
                                       arguments: ["Run", "serve", "-H", "127.0.0.1", "-p", "0"])
-        let app = try await Application.make(environment)
+        let app = try await makeTestApp(environment)
         let announced = NIOLockedValueBox<[Int]>([])
         do {
             audioPlayer = FakeAudioPlayer()
@@ -878,7 +878,7 @@ final class AppTests: XCTestCase {
     /// One client listens on /stream while another uploads a play made hours ago.
     /// Real TCP from 127.0.0.1, so neither needs a token.
     func testOldUploadedPlayIsPushedToStream() async throws {
-        let app = try await Application.make(.testing)
+        let app = try await makeTestApp()
         // closed before shutdown, which would otherwise wait for it
         let socket = NIOLockedValueBox<WebSocket?>(nil)
         do {
@@ -932,7 +932,7 @@ final class AppTests: XCTestCase {
     }
 
     func testServerShutdownClosesOpenStreamSockets() async throws {
-        let app = try await Application.make(.testing)
+        let app = try await makeTestApp()
         do {
             audioPlayer = FakeAudioPlayer()
             try configure(app)

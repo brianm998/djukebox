@@ -157,11 +157,6 @@ func importLegacyHistoryIfNeeded(into database: JukeboxDatabase, from directory:
 
 // configures your application
 public func configure(_ app: Application) throws {
-    Log.handlers =
-      [
-        .console: ConsoleLogHandler(at: .debug),
-      ]
-
     Log.i("\(DJukeboxVersion.serverName) server \(DJukeboxVersion.current) starting")
 
     // under launchd, fail (and let launchd retry) rather than come up with an
