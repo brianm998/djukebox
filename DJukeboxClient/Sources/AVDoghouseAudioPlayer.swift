@@ -43,10 +43,12 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
     private var playingObservation: NSKeyValueObservation?
 
     // The playback point, in seconds, within the current item; nil when there is
-    // none to report (no item, or one that hasn't loaded yet).
+    // none to report (no item, or one that hasn't loaded yet). A seek still
+    // pending is where the item will play from, so it is reported instead.
     public var playingTrackPosition: TimeInterval? {
         get {
             if isHeld { return heldPosition }
+            if let seekTime, !player.items().isEmpty { return CMTimeGetSeconds(seekTime) }
             let currentTime = player.currentTime()
             guard currentTime.isValid, currentTime.isNumeric else { return nil }
             let seconds = CMTimeGetSeconds(currentTime)

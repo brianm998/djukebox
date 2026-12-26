@@ -241,28 +241,25 @@ func trackServingRoutes(_ protected: any RoutesBuilder) throws {
         }
     }
 
-    // curl -H 'Authorization: <token>' -H 'Path: /Volumes/Temp/mp3' http://127.0.0.1:8080/discover
+    // curl -H 'Authorization: <token>' -H 'Path: /qp/mp3/new-album' http://127.0.0.1:8080/discover
     // F32: the worst offender — a full recursive directory walk (FileManager
     // enumerator), a JSON decode of every sidecar, and a DB transaction. Auth is
     // gated by AuthMiddleware ahead of this handler; the actual ingest is
     // offloaded so the event-loop thread is free while it runs.
     protected.get("discover") { req async throws -> Response in
-        var path: String?
-        for header in req.headers {
-            if header.name == "Path" {
-                path = header.value
-            }
-        }
-        guard let path else { throw Abort(.badRequest) }
+        guard let path = req.headers.first(name: "Path") else { throw Abort(.badRequest) }
 
         Log.d("finding at path \(path)")
         let report: IngestReport
         do {
             report = try await offload {
-                try jukeboxDatabase.ingest(directory: path, into: trackFinder)
+                try jukeboxDatabase.ingest(directory: path, musicDir: musicDir,
+                                           into: trackFinder)
             }
         } catch JukeboxDatabaseError.notADirectory {
             throw Abort(.notFound, reason: "not a readable directory")
+        } catch JukeboxDatabaseError.outsideMusicDirectory {
+            throw Abort(.forbidden, reason: "not in the music directory")
         }
         // nothing but failures is a failed ingest
         let failed = report.ingested == 0 && !report.failures.isEmpty
