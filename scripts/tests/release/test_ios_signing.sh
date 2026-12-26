@@ -6,8 +6,12 @@ set -euo pipefail
 cd "$(dirname "$0")/../../.."
 
 ruby <<'RUBY'
+# encoding: utf-8
 require "./scripts/tests/release/lib"
 require "digest"
+
+# release_darwin.sh prints UTF-8; under LANG=C its output would be read as US-ASCII.
+Encoding.default_external = Encoding::UTF_8
 
 TEAM = "G3L75S65V9"
 APP = "com.brianm998.djukebox.mac"
