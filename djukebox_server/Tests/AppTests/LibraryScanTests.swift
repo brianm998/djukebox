@@ -110,6 +110,47 @@ final class LibraryScanTests: XCTestCase {
         XCTAssertNil(scannedDuration(database, of: "none"))
     }
 
+    func testSidecarNamingAFileOutsideItsDirectoryIsRefused() throws {
+        let database = try JukeboxDatabase(path: root.appendingPathComponent("db.sqlite").path)
+        let sub = music.appendingPathComponent("sub")
+        try write("ok", in: sub, sha1: "ok", title: "OK")
+        try Data().write(to: music.appendingPathComponent("x.mp3"))
+        let sidecar = ["Artist": "Queen", "Band": "Queen", "Filename": "../x.mp3", "SHA1": "bad"]
+        try JSONEncoder().encode(sidecar).write(to: sub.appendingPathComponent("bad.json"))
+
+        let finder = TrackFinder()
+        let report = try database.ingest(directory: sub.path, musicDir: music.path, into: finder)
+        XCTAssertEqual(report.ingested, 1)
+        XCTAssertEqual(report.failures.count, 1)
+        XCTAssertTrue(report.failures.first?.contains("bad.json") ?? false, "\(report.failures)")
+        XCTAssertEqual(Set(finder.tracks.keys), ["ok"])
+
+        // a scan refuses it too, and it is no disk error: what is gone is flagged
+        XCTAssertEqual(scan(database), ["ok"])
+        try FileManager.default.removeItem(at: sub.appendingPathComponent("ok.json"))
+        try write("top", in: music, sha1: "top", title: "Top")
+        XCTAssertEqual(scan(database), ["top"])
+    }
+
+    func testIngestStoresTheSamePathsAsAScan() throws {
+        let database = try JukeboxDatabase(path: root.appendingPathComponent("db.sqlite").path)
+        try write("deep", in: music.appendingPathComponent("sub"), sha1: "deep", title: "Deep")
+        XCTAssertEqual(scan(database), ["deep"])
+
+        let link = root.appendingPathComponent("link")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: music)
+        let finder = TrackFinder()
+        database.reconcile(musicDir: music.path, into: finder)
+        for directory in [link.path + "/sub", music.path + "/sub/../sub", music.path] {
+            let report = try database.ingest(directory: directory, musicDir: music.path,
+                                             into: finder)
+            XCTAssertEqual(report.ingested, 1, directory)
+        }
+        XCTAssertEqual(finder.tracks["deep"]?.1.count, 1)
+        try database.loadStoredCatalog(into: finder)
+        XCTAssertEqual(finder.tracks["deep"]?.1.count, 1)
+    }
+
     func testSidecarWithoutTitleIsListedUnderItsFileName() throws {
         let database = try JukeboxDatabase(path: root.appendingPathComponent("db.sqlite").path)
         try write("12 Spam", in: music, sha1: "spam", title: nil)
