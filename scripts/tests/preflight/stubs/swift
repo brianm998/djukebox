@@ -1,0 +1,2 @@
+#!/bin/bash
+echo "swift $*" >> "$STUB_LOG"

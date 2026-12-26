@@ -81,9 +81,10 @@ min_tests = 1
 # errors in either go red before landing. The builds run before the tests, all joined with `&&`, so a
 # non-zero xcodebuild exit fails the suite, and both apps are built before any test can fail. Each
 # app's derived data is in the checkout's own .build (dd-mac, dd-ios), so runs in different checkouts on one node do not share an Xcode build database.
+# The preflight goes first: a node whose Xcode lacks the iOS platform reports swift-client-MISSING.
 [suite.swift-client]
 level = "fast"
-command = '''(cd mac_client/DJukeboxMac && xcodebuild build -project DJukeboxMac.xcodeproj -scheme DJukebox -destination 'platform=macOS' -derivedDataPath ../../.build/dd-mac CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO -quiet 2>&1) && (cd ios_client/DJukeboxiOS && xcodebuild build -project DJukeboxiOS.xcodeproj -scheme DJukeboxiOS -destination 'generic/platform=iOS Simulator' -derivedDataPath ../../.build/dd-ios CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO -quiet 2>&1) && swift test --package-path DJukeboxClient 2>&1'''
+command = '''bash scripts/preflight-ios-simulator.sh 2>&1 && (cd mac_client/DJukeboxMac && xcodebuild build -project DJukeboxMac.xcodeproj -scheme DJukebox -destination 'platform=macOS' -derivedDataPath ../../.build/dd-mac CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO -quiet 2>&1) && (cd ios_client/DJukeboxiOS && xcodebuild build -project DJukeboxiOS.xcodeproj -scheme DJukeboxiOS -destination 'generic/platform=iOS Simulator' -derivedDataPath ../../.build/dd-ios CODE_SIGN_IDENTITY="" CODE_SIGNING_REQUIRED=NO CODE_SIGNING_ALLOWED=NO -quiet 2>&1) && swift test --package-path DJukeboxClient 2>&1'''
 # Runs only the named tests: a diagnostic (`run_check` with `suite`), a `tests` check scoped by name,
 # and the second run of a failed test. It leaves out the app builds, which is why they come first in
 # `command`: a test that passes here ran only after both apps had built. `--filter` takes one pattern
@@ -101,8 +102,8 @@ pass_regex = "^test (.+) \\.\\.\\. ok$"
 fail_regex = "^test (.+) \\.\\.\\. FAILED$"
 min_tests = 1
 
-# release_darwin.sh, release.yml, version.sh and check-warnings.sh, with Apple's tools stubbed
-# (needs macOS, no credentials).
+# release_darwin.sh, release.yml, version.sh, check-warnings.sh and the swift-client preflight,
+# with Apple's tools stubbed (needs macOS, no credentials).
 [suite.release-scripts]
 level = "fast"
 command = "bash scripts/tests/run.sh 2>&1"
