@@ -1,5 +1,24 @@
 @testable import App
+import DJukeboxCommon
 import Foundation
+import Vapor
+
+/// An app that logs only errors, unless DJUKEBOX_LOG_LEVEL asks for more or less.
+func makeTestApp(_ environment: Environment = .testing) async throws -> Application {
+    let app = try await Application.make(environment)
+    if ProcessInfo.processInfo.environment[Log.levelVariable] == nil {
+        app.logger.logLevel = .error
+    } else {
+        switch Log.consoleLevel() {
+        case .debug: app.logger.logLevel = .debug
+        case .info: app.logger.logLevel = .info
+        case .warn: app.logger.logLevel = .warning
+        case .error: app.logger.logLevel = .error
+        case nil: app.logger.logLevel = .critical
+        }
+    }
+    return app
+}
 
 /// Points the server's database, music and history paths at a temporary
 /// directory holding a few fixture tracks.

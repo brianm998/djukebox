@@ -104,14 +104,49 @@ public class Log {
             .file   : FileLogHandler(at: .debug),
           ]
 
-        If handlers are not set elsewhere, the following will then apply:
+        If handlers are not set elsewhere, consoleHandlers() applies: the console
+        at the level named by DJUKEBOX_LOG_LEVEL (debug, info, warn, error or off),
+        else at .debug, except in a test run, where it is off.
      */
     // nonisolated(unsafe): handlers are configured once at app/server startup
     // (before any logging happens) and only read afterwards.
-    nonisolated(unsafe) public static var handlers: [Log.Output: LogHandler] =
-      [
-        .console: ConsoleLogHandler(at: .debug),
-      ]
+    nonisolated(unsafe) public static var handlers: [Log.Output: LogHandler] = consoleHandlers()
+
+    public static let levelVariable = "DJUKEBOX_LOG_LEVEL"
+
+    public static func consoleHandlers(
+      environment: [String: String] = ProcessInfo.processInfo.environment,
+      isTestRun: Bool = Log.isTestRun()) -> [Log.Output: LogHandler]
+    {
+        guard let level = consoleLevel(environment: environment, isTestRun: isTestRun)
+        else { return [:] }
+        return [.console: ConsoleLogHandler(at: level)]
+    }
+
+    /// The console level, nil meaning off. An unrecognised value of
+    /// DJUKEBOX_LOG_LEVEL counts as unset.
+    public static func consoleLevel(
+      environment: [String: String] = ProcessInfo.processInfo.environment,
+      isTestRun: Bool = Log.isTestRun()) -> Level?
+    {
+        if let value = environment[levelVariable]?.lowercased() {
+            if value == "off" { return nil }
+            if let level = Level(rawValue: value) { return level }
+        }
+        return isTestRun ? nil : .debug
+    }
+
+    /// Whether this process is running tests: under Xcode, or as one of the
+    /// runners `swift test` starts (XCTest and Swift Testing).
+    public static func isTestRun(
+      environment: [String: String] = ProcessInfo.processInfo.environment,
+      processName: String = ProcessInfo.processInfo.processName) -> Bool
+    {
+        environment["XCTestConfigurationFilePath"] != nil
+          || processName == "xctest"
+          || processName == "swiftpm-testing-helper"
+          || processName.hasSuffix(".xctest")
+    }
 
     public enum Output: Sendable {
         case console

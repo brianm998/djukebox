@@ -240,7 +240,7 @@ final class LiveActivityPushTests: XCTestCase {
             "DJUKEBOX_APNS_KEY_FILE": keyFile,
             "DJUKEBOX_APNS_KEY_ID": "K",
             "DJUKEBOX_APNS_TEAM_ID": "T"]))
-        let app = try await Application.make(.testing)
+        let app = try await makeTestApp()
         do {
             let sender = try APNSLiveActivitySender.install(on: app, settings: settings)
             await sender.registration.value
