@@ -202,4 +202,45 @@ private struct Rig {
         try rig.renderUntilPlayed(2)
         #expect(rig.history.plays == ["a", "b"])
     }
+
+    @Test func skippingByHashSkipsOnlyThePlayingTrack() throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        rig.player.play(sha1Hashes: ["a", "b", "c"])
+
+        #expect(!rig.player.skip(sha1Hash: "b"))
+        #expect(!rig.player.stopPlaying(sha1Hash: "b", atIndex: -1))
+        #expect(rig.player.playingTrack?.SHA1 == "a")
+        #expect(rig.player.trackQueue == ["b", "c"])
+
+        #expect(rig.player.skip(sha1Hash: "a"))
+        #expect(rig.player.playingTrack?.SHA1 == "b")
+        #expect(rig.player.trackQueue == ["c"])
+    }
+
+    @Test func removingAtAStaleIndexDoesNothing() throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        rig.player.play(sha1Hashes: ["a", "b", "c"])
+        rig.settle()
+
+        #expect(!rig.player.stopPlaying(sha1Hash: "c", atIndex: 0))
+        #expect(!rig.player.stopPlaying(sha1Hash: "c", atIndex: 2))
+        #expect(rig.player.trackQueue == ["b", "c"])
+        #expect(rig.player.stopPlaying(sha1Hash: "c", atIndex: 1))
+        #expect(rig.player.trackQueue == ["b"])
+    }
+
+    // with no output, clients show the queue head as the current track
+    @Test func skippingWithNothingPlayingDropsTheNamedHead() throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        rig.failEngineStarts(true)
+        rig.player.play(sha1Hashes: ["a", "b"])
+        rig.settle()
+
+        #expect(!rig.player.skip(sha1Hash: "b"))
+        #expect(rig.player.skip(sha1Hash: "a"))
+        #expect(rig.player.trackQueue == ["b"])
+    }
 }

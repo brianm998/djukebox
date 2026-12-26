@@ -382,43 +382,36 @@ func playerRoutes(_ protected: any RoutesBuilder) throws {
     }
 
     // XXX this endpoint can likely go away, replaced by the one below
-    // Stop playing the currently playing song, referenced by sha1
+    // Stop playing the currently playing song, referenced by sha1; 404 if it
+    // isn't the one playing
     // curl -H Authorization:<token> localhost:8080/stop/8ba165d9fe8f1050687dfa0f34ab42df6a29e72c
     protected.get("stop", ":sha1") { req -> Response in
         let authControl = AuthController(pairing: pairingService, trackFinder: trackFinder)
-        return try authControl.track(from: req) { track, _ in
-            if let playingTrack = audioPlayer.playingTrack,
-               playingTrack.SHA1 == track.SHA1
-            {
-                Log.d("skip")
-                audioPlayer.skip()
-                return Response(status: .ok)
-            } else {
-                return Response(status: .notFound)
-            }
+        let hash = try authControl.track(from: req) { track, _ in track.SHA1 }
+        // waits for the player's queue
+        guard try await offload({ audioPlayer.skip(sha1Hash: hash) }) else {
+            throw Abort(.notFound, reason: "not the playing track")
         }
+        return Response(status: .ok)
     }
 
-    // Stop playing a particular track at in index
+    // Stop playing a particular track at an index; -1 is the playing track.
+    // 404 if that isn't the one playing, 400 if the index no longer holds it.
     // curl -H Authorization:<token> localhost:8080/stop/8ba165d9fe8f1050687dfa0f34ab42df6a29e72c/3
     protected.get("stop", ":sha1", ":index") { req -> Response in
         Log.d("stop at index")
         let authControl = AuthController(pairing: pairingService, trackFinder: trackFinder)
-        return try authControl.track(from: req) { track, _ in
-            if let indexStr = req.parameters.get("index"),
-               let index = Int(indexStr)
-            {
-                Log.d("index \(index)")
-                if index == -1 {
-                    audioPlayer.skip()
-                } else {
-                    audioPlayer.stopPlaying(sha1Hash: track.SHA1, atIndex: index)
-                }
-                return Response(status: .ok)
-            } else {
-                return Response(status: .badRequest)
-            }
+        let hash = try authControl.track(from: req) { track, _ in track.SHA1 }
+        guard let index = req.parameters.get("index").flatMap({ Int($0) }) else {
+            throw Abort(.badRequest)
         }
+        Log.d("index \(index)")
+        // index -1 waits for the player's queue
+        guard try await offload({ audioPlayer.stopPlaying(sha1Hash: hash, atIndex: index) }) else {
+            if index == -1 { throw Abort(.notFound, reason: "not the playing track") }
+            throw Abort(.badRequest, reason: "the queue has changed")
+        }
+        return Response(status: .ok)
     }
 
     protected.get("move", ":sha1", ":start", ":destination") { req -> PlayingQueue in

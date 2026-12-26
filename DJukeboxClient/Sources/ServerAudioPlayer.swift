@@ -48,7 +48,12 @@ public class ServerAudioPlayer: ServerConnection, AsyncAudioPlayerType, @uncheck
     public func stopPlayingTrack(withHash hash: String,
                           atIndex index: Int) async throws -> Bool
     {
-        try await self.request(path: "stop/\(hash)/\(index)")
+        do {
+            try await self.request(path: "stop/\(hash)/\(index)")
+        } catch ServerConnectionError.badStatus(let status, _) where status == 404 || status == 400 {
+            // the server's queue moved on first: the track is already gone
+            return false
+        }
         return true
     }
 

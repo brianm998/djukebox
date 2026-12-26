@@ -35,8 +35,15 @@ public protocol AudioPlayerType {
     // Queue several tracks, in order. A player that is used from several threads
     // must add them in one step; the default below adds them one at a time.
     func play(sha1Hashes: [String])
-    func stopPlaying(sha1Hash: String, atIndex index: Int)
+    // Stop, or remove, the track at `index` (-1: the playing one), only if it is
+    // still `sha1Hash`. False if nothing was done.
+    @discardableResult
+    func stopPlaying(sha1Hash: String, atIndex index: Int) -> Bool
     func skip()
+    // Skip the playing track only if it is `sha1Hash`, so a caller that is
+    // behind can't skip the track that followed. False if nothing was done.
+    @discardableResult
+    func skip(sha1Hash: String) -> Bool
     func pause()
     func resume()
     func clearQueue()
