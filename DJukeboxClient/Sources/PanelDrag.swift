@@ -40,9 +40,9 @@ private struct RowDrag: ViewModifier {
     func body(content: Content) -> some View {
         content.simultaneousGesture(
             DragGesture(minimumDistance: 6, coordinateSpace: .global)
-                .onChanged { _ in
+                .onChanged { drag in
                     guard let session = controller?.dragSession else { return }
-                    if !session.isDragging { session.beginCreate(panel: makePanel()) }
+                    session.begin(from: drag.startLocation) { .create(panel: makePanel()) }
                     session.update(screenPoint: NSEvent.mouseLocation)
                 }
                 .onEnded { _ in
