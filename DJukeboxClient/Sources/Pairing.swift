@@ -281,6 +281,7 @@ public class PairingMonitor: ObservableObject {
 
     private let serverURL: String
     private let authHeaderValue: String
+    private let server: ServerType
     private var pollTask: Task<Void, Never>?
     // replaceable so tests can answer without sockets
     var session = URLSession.shared
@@ -289,6 +290,7 @@ public class PairingMonitor: ObservableObject {
     private var ignoredIds: Set<String> = []
 
     public init(server: ServerType) {
+        self.server = server
         self.serverURL = server.url
         self.authHeaderValue = server.authHeaderValue
     }
@@ -361,7 +363,16 @@ public class PairingMonitor: ObservableObject {
         request.timeoutInterval = 10
         Task { @MainActor in
             guard let (data, response) = try? await session.data(for: request),
-                  let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
+                  let http = response as? HTTPURLResponse else { return }
+            if http.statusCode == 401 {
+                // only while polling: a second answer in flight must not report again
+                if self.pollTask != nil {
+                    self.stop()
+                    self.server.reportUnauthorized()
+                }
+                return
+            }
+            guard (200..<300).contains(http.statusCode),
                   let decoded = try? JSONDecoder().decode([PendingPairRequest].self, from: data) else { return }
             // forget ignores for requests the server no longer lists
             let liveIds = Set(decoded.map { $0.requestId })
