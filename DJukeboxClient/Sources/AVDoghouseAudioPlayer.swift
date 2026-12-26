@@ -3,9 +3,6 @@ import AVFoundation
 import Dispatch
 import os
 import DJukeboxCommon
-#if os(iOS)
-import UIKit
-#endif
 
 // this class uses AVQueuePlayer to play remote audio urls locally, keeping it in a doghouse.
 
@@ -80,6 +77,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
             resumeWhenReachable = false
             if isPaused {
                 player.pause()
+                closeAdvanceHold()   // nothing is about to play
             } else {
                 startPlayer()
             }
@@ -126,6 +124,10 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
     let trackFinder: TrackCatalog
 
     let historyWriter: HistoryWriterType
+
+    // Open from the end of one track until the next one is playing, or there
+    // is nothing left to wait for.
+    private let advanceHold: AdvanceHold
 
     // One PlaybackGain per AVPlayerItem (each drives its own MTAudioProcessingTap),
     // so a track's boost can never bleed into the next during the queue handoff.
@@ -195,8 +197,10 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
                 savedGainForHash: (@Sendable (String) async -> Double)? = nil,
                 levelMeter: AudioLevelMeter = AudioLevelMeter(),
                 serverIsReachable: (@Sendable () async -> Bool)? = nil,
-                retryDelay: Duration = .seconds(1))
+                retryDelay: Duration = .seconds(1),
+                backgroundTasks: BackgroundTaskProviding = SystemBackgroundTasks())
     {
+        self.advanceHold = AdvanceHold(tasks: backgroundTasks)
         self.serverIsReachable = serverIsReachable
         self.retryDelay = retryDelay
         self.trackFinder = trackFinder
@@ -209,7 +213,10 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         player.automaticallyWaitsToMinimizeStalling = true
         playingObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
             guard player.timeControlStatus == .playing else { return }
-            Task { @MainActor in self?.applyPendingSeek() }
+            Task { @MainActor in
+                self?.closeAdvanceHoldIfPlaying()
+                self?.applyPendingSeek()
+            }
         }
         let notifications = NotificationCenter.default.notifications(named: .AVPlayerItemDidPlayToEndTime)
         self.endOfItemTask = Task { [weak self] in
@@ -263,6 +270,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         releaseHold()
         failuresInARow = 0
         automaticRetries = 0
+        closeAdvanceHold()
     }
 
     // Both indexes must be inside the queue. The caller's list can be stale (the
@@ -304,6 +312,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
             if dropped { trackQueue.removeFirst() }
             seekTime = nil
             serviceQueue()   // starts the new item unless paused
+            if player.items().isEmpty { closeAdvanceHold() }
             return dropped
         }
         guard playingTrack?.SHA1 == sha1Hash else { return false }
@@ -436,6 +445,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         serviceQueue()
         player.advanceToNextItem()
         if let skipped { forget(skipped) }
+        if player.items().isEmpty { closeAdvanceHold() }
     }
 
     // Seek the head item to seekTime, if it can be done now. Otherwise it stays
@@ -470,6 +480,27 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
             self.logPlayerStatus()
             self.player.play()
             self.applyPendingSeek()
+            // no status change is reported if the player never stopped "playing"
+            MainActor.assumeIsolated { self.closeAdvanceHoldIfPlaying() }
+        }
+    }
+
+    // .playing alone could be left over from the previous item
+    private func closeAdvanceHoldIfPlaying() {
+        guard player.timeControlStatus == .playing,
+              player.currentItem?.status == .readyToPlay
+        else { return }
+        closeAdvanceHold()
+    }
+
+    // Callers are on the main thread already, like the rest of this player's
+    // state changes; the hop is for any that isn't.
+    private func closeAdvanceHold() {
+        let hold = advanceHold
+        if Thread.isMainThread {
+            MainActor.assumeIsolated { hold.close() }
+        } else {
+            DispatchQueue.main.async { hold.close() }
         }
     }
     
@@ -545,64 +576,62 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
     private func playerDidFinishPlaying(note: Notification) async {
         let finishedBox = UncheckedSendableBox(note.object as? AVPlayerItem)
         await MainActor.run {
-            Log.d("playerDidFinishPlaying")
+            self.advance(after: finishedBox.value)
+        }
+    }
 
-            // Keep the app alive until the next track is inserted and playing:
-            // once audio stops, iOS may suspend a background app.
-            #if os(iOS)
-            var backgroundTask = UIBackgroundTaskIdentifier.invalid
-            backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "DJukeboxAdvanceTrack") {
-                UIApplication.shared.endBackgroundTask(backgroundTask)
-                backgroundTask = .invalid
-            }
-            defer {
-                if backgroundTask != .invalid {
-                    UIApplication.shared.endBackgroundTask(backgroundTask)
-                }
-            }
-            #endif
+    @MainActor
+    func advance(after finished: AVPlayerItem?) {
+        Log.d("playerDidFinishPlaying")
 
-            // resolve the played track from the finished item itself (we drop it
-            // from trackMap just below, and playingTrack can't be trusted here).
-            // Other players' items post here too, and theirs must not advance
-            // this queue: it may be held, or waiting to hear that its own item
-            // failed.
-            guard let finished = finishedBox.value,
-                  let hash = self.trackMap[finished]
-            else { return }
-            self.forgetFailures()
-            do {
-                try self.historyWriter.writePlay(of: hash, at: Date())
-            } catch {
-                Log.d("coudn't write history: \(error)")
-            }
+        // resolve the played track from the finished item itself (we drop it
+        // from trackMap just below, and playingTrack can't be trusted here).
+        // Other players' items post here too, and theirs must not advance
+        // this queue: it may be held, or waiting to hear that its own item
+        // failed.
+        guard let finished,
+              let hash = self.trackMap[finished]
+        else { return }
+        advanceHold.open()
+        self.forgetFailures()
+        do {
+            try self.historyWriter.writePlay(of: hash, at: Date())
+        } catch {
+            Log.d("coudn't write history: \(error)")
+        }
 
-            // Drop the finished item ourselves. An AVQueuePlayer only removes an
-            // item when it ADVANCES to a following one, but the doghouse only ever
-            // holds a SINGLE item — so a finished track just stays as currentItem
-            // (parked at its end) and items() never empties on its own. That made
-            // the isEmpty guard below never fire, so the queue never auto-advanced
-            // and local/offline playback stopped dead after one track. Its gain tap
-            // is torn down with it and nothing looks up a played item again.
-            self.player.remove(finished)
-            self.forget(finished)
+        // Drop the finished item ourselves. An AVQueuePlayer only removes an
+        // item when it ADVANCES to a following one, but the doghouse only ever
+        // holds a SINGLE item — so a finished track just stays as currentItem
+        // (parked at its end) and items() never empties on its own. That made
+        // the isEmpty guard below never fire, so the queue never auto-advanced
+        // and local/offline playback stopped dead after one track. Its gain tap
+        // is torn down with it and nothing looks up a played item again.
+        self.player.remove(finished)
+        self.forget(finished)
 
-            // Now refill from the doghouse queue — unless a play() already slipped
-            // an item in during the finish-to-hop gap (then it's already playing
-            // the right thing and a second insert would break the one-item
-            // invariant for good).
-            if self.player.items().isEmpty {
-                self.seekTime = nil   // it was meant for the track that just ended
-                self.serviceQueue()
-                // A track just played to its end, so keep playing the next one.
-                // serviceQueue() enqueues it, but play()'s `if !isPaused` gate can
-                // leave it sitting silently at position NaN (auto-advance, unlike a
-                // user tap, never calls resume()). Setting isPaused fires
-                // startPlayer() via its didSet and keeps play/pause state correct.
-                if !self.player.items().isEmpty {
-                    self.isPaused = false
-                }
+        // Now refill from the doghouse queue — unless a play() already slipped
+        // an item in during the finish-to-hop gap (then it's already playing
+        // the right thing and a second insert would break the one-item
+        // invariant for good).
+        if self.player.items().isEmpty {
+            self.seekTime = nil   // it was meant for the track that just ended
+            self.serviceQueue()
+            // A track just played to its end, so keep playing the next one.
+            // serviceQueue() enqueues it, but play()'s `if !isPaused` gate can
+            // leave it sitting silently at position NaN (auto-advance, unlike a
+            // user tap, never calls resume()). Setting isPaused fires
+            // startPlayer() via its didSet and keeps play/pause state correct.
+            if !self.player.items().isEmpty {
+                self.isPaused = false
             }
+        }
+
+        // Otherwise it stays open until the next track is playing.
+        if player.items().isEmpty || isPaused {
+            closeAdvanceHold()
+        } else {
+            closeAdvanceHoldIfPlaying()
         }
     }
 
@@ -619,6 +648,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
     private func itemDidLoad(_ item: AVPlayerItem) {
         guard trackMap[item] != nil else { return }
         failuresInARow = 0
+        MainActor.assumeIsolated { closeAdvanceHoldIfPlaying() }
         applyPendingSeek()
     }
 
@@ -657,7 +687,9 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
             return
         }
         serviceQueue()
-        if !player.items().isEmpty && !isPaused {
+        if player.items().isEmpty {
+            closeAdvanceHold()
+        } else if !isPaused {
             startPlayer()
         }
     }
