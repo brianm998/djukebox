@@ -147,6 +147,23 @@ struct RedrawTests {
         #expect(fetcher.albums(forArtist: "Nobody").isEmpty)
     }
 
+    @Test func searchFindsShortQueries() {
+        let fetcher = makeFetcher(tracks: [makeTrack("U2 song"), makeTrack("Yes song")])
+        #expect(fetcher.search(for: "u2").map(\.SHA1) == ["U2 song"])
+        #expect(fetcher.search(for: "yes").map(\.SHA1) == ["Yes song"])
+        #expect(fetcher.search(for: " u2 ").map(\.SHA1) == ["U2 song"])
+        for query in ["", "u", " u ", "   "] {
+            #expect(fetcher.search(for: query).isEmpty)
+        }
+    }
+
+    @Test func anEmptySearchListSaysWhy() {
+        #expect(SearchMessage(query: "", hasResults: false) == .tooShort)
+        #expect(SearchMessage(query: " u ", hasResults: false) == .tooShort)
+        #expect(SearchMessage(query: " zz ", hasResults: false) == .noMatches("zz"))
+        #expect(SearchMessage(query: "u2", hasResults: true) == nil)
+    }
+
     // a fetcher playing "a" on device, saving to a temporary file
     private func playing() throws -> (TrackFetcher, FakeAudioPlayer, URL) {
         let dir = FileManager.default.temporaryDirectory

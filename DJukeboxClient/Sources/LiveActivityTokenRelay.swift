@@ -36,7 +36,9 @@ final class LiveActivityTokenRelay {
     }
 
     // The browser connected to a server (or lost it): send every token again.
+    // Repeats for the same server object are ignored; its retries are still running.
     func serverChanged(_ server: (any LiveActivityTokenServing)?) async {
+        guard server !== self.server else { return }
         self.server = server
         cancelRetries()
         for id in pendingRemovals.sorted() where pendingRemovals.contains(id) { await unregister(id) }
@@ -50,10 +52,13 @@ final class LiveActivityTokenRelay {
         guard local != isLocal else { return }
         isLocal = local
         cancelRetries()
-        if local {
-            for id in tokens.keys.sorted() { await unregister(id) }
-        } else {
-            for id in tokens.keys.sorted() { await register(id) }
+        // An ended activity has no token, only a removal still to be confirmed.
+        for id in Set(tokens.keys).union(pendingRemovals).sorted() {
+            if !isLocal && tokens[id] != nil {
+                await register(id)
+            } else if tokens[id] != nil || pendingRemovals.contains(id) {
+                await unregister(id)
+            }
         }
     }
 

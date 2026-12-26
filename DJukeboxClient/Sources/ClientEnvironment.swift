@@ -7,7 +7,7 @@ import DJukeboxCommon
 public struct ClientEnvironment: @unchecked Sendable {   // UserDefaults is thread-safe
     // downloaded tracks and their database live under this; nil keeps them off the disk
     let libraryDirectory: URL?
-    // RuntimeState, pairing token and panel layout
+    // RuntimeState and panel layout
     let stateDirectory: URL?
     let defaults: UserDefaults
     var session: URLSession
@@ -18,13 +18,15 @@ public struct ClientEnvironment: @unchecked Sendable {   // UserDefaults is thre
          stateDirectory: URL?,
          defaults: UserDefaults,
          session: URLSession,
-         downloads: TrackDownloads)
+         downloads: TrackDownloads,
+         tokenStorage: any TokenStorage)
     {
         self.libraryDirectory = libraryDirectory
         self.stateDirectory = stateDirectory
         self.defaults = defaults
         self.session = session
-        self.pairingStore = PairingStore(url: Self.file("Pairing", in: stateDirectory))
+        self.pairingStore = PairingStore(storage: tokenStorage,
+                                         legacyFile: Self.file("Pairing", in: stateDirectory))
         self.downloads = downloads
     }
 
@@ -37,7 +39,8 @@ public struct ClientEnvironment: @unchecked Sendable {   // UserDefaults is thre
                                  stateDirectory: library?.appendingPathComponent("State", isDirectory: true),
                                  defaults: .standard,
                                  session: .shared,
-                                 downloads: .shared)
+                                 downloads: .shared,
+                                 tokenStorage: KeychainTokenStorage())
     }
 
     static var isRunningTests: Bool {

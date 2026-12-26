@@ -78,12 +78,11 @@ public struct AudioTrack: Content, AudioTrackType {
     }
 
     private func sanitizeDuration() -> String? {
-        if let duration = self.Duration,
-           let index = duration.firstIndex(of: "(")
-        {
-            return String(duration[..<index])
-        }
-        return nil
+        // "0:07:11 (approx)" or plain "0:07:11"
+        guard let duration = self.Duration else { return nil }
+        let clock = duration.prefix { $0 != "(" }
+          .trimmingCharacters(in: .whitespacesAndNewlines)
+        return clock.isEmpty ? nil : clock
     }
     
     public var sanitized: AudioTrack {
@@ -242,28 +241,25 @@ func trackServingRoutes(_ protected: any RoutesBuilder) throws {
         }
     }
 
-    // curl -H 'Authorization: <token>' -H 'Path: /Volumes/Temp/mp3' http://127.0.0.1:8080/discover
+    // curl -H 'Authorization: <token>' -H 'Path: /qp/mp3/new-album' http://127.0.0.1:8080/discover
     // F32: the worst offender — a full recursive directory walk (FileManager
     // enumerator), a JSON decode of every sidecar, and a DB transaction. Auth is
     // gated by AuthMiddleware ahead of this handler; the actual ingest is
     // offloaded so the event-loop thread is free while it runs.
     protected.get("discover") { req async throws -> Response in
-        var path: String?
-        for header in req.headers {
-            if header.name == "Path" {
-                path = header.value
-            }
-        }
-        guard let path else { throw Abort(.badRequest) }
+        guard let path = req.headers.first(name: "Path") else { throw Abort(.badRequest) }
 
         Log.d("finding at path \(path)")
         let report: IngestReport
         do {
             report = try await offload {
-                try jukeboxDatabase.ingest(directory: path, into: trackFinder)
+                try jukeboxDatabase.ingest(directory: path, musicDir: musicDir,
+                                           into: trackFinder)
             }
         } catch JukeboxDatabaseError.notADirectory {
             throw Abort(.notFound, reason: "not a readable directory")
+        } catch JukeboxDatabaseError.outsideMusicDirectory {
+            throw Abort(.forbidden, reason: "not in the music directory")
         }
         // nothing but failures is a failed ingest
         let failed = report.ingested == 0 && !report.failures.isEmpty
@@ -383,43 +379,36 @@ func playerRoutes(_ protected: any RoutesBuilder) throws {
     }
 
     // XXX this endpoint can likely go away, replaced by the one below
-    // Stop playing the currently playing song, referenced by sha1
+    // Stop playing the currently playing song, referenced by sha1; 404 if it
+    // isn't the one playing
     // curl -H Authorization:<token> localhost:8080/stop/8ba165d9fe8f1050687dfa0f34ab42df6a29e72c
     protected.get("stop", ":sha1") { req -> Response in
         let authControl = AuthController(pairing: pairingService, trackFinder: trackFinder)
-        return try authControl.track(from: req) { track, _ in
-            if let playingTrack = audioPlayer.playingTrack,
-               playingTrack.SHA1 == track.SHA1
-            {
-                Log.d("skip")
-                audioPlayer.skip()
-                return Response(status: .ok)
-            } else {
-                return Response(status: .notFound)
-            }
+        let hash = try authControl.track(from: req) { track, _ in track.SHA1 }
+        // waits for the player's queue
+        guard try await offload({ audioPlayer.skip(sha1Hash: hash) }) else {
+            throw Abort(.notFound, reason: "not the playing track")
         }
+        return Response(status: .ok)
     }
 
-    // Stop playing a particular track at in index
+    // Stop playing a particular track at an index; -1 is the playing track.
+    // 404 if that isn't the one playing, 400 if the index no longer holds it.
     // curl -H Authorization:<token> localhost:8080/stop/8ba165d9fe8f1050687dfa0f34ab42df6a29e72c/3
     protected.get("stop", ":sha1", ":index") { req -> Response in
         Log.d("stop at index")
         let authControl = AuthController(pairing: pairingService, trackFinder: trackFinder)
-        return try authControl.track(from: req) { track, _ in
-            if let indexStr = req.parameters.get("index"),
-               let index = Int(indexStr)
-            {
-                Log.d("index \(index)")
-                if index == -1 {
-                    audioPlayer.skip()
-                } else {
-                    audioPlayer.stopPlaying(sha1Hash: track.SHA1, atIndex: index)
-                }
-                return Response(status: .ok)
-            } else {
-                return Response(status: .badRequest)
-            }
+        let hash = try authControl.track(from: req) { track, _ in track.SHA1 }
+        guard let index = req.parameters.get("index").flatMap({ Int($0) }) else {
+            throw Abort(.badRequest)
         }
+        Log.d("index \(index)")
+        // index -1 waits for the player's queue
+        guard try await offload({ audioPlayer.stopPlaying(sha1Hash: hash, atIndex: index) }) else {
+            if index == -1 { throw Abort(.notFound, reason: "not the playing track") }
+            throw Abort(.badRequest, reason: "the queue has changed")
+        }
+        return Response(status: .ok)
     }
 
     protected.get("move", ":sha1", ":start", ":destination") { req -> PlayingQueue in
@@ -629,6 +618,16 @@ private let volumeDecibelLimit = 24.0
 // the master knob only attenuates: 0 dB = full volume, down to this many dB of cut.
 private let masterReductionLimit = 30.0
 
+// Runs a volume write off the event loop, answering 400 when the request's
+// scope or the fields it needs are wrong.
+private func rejectingInvalidScope(_ work: @escaping @Sendable () throws -> Void) async throws {
+    do {
+        try await offload(work)
+    } catch JukeboxDatabaseError.invalidScope(let reason) {
+        throw Abort(.badRequest, reason: reason)
+    }
+}
+
 func volumeRoutes(_ protected: any RoutesBuilder) throws {
 
     // list every stored volume adjustment
@@ -637,7 +636,7 @@ func volumeRoutes(_ protected: any RoutesBuilder) throws {
     // read (via queue.sync); offloaded so the event loop isn't blocked for it.
     protected.get("volume") { req async throws -> [VolumeAdjustment] in
         return try await offload {
-            jukeboxDatabase.allVolumeAdjustments().map {
+            try jukeboxDatabase.allVolumeAdjustments().map {
                 VolumeAdjustment(scope: $0.scope, sha1: $0.sha1,
                                  artist: $0.artist, album: $0.album, decibels: $0.decibels)
             }
@@ -664,7 +663,8 @@ func volumeRoutes(_ protected: any RoutesBuilder) throws {
     // curl -H Authorization:<token> localhost:8080/volume/live/6.5
     // NOTE (F32 scoping): only touches in-RAM audioPlayer state, no DB — left sync.
     protected.get("volume", "live", ":decibels") { req -> Response in
-        guard let raw = req.parameters.get("decibels"), let db = Double(raw) else {
+        // "nan" parses, and min/max would turn it into the loudest gain
+        guard let raw = req.parameters.get("decibels"), let db = Double(raw), db.isFinite else {
             throw Abort(.badRequest)
         }
         audioPlayer.setLivePlaybackGain(decibels: max(-96, min(volumeDecibelLimit, db)))
@@ -677,7 +677,7 @@ func volumeRoutes(_ protected: any RoutesBuilder) throws {
     protected.post("volume") { req async throws -> Response in
         let adj = try req.content.decode(VolumeAdjustment.self)
         let clamped = max(-volumeDecibelLimit, min(volumeDecibelLimit, adj.decibels))
-        try await offload {
+        try await rejectingInvalidScope {
             try jukeboxDatabase.setVolumeAdjustment(scope: adj.scope, sha1: adj.sha1,
                                                     artist: adj.artist, album: adj.album,
                                                     decibels: clamped,
@@ -691,7 +691,7 @@ func volumeRoutes(_ protected: any RoutesBuilder) throws {
     // F32: clearVolumeAdjustment is a real synchronous SQLite write; offloaded.
     protected.post("volume", "clear") { req async throws -> Response in
         let adj = try req.content.decode(VolumeAdjustment.self)
-        try await offload {
+        try await rejectingInvalidScope {
             try jukeboxDatabase.clearVolumeAdjustment(scope: adj.scope, sha1: adj.sha1,
                                                       artist: adj.artist, album: adj.album)
         }
@@ -704,7 +704,7 @@ func volumeRoutes(_ protected: any RoutesBuilder) throws {
     // F32: masterGainDecibels reads through the database's `meta` table
     // synchronously; offloaded.
     protected.get("volume", "master") { req async throws -> MasterVolume in
-        let db = try await offload { jukeboxDatabase.masterGainDecibels() }
+        let db = try await offload { try jukeboxDatabase.masterGainDecibels() }
         return MasterVolume(decibels: db)
     }
 

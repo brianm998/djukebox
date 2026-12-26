@@ -86,6 +86,39 @@ public class Client {
         }
     }
 
+    // Hands one /stream frame to whoever wants it.
+    @MainActor
+    static func route(_ frame: StreamFrame,
+                      monitor: AudioLevelMonitor?,
+                      fetcher: TrackFetcher?,
+                      history: HistoryFetcher?,
+                      historyWriter: ServerHistoryWriter?)
+    {
+        if frame.type == StreamFrame.connectedType {
+            // the server is back: upload what it missed
+            historyWriter?.drainPending()
+            // the push only carries the last hour; get anything older
+            history?.refresh()
+        }
+        if let levels = frame.levels {
+            monitor?.ingestRemoteLevels(levels)
+        }
+        if let queueFrame = frame.queue,
+           let fetcher, fetcher.queueType == .remote {
+            // The server's queue is only what we display in REMOTE mode;
+            // in local mode the on-device player owns the queue, so
+            // ignore server pushes.
+            fetcher.update(playingQueue: queueFrame)
+        }
+        if let positionFrame = frame.position,
+           let fetcher, fetcher.queueType == .remote {
+            fetcher.updateProgress(position: positionFrame.position, duration: positionFrame.duration)
+        }
+        if let historyFrame = frame.history {
+            history?.ingest(historyFrame)
+        }
+    }
+
     public func copy() -> Client {
         return Client(trackFetcher: self.trackFetcher,
                       historyFetcher: self.historyFetcher,
@@ -149,10 +182,7 @@ public class Client {
         fetcher.stateFileURL = environment.runtimeStateURL
 
         // this allows clients to keep some tracks locally (i.e. offline).
-        // Wired up before initialize(): setting useLocalContentOnly there fires
-        // refreshTracks() via its didSet, which needs localTracks in place when
-        // restoring offline mode. (An explicit refreshTracks() used to follow as
-        // a workaround, fetching the whole catalog from the server a second time.)
+        // Wired up before start(): an offline load lists the local tracks.
         let localTracks: LocalTracks
         if let makeLocalTracks {
             localTracks = makeLocalTracks(fetcher.catalog)
@@ -255,32 +285,15 @@ public class Client {
         // here is what makes ingest(_:) callable at all. Unifying onto one stream
         // consumed on the main actor is therefore strictly simpler, not a behavior
         // change for any of the three.
-        let socket = ServerStreamSocket(baseURL: serverURL, token: token)
+        let socket = ServerStreamSocket(baseURL: serverURL, token: token,
+                                        onUnauthorized: onUnauthorized)
         self.streamSocket = socket
         if let socket {
-            self.streamTask = Task { @MainActor [weak monitor, weak fetcher, weak history] in
+            // the writer is weak too: the player holds it for as long as the fetcher
+            self.streamTask = Task { @MainActor [weak monitor, weak fetcher, weak history, weak historyWriter] in
                 for await frame in socket.frames {
-                    if frame.type == StreamFrame.connectedType {
-                        // the push only carries the last hour; get anything older
-                        history?.refresh()
-                    }
-                    if let levels = frame.levels {
-                        monitor?.ingestRemoteLevels(levels)
-                    }
-                    if let queueFrame = frame.queue,
-                       let fetcher, fetcher.queueType == .remote {
-                        // The server's queue is only what we display in REMOTE mode;
-                        // in local mode the on-device player owns the queue, so
-                        // ignore server pushes.
-                        fetcher.update(playingQueue: queueFrame)
-                    }
-                    if let positionFrame = frame.position,
-                       let fetcher, fetcher.queueType == .remote {
-                        fetcher.updateProgress(position: positionFrame.position, duration: positionFrame.duration)
-                    }
-                    if let historyFrame = frame.history {
-                        history?.ingest(historyFrame)
-                    }
+                    Self.route(frame, monitor: monitor, fetcher: fetcher,
+                               history: history, historyWriter: historyWriter)
                 }
             }
         }
@@ -295,6 +308,7 @@ public class Client {
                                                           from: environment.runtimeStateURL)
 
         trackFetcher.initialize(with: runtimeState)
+        trackFetcher.start()
 
         // The stream is only open while online. Decided after initialize(), which
         // may restore offline mode, so that case never attempts a connection.
@@ -310,8 +324,8 @@ public class Client {
             setStream(connected: true)
         }
 
-        // upload anything left over from offline use (a reconnect builds a new
-        // Client, so this covers both that and app start)
+        // upload anything left over from an earlier run or client (the stream's
+        // connected frame covers the server coming back while we run)
         historyWriter.drainPending()
 
         // (no historyFetcher.refresh() here: its init already fetched the full

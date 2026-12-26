@@ -13,7 +13,7 @@
 import SwiftUI
 import AppKit
 
-public enum DropZone: Equatable {
+public enum DropZone: Equatable, Sendable {
     case left, right, top, bottom, center
 }
 
@@ -35,8 +35,6 @@ public final class PanelDragSession: ObservableObject {
 
     @Published var payload: DragPayload?
     @Published var dropTarget: DropTarget?
-
-    var isDragging: Bool { payload != nil }
 
     /// leaf frames in SwiftUI global space, per window. Not @Published — it changes
     /// constantly during layout; the overlay reads it when `dropTarget` changes.
@@ -60,16 +58,17 @@ public final class PanelDragSession: ObservableObject {
 
     // MARK: drag lifecycle
 
-    func beginMove(panel: Panel, sourceWindow: UUID) {
-        payload = .move(panel: panel, sourceWindowID: sourceWindow)
-    }
+    /// Where the gesture that set `payload` started.
+    private var gestureStart: CGPoint?
 
-    func beginCreate(panel: Panel) {
-        payload = .create(panel: panel)
-    }
-
-    func beginWindow(sourceWindow: UUID) {
-        payload = .window(sourceWindowID: sourceWindow)
+    /// Called on every change of a drag gesture. A new start location means a new
+    /// gesture: one that was cancelled never reaches `end`, so its payload is
+    /// still here and must be replaced.
+    func begin(from start: CGPoint, _ makePayload: () -> DragPayload) {
+        guard payload == nil || gestureStart != start else { return }
+        gestureStart = start
+        payload = makePayload()
+        dropTarget = nil
     }
 
     func update(screenPoint: CGPoint) {
@@ -110,7 +109,7 @@ public final class PanelDragSession: ObservableObject {
         case .create(let panel):
             if let target = dropTarget {
                 controller.handleCreate(panel, target: target)
-            } else {
+            } else if !controller.isInsideAnyWindow(screenPoint) {
                 controller.newWindow(root: .leaf(panel), at: screenPoint,
                                      size: NSSize(width: 340, height: 520))
             }
@@ -129,11 +128,12 @@ struct DropIndicatorOverlay: View {
     @EnvironmentObject var session: PanelDragSession
 
     var body: some View {
-        GeometryReader { _ in
+        GeometryReader { geo in
             if let target = session.dropTarget,
                target.windowID == windowID,
                let rect = session.frame(window: windowID, leaf: target.leafID) {
-                let ind = indicatorRect(rect, target.zone)
+                let ind = target.zone.indicatorRect(leaf: rect,
+                                                    overlayOrigin: geo.frame(in: .global).origin)
                 Rectangle()
                     .fill(DJTheme.neonCyan.opacity(0.22))
                     .overlay(Rectangle()
@@ -145,9 +145,14 @@ struct DropIndicatorOverlay: View {
         }
         .allowsHitTesting(false)
     }
+}
 
-    private func indicatorRect(_ r: CGRect, _ zone: DropZone) -> CGRect {
-        switch zone {
+extension DropZone {
+    /// The indicator for this zone of `leaf` (global space), in the coordinates
+    /// of a view whose global origin is `origin`.
+    func indicatorRect(leaf: CGRect, overlayOrigin origin: CGPoint) -> CGRect {
+        let r = leaf.offsetBy(dx: -origin.x, dy: -origin.y)
+        switch self {
         case .center: return r
         case .left:   return CGRect(x: r.minX, y: r.minY, width: r.width / 2, height: r.height)
         case .right:  return CGRect(x: r.midX, y: r.minY, width: r.width / 2, height: r.height)

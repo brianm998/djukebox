@@ -93,7 +93,15 @@ public final class VolumeAdjustmentProvider: VolumeAdjustmentSource, @unchecked 
     public func gainDecibels(forHash sha1: String) -> Double {
         // the per-track/album/artist gain, plus the global master attenuation, so
         // the top-level knob composes with the per-scope adjustments.
-        database.effectiveGainDecibels(forHash: sha1) + database.masterGainDecibels()
+        let master: Double
+        do {
+            master = try database.masterGainDecibels()
+        } catch {
+            // playback must not break: play at full master volume
+            Log.e("could not read the master volume: \(error)")
+            master = 0
+        }
+        return database.effectiveGainDecibels(forHash: sha1) + master
     }
 }
 
@@ -135,6 +143,18 @@ public func checkMusicDirectory(_ path: String) throws {
     }
 }
 
+/// The one-time import of the legacy .txt history. Unless all of it can be read,
+/// nothing is marked imported and the next start tries again. That includes a
+/// missing folder, which may only be on a volume that is not mounted yet.
+func importLegacyHistoryIfNeeded(into database: JukeboxDatabase, from directory: String) {
+    guard !database.isLegacyHistoryImported() else { return }
+    do {
+        try database.importLegacyHistory(History.legacyEvents(inDirectory: directory))
+    } catch {
+        Log.e("legacy history not imported from \(directory), will retry at next start: \(error)")
+    }
+}
+
 // configures your application
 public func configure(_ app: Application) throws {
     Log.handlers =
@@ -169,14 +189,7 @@ public func configure(_ app: Application) throws {
         jukeboxDatabase.reconcile(musicDir: musicDir, into: trackFinder)
     }
 
-    // one-time import of the legacy .txt history into the database
-    if !jukeboxDatabase.isLegacyHistoryImported() {
-        do {
-            try jukeboxDatabase.importLegacyHistory(History.legacyEvents(inDirectory: historyDir))
-        } catch {
-            Log.e("legacy history import failed: \(error)")
-        }
-    }
+    importLegacyHistoryIfNeeded(into: jukeboxDatabase, from: historyDir)
 
     // load the persisted play history into the in-RAM mirror
     do {

@@ -11,7 +11,7 @@ private struct FileTrack: AudioTrackType {
     var timeInterval: Double? { nil }
 }
 
-// Every hash resolves to the same one-second file of silence.
+// Every hash resolves to the same one-second file.
 private struct OneFileTrackFinder: TrackFinderType {
     let url: URL
     func track(forHash sha1Hash: String) -> (AudioTrackType, URL)? { (FileTrack(SHA1: sha1Hash), url) }
@@ -35,11 +35,17 @@ private struct Rig {
     let player: MacAudioPlayer
     let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 2)!
 
-    init() throws {
+    // The file is silent unless `tone` is set, for tests that read the meter.
+    init(tone: Bool = false) throws {
         url = FileManager.default.temporaryDirectory
             .appendingPathComponent("djukebox-\(UUID().uuidString).caf")
         let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 44_100)!
         buffer.frameLength = 44_100
+        if tone {
+            for channel in 0..<Int(format.channelCount) {
+                buffer.floatChannelData![channel].update(repeating: 0.5, count: 44_100)
+            }
+        }
         do {
             let file = try AVAudioFile(forWriting: url, settings: format.settings)
             try file.write(from: buffer)
@@ -137,6 +143,93 @@ private struct Rig {
         #expect(rig.player.playingTrackPosition == position)
     }
 
+    // nothing renders here, so the player node's own clock stands still
+    @Test func positionIsReadFromTheClockWhilePlaying() throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        rig.player.play(sha1Hash: "a")
+        rig.settle()
+        try rig.render(chunks: 1)
+        Thread.sleep(forTimeInterval: 0.3)
+
+        #expect(try #require(rig.player.playingTrackPosition) >= 0.3)
+    }
+
+    @Test func aConfigurationChangeWhilePausedClearsTheMeter() throws {
+        let rig = try Rig(tone: true)
+        defer { rig.cleanUp() }
+        rig.player.play(sha1Hash: "a")
+        rig.settle()
+        // the tap is called some time after the audio is rendered
+        for _ in 0..<200 where rig.player.outputLevels.left == 0 {
+            try rig.render(chunks: 1)
+        }
+        #expect(rig.player.outputLevels.left > 0)
+        rig.player.pause()
+        rig.settle()
+
+        rig.changeOutput()
+        // long enough for a tap call still in flight to land
+        Thread.sleep(forTimeInterval: 0.1)
+
+        #expect(rig.player.outputLevels.left == 0)
+        #expect(rig.player.outputLevels.right == 0)
+    }
+
+    // the audio queue is held so the track start and pause() are both pending
+    @Test func pauseAfterAQueuedPlayStaysPaused() throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        rig.player.dispatchQueue.suspend()
+        rig.player.play(sha1Hash: "a")
+        rig.player.pause()
+        rig.player.dispatchQueue.resume()
+        rig.settle()
+
+        #expect(rig.player.isPaused)
+        #expect(rig.player.playingTrack?.SHA1 == "a")
+        let position = try #require(rig.player.playingTrackPosition)
+        try rig.render(chunks: 4)
+        #expect(rig.player.playingTrackPosition == position)
+    }
+
+    @Test func pauseAfterAQueuedSkipStaysPaused() throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        rig.player.play(sha1Hashes: ["a", "b"])
+        rig.settle()
+        try rig.render(chunks: 2)
+
+        rig.player.dispatchQueue.suspend()
+        rig.player.skip()
+        rig.player.pause()
+        rig.player.dispatchQueue.resume()
+        rig.settle()
+
+        #expect(rig.player.isPaused)
+        #expect(rig.player.playingTrack?.SHA1 == "b")
+        let position = try #require(rig.player.playingTrackPosition)
+        try rig.render(chunks: 4)
+        #expect(rig.player.playingTrackPosition == position)
+    }
+
+    @Test func resumeAfterAQueuedPauseStaysResumed() throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        rig.player.play(sha1Hash: "a")
+        rig.settle()
+
+        rig.player.dispatchQueue.suspend()
+        rig.player.pause()
+        rig.player.resume()
+        rig.player.dispatchQueue.resume()
+        rig.settle()
+
+        #expect(!rig.player.isPaused)
+        try rig.renderUntilPlayed(1)
+        #expect(rig.history.plays == ["a"])
+    }
+
     @Test func aConfigurationChangeWhilePausedStaysPausedUntilResumed() throws {
         let rig = try Rig()
         defer { rig.cleanUp() }
@@ -201,5 +294,46 @@ private struct Rig {
         rig.settle()
         try rig.renderUntilPlayed(2)
         #expect(rig.history.plays == ["a", "b"])
+    }
+
+    @Test func skippingByHashSkipsOnlyThePlayingTrack() throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        rig.player.play(sha1Hashes: ["a", "b", "c"])
+
+        #expect(!rig.player.skip(sha1Hash: "b"))
+        #expect(!rig.player.stopPlaying(sha1Hash: "b", atIndex: -1))
+        #expect(rig.player.playingTrack?.SHA1 == "a")
+        #expect(rig.player.trackQueue == ["b", "c"])
+
+        #expect(rig.player.skip(sha1Hash: "a"))
+        #expect(rig.player.playingTrack?.SHA1 == "b")
+        #expect(rig.player.trackQueue == ["c"])
+    }
+
+    @Test func removingAtAStaleIndexDoesNothing() throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        rig.player.play(sha1Hashes: ["a", "b", "c"])
+        rig.settle()
+
+        #expect(!rig.player.stopPlaying(sha1Hash: "c", atIndex: 0))
+        #expect(!rig.player.stopPlaying(sha1Hash: "c", atIndex: 2))
+        #expect(rig.player.trackQueue == ["b", "c"])
+        #expect(rig.player.stopPlaying(sha1Hash: "c", atIndex: 1))
+        #expect(rig.player.trackQueue == ["b"])
+    }
+
+    // with no output, clients show the queue head as the current track
+    @Test func skippingWithNothingPlayingDropsTheNamedHead() throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        rig.failEngineStarts(true)
+        rig.player.play(sha1Hashes: ["a", "b"])
+        rig.settle()
+
+        #expect(!rig.player.skip(sha1Hash: "b"))
+        #expect(rig.player.skip(sha1Hash: "a"))
+        #expect(rig.player.trackQueue == ["b"])
     }
 }

@@ -36,7 +36,10 @@ public final class TrackCatalog: TrackFinderType, @unchecked Sendable {
     // construction; see its own comment). trackMap is a value type and genuinely
     // Sendable already.
     private struct State {
-        var trackMap: [String: AudioTrack] = [:]
+        var trackMap: [String: AudioTrack] = [:]   // what can be played now
+        // every track seen this session: a queued one still needs its metadata
+        // after the catalog shrinks (offline mode)
+        var knownTracks: [String: AudioTrack] = [:]
         var localTracks: UncheckedSendableBox<LocalTrackType?> = UncheckedSendableBox(nil)
     }
 
@@ -55,13 +58,19 @@ public final class TrackCatalog: TrackFinderType, @unchecked Sendable {
     // Called by TrackFetcher (on the main actor) whenever the catalog reloads
     // (update(with:) after a fresh track list arrives).
     func update(trackMap: [String: AudioTrack]) {
-        state.withLock { $0.trackMap = trackMap }
+        state.withLock { state in
+            state.trackMap = trackMap
+            state.knownTracks.merge(trackMap) { _, new in new }
+        }
     }
 
     // Tracks added to the catalog without it being reloaded.
     func insert(_ tracks: [AudioTrack]) {
         state.withLock { state in
-            for track in tracks { state.trackMap[track.SHA1] = track }
+            for track in tracks {
+                state.trackMap[track.SHA1] = track
+                state.knownTracks[track.SHA1] = track
+            }
         }
     }
 
@@ -120,8 +129,9 @@ public final class TrackCatalog: TrackFinderType, @unchecked Sendable {
                           options: headers.isEmpty ? nil : ["AVURLAssetHTTPHeaderFieldsKey": headers])
     }
 
+    // Metadata only; track(forHash:) says whether it can be played.
     public func audioTrack(forHash sha1Hash: String) -> AudioTrackType? {
-        let (localTracksBox, trackMap) = state.withLock { ($0.localTracks, $0.trackMap) }
+        let (localTracksBox, knownTrack) = state.withLock { ($0.localTracks, $0.knownTracks[sha1Hash]) }
         let localTracks = localTracksBox.value
 
         if let localTracks,
@@ -130,6 +140,6 @@ public final class TrackCatalog: TrackFinderType, @unchecked Sendable {
             return track
         }
 
-        return trackMap[sha1Hash]
+        return knownTrack
     }
 }

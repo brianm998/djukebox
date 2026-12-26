@@ -1,0 +1,5 @@
+#!/bin/bash
+# STUB_SDK_VERSION: the iphonesimulator SDK version; empty means no SDK.
+echo "xcrun $*" >> "$STUB_LOG"
+[ -n "${STUB_SDK_VERSION:-}" ] || exit 1
+echo "$STUB_SDK_VERSION"

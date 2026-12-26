@@ -73,6 +73,16 @@ struct ServerStatusTests {
         await expectStatus(503) { try await player.deleteLiveActivityToken(activityId: "a") }
     }
 
+    @Test(arguments: [400, 404])
+    func stoppingATrackThatIsAlreadyGoneIsNotAnError(status: Int) async throws {
+        #expect(try await !player("s\(status).test").stopPlayingTrack(withHash: "a", atIndex: -1))
+    }
+
+    @Test func aServerFailureToStopStillThrows() async {
+        let player = player("s500.test")
+        await expectStatus(500) { _ = try await player.stopPlayingTrack(withHash: "a", atIndex: -1) }
+    }
+
     @Test func refusedMasterLevelStaysPending() async {
         let server = ServerConnection(toUrl: "http://s500.test", withToken: "t",
                                       session: StatusStub.session())

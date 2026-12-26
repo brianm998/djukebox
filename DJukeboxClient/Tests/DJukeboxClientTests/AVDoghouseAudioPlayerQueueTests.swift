@@ -63,7 +63,7 @@ struct AVDoghouseAudioPlayerQueueTests {
     @Test func stopRemovesTheEntryAtTheIndex() {
         let player = makeDoghouse(queue: ["a", "b", "a"])
 
-        player.stopPlaying(sha1Hash: "a", atIndex: 2)
+        #expect(player.stopPlaying(sha1Hash: "a", atIndex: 2))
 
         #expect(player.trackQueue == ["a", "b"])
     }
@@ -72,7 +72,7 @@ struct AVDoghouseAudioPlayerQueueTests {
     func stopFindsATrackWhoseIndexIsStale(index: Int) {
         let player = makeDoghouse(queue: ["a", "b", "c"])
 
-        player.stopPlaying(sha1Hash: "b", atIndex: index)
+        #expect(player.stopPlaying(sha1Hash: "b", atIndex: index))
 
         #expect(player.trackQueue == ["a", "c"])
     }
@@ -81,13 +81,13 @@ struct AVDoghouseAudioPlayerQueueTests {
     func stopLeavesTheQueueAlone(hash: String, index: Int) {
         let player = makeDoghouse(queue: ["a", "b"])
 
-        player.stopPlaying(sha1Hash: hash, atIndex: index)
+        #expect(!player.stopPlaying(sha1Hash: hash, atIndex: index))
 
         #expect(player.trackQueue == ["a", "b"])
     }
 
     // With nothing loaded, the shown track is the queue head: Stop drops it and
-    // loads the next playable track, skipping ones that don't resolve.
+    // loads the next playable track, passing over ones that don't resolve.
     @Test func stopWithNothingLoadedAdvances() {
         let catalog = TrackCatalog(serverURL: "", authHeaderValue: "local")
         catalog.setLocalTracks(FakeLocalTracks(["c": URL(fileURLWithPath: "/tmp/c.mp3")]))
@@ -96,10 +96,25 @@ struct AVDoghouseAudioPlayerQueueTests {
         player.isPaused = true
         player.trackQueue = ["a", "b", "c", "d"]
 
-        player.stopPlaying(sha1Hash: "a", atIndex: -1)
+        #expect(player.stopPlaying(sha1Hash: "a", atIndex: -1))
 
-        #expect(player.trackQueue == ["d"])
+        #expect(player.trackQueue == ["b", "d"])
         #expect(player.player.items().count == 1)
+    }
+
+    // After a cold offline relaunch a streamed head has no metadata, so it is
+    // hidden and the next entry is the one shown.
+    @Test func stopWithNothingLoadedDropsTheShownTrackBehindAHiddenOne() {
+        let catalog = TrackCatalog(serverURL: "", authHeaderValue: "local")
+        catalog.setLocalTracks(FakeLocalTracks(["b": URL(fileURLWithPath: "/tmp/b.mp3")]))
+        let player = AVDoghouseAudioPlayer(trackFinder: catalog,
+                                           historyWriter: FakeHistoryWriter())
+        player.isPaused = true
+        player.trackQueue = ["hidden", "b"]
+
+        #expect(player.stopPlaying(sha1Hash: "b", atIndex: -1))
+
+        #expect(player.trackQueue == ["hidden"])
     }
 
     // Two real (silent, 10s) tracks, restored the way AsyncAudioPlayer.update

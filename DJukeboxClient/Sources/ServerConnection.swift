@@ -31,10 +31,17 @@ public protocol ServerType: Sendable {
     // for which this is false; callers must then skip server round-trips rather
     // than firing requests that can only fail.
     var hasServer: Bool { get }
+
+    // The server answered 401 to a request carrying authHeaderValue.
+    func reportUnauthorized()
+}
+
+extension ServerType {
+    public func reportUnauthorized() {}
 }
 
 // What the live activity needs of the server: somewhere to leave its push token.
-public protocol LiveActivityTokenServing: Sendable {
+public protocol LiveActivityTokenServing: AnyObject, Sendable {
     func registerLiveActivityToken(activityId: String, token: String) async throws
     func deleteLiveActivityToken(activityId: String) async throws
 }
@@ -135,6 +142,9 @@ public class ServerConnection: ObservableObject, ServerType, @unchecked Sendable
         self.onUnauthorized = onUnauthorized
     }
 
+    // For requests made outside send() (the pairing monitor's).
+    public func reportUnauthorized() { onUnauthorized?() }
+
     private func makeRequest(path: String, method: String = "GET",
                              timeout: TimeInterval = 60.0) throws -> URLRequest
     {
@@ -155,7 +165,7 @@ public class ServerConnection: ObservableObject, ServerType, @unchecked Sendable
         let (data, response) = try await session.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
-            if status == 401 { onUnauthorized?() }
+            if status == 401 { reportUnauthorized() }
             // the server's errors are {"error": true, "reason": "..."}
             struct ErrorBody: Decodable { let reason: String }
             let reason = (try? JSONDecoder().decode(ErrorBody.self, from: data))?.reason
