@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import DJukeboxCommon
 @testable import DJukeboxClient
 
 @MainActor
@@ -100,4 +101,147 @@ struct TrackFetcherTests {
 
         #expect(finished)
     }
+
+    @Test(.timeLimit(.minutes(1)))
+    func settingTheCurrentModeAgainDoesNotReload() async {
+        let server = CountingServer()
+        let fetcher = TrackFetcher(withServer: server)
+        fetcher.start()
+        await waitFor { fetcher.loadState == .loaded }
+        #expect(server.listCalls == 1)
+
+        fetcher.useLocalContentOnly = false
+
+        // a reload would say .loading at once
+        #expect(fetcher.loadState == .loaded)
+        try? await Task.sleep(for: .milliseconds(50))
+        #expect(server.listCalls == 1)
+    }
+
+    @Test func initializeLeavesTheLoadToStart() {
+        let fetcher = makeFetcher()
+        fetcher.initialize(with: RuntimeState(isOffline: true, playingQueue: .local))
+        #expect(fetcher.useLocalContentOnly)
+        #expect(fetcher.loadState == .idle)
+    }
+
+    @Test func aQueueThatCannotBeRestoredIsReported() {
+        let fetcher = makeFetcher()   // no local player is registered
+        fetcher.initialize(with: RuntimeState(playingQueue: .local, playingTrack: "a"))
+        #expect(fetcher.userError?.message.hasPrefix("Couldn't restore the queue") == true)
+    }
+
+    @Test func goingOfflineWithoutALocalStoreIsReported() {
+        let fetcher = makeFetcher()
+        fetcher.useLocalContentOnly = true
+        #expect(fetcher.userError?.message == "There is no local storage on this device.")
+        #expect(fetcher.loadState == .failed)
+    }
+
+    @Test func artistSearchMatchesArtistNamesOnly() {
+        let fetcher = makeFetcher(tracks: [makeTrack("song")])
+        fetcher.artists = [makeTrack("song")]   // artist "Artist", album "Album"
+        #expect(fetcher.artists(matching: "aRTi").map(\.SHA1) == ["song"])
+        #expect(fetcher.artists(matching: "album").isEmpty)
+        #expect(fetcher.artists(matching: "song").isEmpty)
+    }
+
+    // The first action's read of the queue is answered only after the second's
+    // has been shown.
+    @Test(.timeLimit(.minutes(1)))
+    func aLateReplyDoesNotReplaceANewerQueue() async {
+        let fetcher = makeFetcher()
+        let player = HeldQueuePlayer()
+        fetcher.add(queueType: .remote, withPlayer: player)
+        fetcher.audioPlayer.player = player
+
+        fetcher.clearPlayingQueue()
+        await waitFor { player.isHolding }
+        fetcher.shuffleQueue()
+        await waitFor { fetcher.currentTrack?.SHA1 == "new" }
+
+        player.release()
+        await waitFor { player.answeredHeldRead }
+        try? await Task.sleep(for: .milliseconds(50))
+
+        #expect(fetcher.currentTrack?.SHA1 == "new")
+    }
+
+    private func waitFor(_ condition: () -> Bool) async {
+        for _ in 0..<500 where !condition() {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(condition())
+    }
+}
+
+// Counts the requests for the track list.
+private final class CountingServer: ServerType, @unchecked Sendable {
+    private let lock = NSLock()
+    private var calls = 0
+    var listCalls: Int { lock.withLock { calls } }
+
+    var authHeaderValue: String { "token" }
+    var url: String { "http://example.invalid" }
+    var hasServer: Bool { true }
+
+    func listTracks() async throws -> [AudioTrack] {
+        lock.withLock { calls += 1 }
+        return [makeTrack("a")]
+    }
+    func listHistory() async throws -> PlayingHistory { PlayingHistory() }
+    func listHistory(since: Int) async throws -> PlayingHistory { PlayingHistory() }
+    func post(history: ServerHistoryEntry) async throws {}
+    func setVolumeAdjustment(_ adjustment: VolumeAdjustment) async throws {}
+    func savedGain(forHash hash: String) async throws -> Double? { nil }
+    func masterGain() async throws -> Double? { nil }
+    func setMasterGain(_ decibels: Double) async throws {}
+    func serverVersion() async throws -> ServerVersionInfo { throw ServerConnectionError.notConnected }
+}
+
+// Holds its first queue read, which then answers "old"; later ones say "new".
+@MainActor
+private final class HeldQueuePlayer: AsyncAudioPlayerType {
+    private var reads = 0
+    private var held: CheckedContinuation<Void, Never>?
+    private(set) var answeredHeldRead = false
+    var isHolding: Bool { held != nil }
+
+    func release() {
+        held?.resume()
+        held = nil
+    }
+
+    func listPlayingQueue() async throws -> PlayingQueue {
+        reads += 1
+        let first = reads == 1
+        if first {
+            await withCheckedContinuation { held = $0 }
+            answeredHeldRead = true
+        }
+        return PlayingQueue(isPaused: false, tracks: [makeTrack(first ? "old" : "new")],
+                            playingTrackDuration: nil, playingTrackPosition: nil)
+    }
+
+    var isPaused: Bool { false }
+    var playingTrackPosition: TimeInterval { 0 }
+    func playTrack(withHash hash: String) async throws -> AudioTrack { makeTrack(hash) }
+    func playTracks(_ tracks: [AudioTrack]) async throws -> Bool { true }
+    func stopPlayingTrack(withHash hash: String, atIndex index: Int) async throws -> Bool { true }
+    func movePlayingTrack(withHash hash: String, fromIndex: Int,
+                          toIndex: Int) async throws -> PlayingQueue { try await listPlayingQueue() }
+    func update(with runtimeState: RuntimeState) {}
+    func playRandomTrack() async throws -> AudioTrack { makeTrack("random") }
+    func playRandomTrack(forArtist artist: String) async throws -> AudioTrack { makeTrack("random") }
+    func playNewRandomTrack() async throws -> AudioTrack { makeTrack("random") }
+    func playNewRandomTrack(forArtist artist: String) async throws -> AudioTrack { makeTrack("random") }
+    func clearPlayingQueue() async throws -> Bool { true }
+    func pausePlaying() async throws -> Bool { true }
+    func resumePlaying() async throws -> Bool { true }
+    func shuffleQueue() async throws {}
+    func playUntil(date: Date) async throws -> PlayingQueue { try await listPlayingQueue() }
+    func setLivePlaybackGain(decibels: Double) {}
+    func setMasterGain(decibels: Double, reapply: Bool) {}
+    func noteQueue(_ queue: PlayingQueue) {}
+    var playbackProblem: PlaybackProblem? { nil }
 }

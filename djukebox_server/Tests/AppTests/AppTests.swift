@@ -1,4 +1,5 @@
 @testable import App
+import CSQLite
 import XCTVapor
 import Logging
 import NIOCore
@@ -133,9 +134,10 @@ final class AppTests: XCTestCase {
         return try res.content.decode(MasterVolume.self).decibels
     }
 
-    /// Writes a sidecar and audio file for a new track into a fresh directory.
+    /// Writes a sidecar and audio file for a new track into a fresh directory
+    /// of the music directory. A scan started after this would find them.
     private func makeTrackDirectory(_ hashes: [String], duration: String? = nil) throws -> URL {
-        let dir = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        let dir = URL(fileURLWithPath: musicDir, isDirectory: true)
           .appendingPathComponent("djukebox-discover-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         for hash in hashes {
@@ -189,8 +191,6 @@ final class AppTests: XCTestCase {
 
     func testNewTrackAppearsAfterRescan() async throws {
         let added = String(repeating: "d", count: 40)
-        let dir = try makeTrackDirectory([added])
-        defer { try? FileManager.default.removeItem(at: dir) }
 
         try await withApp { tester, _ in
             let token = try await self.pairedToken(tester)
@@ -198,6 +198,8 @@ final class AppTests: XCTestCase {
             let etag = try XCTUnwrap(before.headers.first(name: .eTag))
             XCTAssertFalse(try before.content.decode([AudioTrack].self).contains { $0.SHA1 == added })
 
+            let dir = try self.makeTrackDirectory([added])
+            defer { try? FileManager.default.removeItem(at: dir) }
             try await self.discover(tester, dir, token: token)
 
             var headers = HTTPHeaders()
@@ -292,6 +294,50 @@ final class AppTests: XCTestCase {
         }
     }
 
+    func testDiscoverOutsideTheMusicDirectoryIsForbidden() async throws {
+        let fm = FileManager.default
+        let music = URL(fileURLWithPath: musicDir, isDirectory: true)
+        let added = String(repeating: "7", count: 40)
+        // a sibling whose name starts with the music directory's
+        let outside = URL(fileURLWithPath: musicDir + "-outside", isDirectory: true)
+        let link = music.appendingPathComponent("djukebox-link-\(UUID().uuidString)")
+        defer { for url in [link, outside] { try? fm.removeItem(at: url) } }
+        try fm.createDirectory(at: outside, withIntermediateDirectories: true)
+        let sidecar = ["Artist": "Queen", "Band": "Queen", "Title": "out",
+                       "Filename": "out.mp3", "SHA1": added]
+        try JSONEncoder().encode(sidecar).write(to: outside.appendingPathComponent("out.json"))
+        try Data().write(to: outside.appendingPathComponent("out.mp3"))
+
+        try await withApp { tester, _ in
+            let token = try await self.pairedToken(tester)
+            try fm.createSymbolicLink(at: link, withDestinationURL: outside)
+            for path in [outside.path, link.path,
+                         musicDir + "/../" + outside.lastPathComponent, musicDir + "/.."] {
+                var headers = HTTPHeaders()
+                headers.add(name: "Authorization", value: token)
+                headers.add(name: "Path", value: path)
+                try await tester.test(.GET, "discover", headers: headers) { res async in
+                    XCTAssertEqual(res.status, .forbidden, path)
+                }
+            }
+            XCTAssertNil(trackFinder.audioTrack(forHash: added))
+        }
+    }
+
+    func testDiscoverReadsALowerCasePathHeader() async throws {
+        let added = String(repeating: "6", count: 40)
+        try await withApp { tester, _ in
+            let token = try await self.pairedToken(tester)
+            let dir = try self.makeTrackDirectory([added])
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let headers = HTTPHeaders([("Authorization", token), ("path", dir.path)])
+            try await tester.test(.GET, "discover", headers: headers) { res async in
+                XCTAssertEqual(res.status, .ok)
+            }
+            XCTAssertNotNil(trackFinder.audioTrack(forHash: added))
+        }
+    }
+
     // MARK: - playuntil
 
     func testPlayUntilNonFiniteTimeIsBadRequest() async throws {
@@ -308,11 +354,10 @@ final class AppTests: XCTestCase {
     // two 13 hour tracks, so only one fits inside the 24 hour horizon
     func testPlayUntilDistantTimeIsCapped() async throws {
         let long = [String(repeating: "e", count: 40), String(repeating: "f", count: 40)]
-        let dir = try makeTrackDirectory(long, duration: "13:00:00 (approx)")
-        defer { try? FileManager.default.removeItem(at: dir) }
-
         try await withApp { tester, player in
             let token = try await self.pairedToken(tester)
+            let dir = try self.makeTrackDirectory(long, duration: "13:00:00 (approx)")
+            defer { try? FileManager.default.removeItem(at: dir) }
             try await self.discover(tester, dir, token: token)
             let res = try await self.send(tester, .GET, "playuntil/1e300", token: token)
             XCTAssertEqual(res.status, .ok)
@@ -575,11 +620,36 @@ final class AppTests: XCTestCase {
 
     func testStopAtIndexMinusOneSkips() async throws {
         try await withQueue { tester, player, token in
+            player.playingTrack = trackFinder.audioTrack(forHash: self.trackA)
+            player.trackQueue = [self.trackB, self.trackC]
             let stop = try await self.send(tester, .GET, "stop/\(self.trackA)/-1", token: token)
             XCTAssertEqual(stop.status, .ok)
             XCTAssertEqual(player.skipCount, 1)
             let res = try await self.send(tester, .GET, "queue", token: token)
             XCTAssertEqual(try self.queuedHashes(res), [self.trackA, self.trackB, self.trackC])
+        }
+    }
+
+    func testStopNamingATrackThatIsNotPlayingIsNotFound() async throws {
+        try await withQueue { tester, player, token in
+            player.playingTrack = trackFinder.audioTrack(forHash: self.trackA)
+            for path in ["stop/\(self.trackB)/-1", "stop/\(self.trackB)"] {
+                let res = try await self.send(tester, .GET, path, token: token)
+                XCTAssertEqual(res.status, .notFound, path)
+            }
+            XCTAssertEqual(player.skipCount, 0)
+            XCTAssertEqual(player.playingTrack?.SHA1, self.trackA)
+        }
+    }
+
+    func testStopAtStaleIndexIsBadRequestAndLeavesQueue() async throws {
+        try await withQueue { tester, player, token in
+            for index in ["0", "3", "-2"] {
+                let res = try await self.send(tester, .GET, "stop/\(self.trackB)/\(index)", token: token)
+                XCTAssertEqual(res.status, .badRequest, index)
+            }
+            XCTAssertEqual(player.trackQueue, [self.trackA, self.trackB, self.trackC])
+            XCTAssertEqual(player.skipCount, 0)
         }
     }
 
@@ -1124,6 +1194,72 @@ final class AppTests: XCTestCase {
             XCTAssertEqual(clear.status, .ok)
             let cleared = try await self.decibels(tester, path, token: token)
             XCTAssertEqual(cleared, 0)
+        }
+    }
+
+    func testNonFiniteLiveVolumeIsBadRequest() async throws {
+        try await withApp { tester, player in
+            let token = try await self.pairedToken(tester)
+            for level in ["nan", "inf", "-inf", "loud"] {
+                let res = try await self.send(tester, .GET, "volume/live/\(level)", token: token)
+                XCTAssertEqual(res.status, .badRequest, level)
+            }
+            XCTAssertEqual(player.liveGains, [])
+
+            let res = try await self.send(tester, .GET, "volume/live/6.5", token: token)
+            XCTAssertEqual(res.status, .ok)
+            XCTAssertEqual(player.liveGains, [6.5])
+        }
+    }
+
+    func testBadVolumeScopeIsBadRequest() async throws {
+        try await withApp { tester, _ in
+            let token = try await self.pairedToken(tester)
+            let bad = [
+                VolumeAdjustment(scope: "song", sha1: self.trackA,
+                                 artist: nil, album: nil, decibels: 3),
+                VolumeAdjustment(scope: "album", sha1: nil,
+                                 artist: "Queen", album: nil, decibels: 3),
+                VolumeAdjustment(scope: "track", sha1: nil,
+                                 artist: nil, album: nil, decibels: 3),
+                VolumeAdjustment(scope: "artist", sha1: nil,
+                                 artist: "", album: nil, decibels: 3)
+            ]
+            for adjustment in bad {
+                for path in ["volume", "volume/clear"] {
+                    let res = try await self.send(tester, .POST, path, token: token,
+                                                  body: adjustment)
+                    XCTAssertEqual(res.status, .badRequest, "\(path) \(adjustment)")
+                }
+            }
+        }
+    }
+
+    func testVolumeReadFailureIsServerError() async throws {
+        try await withApp { tester, _ in
+            let token = try await self.pairedToken(tester)
+            for (path, table) in [("volume", "volume_adjustment"), ("volume/master", "meta")] {
+                // make the read fail by hiding its table from the server
+                try self.runSQL("ALTER TABLE \(table) RENAME TO hidden;")
+                defer { XCTAssertNoThrow(try self.runSQL("ALTER TABLE hidden RENAME TO \(table);")) }
+                let res = try await self.send(tester, .GET, path, token: token)
+                XCTAssertEqual(res.status, .internalServerError, path)
+                // playback carries on with what can still be read
+                XCTAssertEqual(volumeAdjustments.gainDecibels(forHash: self.trackC), 0)
+            }
+        }
+    }
+
+    /// Runs SQL against the server's database over a second connection.
+    private func runSQL(_ sql: String) throws {
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        XCTAssertEqual(sqlite3_open(databasePath, &db), SQLITE_OK)
+        sqlite3_busy_timeout(db, 5000)
+        let status = sqlite3_exec(db, sql, nil, nil, nil)
+        struct SQLFailure: Error { let message: String }
+        guard status == SQLITE_OK else {
+            throw SQLFailure(message: String(cString: sqlite3_errmsg(db)))
         }
     }
 

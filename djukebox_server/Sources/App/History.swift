@@ -111,19 +111,19 @@ public final class History: @unchecked Sendable {
     /// Parses the legacy on-disk history format — one `sha1,unixTime,flag` per
     /// line across `history_*.txt` files (flag `1` = play, `0` = skip) — into a
     /// flat list of events. Used for the one-time import into the database.
-    /// Returns an empty list (rather than throwing) when the directory is absent.
-    public static func legacyEvents(inDirectory path: String)
+    /// Throws when the directory or one of those files cannot be read, so an
+    /// empty list means the directory was listed and held no events. Hidden
+    /// files are ignored: macOS leaves binary `._*.txt` files on some volumes.
+    public static func legacyEvents(inDirectory path: String) throws
       -> [(sha1: String, time: Double, fullyPlayed: Bool)]
     {
         var events: [(sha1: String, time: Double, fullyPlayed: Bool)] = []
         let dir = URL(fileURLWithPath: path)
-        guard let urls = try? FileManager.default.contentsOfDirectory(
-                at: dir, includingPropertiesForKeys: nil) else {
-            return events
-        }
+        let urls = try FileManager.default.contentsOfDirectory(
+          at: dir, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
         for url in urls {
             guard url.pathExtension == "txt" else { continue }
-            guard let string = try? String(contentsOf: url, encoding: .utf8) else { continue }
+            let string = try String(contentsOf: url, encoding: .utf8)
             for line in string.split(whereSeparator: { $0.isNewline }) {
                 let data = line.split(separator: ",")
                 guard data.count == 3, let time = Double(data[1]) else { continue }

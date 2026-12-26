@@ -12,7 +12,7 @@ func makeTrack(_ hash: String, duration: String? = "0:01:00") -> AudioTrack {
 // A client with no server, like the offline / local-only one.
 struct OfflineServer: ServerType {
     var authHeaderValue: String { "local" }
-    var url: String { "" }
+    var url = ""   // set for stream URLs that resolve
     var hasServer: Bool { false }
 
     func listTracks() async throws -> [AudioTrack] { throw ServerConnectionError.notConnected }
@@ -50,8 +50,12 @@ final class FakeAudioPlayer: AudioPlayerType {
     var stoppedIndexes: [Int] = []
     var moves: [[Int]] = []   // [fromIndex, toIndex]
 
-    func stopPlaying(sha1Hash: String, atIndex index: Int) { stoppedIndexes.append(index) }
+    func stopPlaying(sha1Hash: String, atIndex index: Int) -> Bool {
+        stoppedIndexes.append(index)
+        return true
+    }
     func skip() {}
+    func skip(sha1Hash: String) -> Bool { true }
     func pause() { isPaused = true }
     func resume() { isPaused = false }
     func clearQueue() { trackQueue = [] }
@@ -67,6 +71,7 @@ func makeFetcher(tracks: [AudioTrack] = []) -> TrackFetcher {
     let fetcher = TrackFetcher(withServer: OfflineServer())
     fetcher.allTracks = tracks
     fetcher.trackMap = Dictionary(uniqueKeysWithValues: tracks.map { ($0.SHA1, $0) })
+    fetcher.catalog.update(trackMap: fetcher.trackMap)   // as a real load does
     return fetcher
 }
 
@@ -88,7 +93,29 @@ func makeEnvironment() -> ClientEnvironment {
                              // a path as the suite name keeps the plist out of ~/Library/Preferences
                              defaults: UserDefaults(suiteName: defaultsName(in: root))!,
                              session: URLSession(configuration: .ephemeral),
-                             downloads: TrackDownloads())
+                             downloads: TrackDownloads(),
+                             tokenStorage: MemoryTokenStorage())
+}
+
+// Stands in for the Keychain, which tests must not touch.
+final class MemoryTokenStorage: TokenStorage, @unchecked Sendable {
+    private let lock = NSLock()
+    private var tokens: [String: String] = [:]
+    // makes setToken fail, like a Keychain that can't be written
+    var refusesWrites = false
+
+    func token(account: String) -> String? { lock.withLock { tokens[account] } }
+
+    @discardableResult
+    func setToken(_ token: String, account: String) -> Bool {
+        lock.withLock {
+            if refusesWrites { return false }
+            tokens[account] = token
+            return true
+        }
+    }
+
+    func removeToken(account: String) { lock.withLock { tokens[account] = nil } }
 }
 
 private func defaultsName(in root: URL) -> String {

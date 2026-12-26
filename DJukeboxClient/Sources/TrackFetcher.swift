@@ -42,7 +42,7 @@ public struct SavedGain: Equatable, Sendable {
 public enum CatalogLoadState: Equatable, Sendable {
     case idle
     case loading
-    case failed   // the last attempt failed; another is scheduled
+    case failed   // the last attempt failed; online, another is scheduled
     case loaded
 }
 
@@ -95,6 +95,16 @@ final class CatalogIndex {
     // artist, album and title of each track, lowercased once, on the first search
     private lazy var searchText: [String] = tracks.map {
         "\($0.Artist)\u{1}\($0.Album ?? "")\u{1}\($0.Title)".lowercased()
+    }
+
+    // artist names lowercased, each on its first artist search
+    private var lowercasedArtists: [String: String] = [:]
+
+    func lowercased(artist: String) -> String {
+        if let known = lowercasedArtists[artist] { return known }
+        let lowercased = artist.lowercased()
+        lowercasedArtists[artist] = lowercased
+        return lowercased
     }
 
     func tracks(containing lowerCaseQuery: String) -> [AudioTrack] {
@@ -206,12 +216,10 @@ public class TrackFetcher {
                 source.useLocalContentOnly = newValue
                 return
             }
-            let oldValue = ownUseLocalContentOnly
+            guard newValue != ownUseLocalContentOnly else { return }
             ownUseLocalContentOnly = newValue
             refreshTracks()
-            if oldValue != newValue {
-                onLocalContentOnlyChange?(newValue)
-            }
+            onLocalContentOnlyChange?(newValue)
         }
     }
     private var ownUseLocalContentOnly = false
@@ -220,13 +228,20 @@ public class TrackFetcher {
     // it to close the /stream socket while offline and reopen it afterwards
     @ObservationIgnored public var onLocalContentOnlyChange: (@MainActor (Bool) -> Void)?
 
+    // the on-device queue's hashes, or what is shown when the player isn't ours
+    private var queuedHashes: [String] {
+        if let local = audioPlayer.player as? AsyncAudioPlayer { return local.queuedHashes }
+        return (currentTrack.map { [$0.SHA1] } ?? []) + pendingTracks.map { $0.SHA1 }
+    }
+
     var runtimeState: RuntimeState {
+        let hashes = queuedHashes
         return RuntimeState(isPaused: self.audioPlayer.player?.isPaused ?? false,
                             isOffline: self.useLocalContentOnly,
                             playingQueue: self.queueType,
-                            playingTrack: currentTrack?.SHA1,
+                            playingTrack: hashes.first,
                             playingTrackPosition: self.audioPlayer.player?.playingTrackPosition ?? 0,
-                            pendingTracks: self.pendingTracks.map { $0.SHA1 })
+                            pendingTracks: Array(hashes.dropFirst()))
     }
 
     @ObservationIgnored fileprivate var initialRuntimeState: RuntimeState?
@@ -259,7 +274,7 @@ public class TrackFetcher {
     // what changes when the queue or pause state does, but not the position
     private var currentShape: [String] {
         let paused = (audioPlayer.player?.isPaused ?? false) ? "paused" : "playing"
-        return [paused, currentTrack?.SHA1 ?? ""] + pendingTracks.map { $0.SHA1 }
+        return [paused] + queuedHashes
     }
     @ObservationIgnored private var lastPersistedShape: [String] = []
     @ObservationIgnored private var lastPersisted: ContinuousClock.Instant?
@@ -287,9 +302,7 @@ public class TrackFetcher {
 
     // this is called after we get the track list from the server to put the client in the same place as before
     fileprivate func maybeDoInitialSetup() {
-        Log.i(self.initialRuntimeState)
         if let initialRuntimeState = self.initialRuntimeState {
-            Log.i(initialRuntimeState)
             self.initialRuntimeState = nil
 
             // only restore saved state into the local player; the server manages its own queue
@@ -334,35 +347,29 @@ public class TrackFetcher {
                 }
             }
         }
-        // before useLocalContentOnly: going offline loads the catalog synchronously,
-        // which restores the saved state into whichever queue is being watched
         do {
             try self.watch(queue: runtimeState.playingQueue)
         } catch {
-            Log.e("can't watch queue: \(error)") // XXX handle this better
+            report("Couldn't restore the queue", error)
         }
-        self.useLocalContentOnly = runtimeState.isOffline
+        // not through the setter: start() does the first load
+        ownUseLocalContentOnly = runtimeState.isOffline
+    }
+
+    // The first catalog load. Call it after initialize(with:), which says which
+    // mode to load in and which queue gets the saved state.
+    func start() {
+        refreshTracks()
     }
     
     // what is shown on the artists list
-    public var artists: [AudioTrack] = [] // XXX use different model objects for artists and albums
+    public var artists: [AudioTrack] = []   // one track stands for each artist
 
     public func artists(matching queryString: String) -> [AudioTrack] {
-        if queryString.count == 0 {
-            return self.artists
-        } else {
-            // filter artists by
-            var ret: [AudioTrack] = []
-
-            let lowerCaseQuery = queryString.lowercased()
-
-            for artist in artists {
-                if artist.Artist.lowercased().contains(lowerCaseQuery) {
-                    ret.append(artist)
-                }
-            }
-            return ret
-        }
+        guard !queryString.isEmpty else { return artists }
+        let lowerCaseQuery = queryString.lowercased()
+        let index = self.index
+        return artists.filter { index.lowercased(artist: $0.Artist).contains(lowerCaseQuery) }
     }
     
     // what is shown on the albums list
@@ -622,13 +629,21 @@ public class TrackFetcher {
         }
     }
     
-    fileprivate func updatePlayingQueue(to player: AsyncAudioPlayerType) { // XXX rename this to changeXXX
+    fileprivate func updatePlayingQueue(to player: AsyncAudioPlayerType) {
         self.audioPlayer.player = player
         self.refreshQueue()
     }
     
-    func search(for searchQuery: String) -> [AudioTrack] {
-        guard searchQuery.count > 3 else { return [] }
+    static let minimumSearchLength = 2
+
+    // the part of what was typed that is searched for
+    static func searchTerm(_ typed: String) -> String {
+        typed.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func search(for typed: String) -> [AudioTrack] {
+        let searchQuery = Self.searchTerm(typed)
+        guard searchQuery.count >= Self.minimumSearchLength else { return [] }
 
         let revision = catalogRevision
         if let lastSearch, lastSearch.query == searchQuery, lastSearch.revision == revision {
@@ -709,9 +724,10 @@ public class TrackFetcher {
             if let tracks = localTracks?.downloadedTracks {
                 self.update(with: tracks)
             } else {
-                self.update(with: []) // XXX should show an error here
+                self.update(with: [])
+                report("There is no local storage on this device")
             }
-            self.loadState = .loaded
+            self.loadState = localTracks == nil ? .failed : .loaded
             self.reportLoadFailure = false
         } else if server.hasServer {
             self.loadState = .loading
@@ -791,7 +807,6 @@ public class TrackFetcher {
             }
         }
         var totalDuration: TimeInterval = 0
-        // XXX make this track the PlayingQueue directly
         if let duration = playingQueue.playingTrackDuration, duration.isFinite, duration > 0,
            let position = playingQueue.playingTrackPosition, position.isFinite
         {
@@ -807,39 +822,36 @@ public class TrackFetcher {
         self.persistIfQueueChanged()
     }
     
-    public func refreshQueue() {
+    // Read the queue back and show it. Reads overlap (two quick taps, the timer),
+    // and a reply to an older one must not replace a newer one already shown.
+    // reportingFailure is for the Refresh Queue button; other reads only log.
+    public func refreshQueue(reportingFailure: Bool = false) {
         // the queue on screen belongs to the source, not to a browse window
         if let source {
-            source.refreshQueue()
+            source.refreshQueue(reportingFailure: reportingFailure)
             return
         }
+        queueReadsStarted += 1
+        let read = queueReadsStarted
         Task {
             do {
-                if let queue = try await audioPlayer.player?.listPlayingQueue() {
+                if let queue = try await audioPlayer.player?.listPlayingQueue(),
+                   read > queueReadShown
+                {
+                    queueReadShown = read
                     self.update(playingQueue: queue)
                 }
             } catch {
-                Log.w("could not list playing queue: \(error)")
-            }
-        }
-    }
-
-    // The Refresh Queue button: unlike other reads, a failure is shown.
-    public func refreshQueueForUser() {
-        if let source {
-            source.refreshQueueForUser()
-            return
-        }
-        Task {
-            do {
-                if let queue = try await audioPlayer.player?.listPlayingQueue() {
-                    self.update(playingQueue: queue)
+                if reportingFailure {
+                    self.report("Couldn't refresh the queue", error)
+                } else {
+                    Log.w("could not list playing queue: \(error)")
                 }
-            } catch {
-                self.report("Couldn't refresh the queue", error)
             }
         }
     }
+    @ObservationIgnored private var queueReadsStarted = 0
+    @ObservationIgnored private var queueReadShown = 0
 
     // Track equality is by hash alone; a refresh must also notice new metadata.
     private static func sameContent(_ lhs: [AudioTrack], _ rhs: [AudioTrack]) -> Bool {
@@ -875,7 +887,7 @@ public class TrackFetcher {
         } else if let desiredArtist = self.desiredArtist {
             self.trackTitle = "\(desiredArtist)"
         } else {
-            self.trackTitle = "songs" // XXX
+            self.trackTitle = "songs"
         }
     }
 
@@ -948,9 +960,9 @@ public class TrackFetcher {
     // that track, its whole album, or its whole artist. The server stores it and
     // applies it the next time a matching track plays. "artist"/"album" key off
     // the Artist field (and Album), matching how the catalog is browsed.
-    // The task's value is whether the server saved it.
+    // True if the server saved it.
     @discardableResult
-    public func setVolume(decibels: Double, scope: VolumeScope, for track: AudioTrack) -> Task<Bool, Never> {
+    public func setVolume(decibels: Double, scope: VolumeScope, for track: AudioTrack) async -> Bool {
         let adjustment: VolumeAdjustment
         switch scope {
         case .track:
@@ -958,24 +970,22 @@ public class TrackFetcher {
         case .album:
             guard let album = track.Album else {
                 report("Couldn't save the volume: \(track.Title) has no album")
-                return Task { false }
+                return false
             }
             adjustment = VolumeAdjustment(scope: "album", artist: track.Artist,
                                           album: album, decibels: decibels)
         case .artist:
             adjustment = VolumeAdjustment(scope: "artist", artist: track.Artist, decibels: decibels)
         }
-        return Task {
-            do {
-                try await server.setVolumeAdjustment(adjustment)
-                Log.d("set \(scope) volume to \(decibels) dB for \(track.Title)")
-                // refresh the button label to the new effective gain for this track
-                self.refreshSavedGain(forHash: track.SHA1)
-                return true
-            } catch {
-                self.report("Couldn't save the volume", error)
-                return false
-            }
+        do {
+            try await server.setVolumeAdjustment(adjustment)
+            Log.d("set \(scope) volume to \(decibels) dB for \(track.Title)")
+            // refresh the button label to the new effective gain for this track
+            self.refreshSavedGain(forHash: track.SHA1)
+            return true
+        } catch {
+            self.report("Couldn't save the volume", error)
+            return false
         }
     }
 

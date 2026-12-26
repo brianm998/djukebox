@@ -70,7 +70,7 @@ struct ActionFailureTests {
 
     @Test func failedVolumeSaveIsNotSuccess() async {
         let fetcher = makeFetcher()
-        let saved = await fetcher.setVolume(decibels: 3, scope: .track, for: makeTrack("a")).value
+        let saved = await fetcher.setVolume(decibels: 3, scope: .track, for: makeTrack("a"))
         #expect(!saved)
         #expect(fetcher.userError?.message.hasPrefix("Couldn't save the volume") == true)
     }
@@ -88,8 +88,10 @@ struct ActionFailureTests {
         #expect(fetcher.userError != nil)
     }
 
-    private func makeMonitor(status: Int) -> PairingMonitor {
-        let server = ServerConnection(toUrl: "http://s\(status).test", withToken: "t")
+    private func makeMonitor(status: Int,
+                             onUnauthorized: (@Sendable () -> Void)? = nil) -> PairingMonitor {
+        let server = ServerConnection(toUrl: "http://s\(status).test", withToken: "t",
+                                      onUnauthorized: onUnauthorized)
         let monitor = PairingMonitor(server: server)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [StatusStub.self]
@@ -120,5 +122,18 @@ struct ActionFailureTests {
         await waitFor { monitor.activeCode != nil }
         #expect(monitor.activeCode?.code == "123456")
         #expect(monitor.errorMessage == nil)
+    }
+
+    @Test func aPollRefusedForItsTokenIsReportedOnce() async throws {
+        let (reports, report) = AsyncStream.makeStream(of: Void.self)
+        let monitor = makeMonitor(status: 401, onUnauthorized: { report.yield() })
+        monitor.start()
+        // longer than the 2s poll interval, so a monitor still polling reports twice
+        try await Task.sleep(for: .milliseconds(2500))
+        monitor.stop()
+        report.finish()
+        var count = 0
+        for await _ in reports { count += 1 }
+        #expect(count == 1)
     }
 }

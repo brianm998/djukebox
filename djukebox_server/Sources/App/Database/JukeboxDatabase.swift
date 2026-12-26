@@ -13,6 +13,9 @@ public enum JukeboxDatabaseError: Error {
     case prepare(String)
     case step(String)
     case notADirectory(String)
+    case outsideMusicDirectory(String)
+    // the client named no usable volume scope, or left out a field it needs
+    case invalidScope(String)
 }
 
 /// What one `ingest` did: how many tracks it added or updated, and why each of
@@ -25,6 +28,26 @@ public struct IngestReport: Codable, Sendable {
 private struct MissingAudioFile: Error, CustomStringConvertible {
     let path: String
     var description: String { "audio file missing: \(path)" }
+}
+
+private struct EscapingFilename: Error, CustomStringConvertible {
+    let filename: String
+    var description: String { "Filename leaves the sidecar's directory: \(filename)" }
+}
+
+/// Whether a sidecar's `Filename` names something below the sidecar's own
+/// directory. Any ".." is refused: after a symlink it need not lead back.
+private func staysInDirectory(_ filename: String) -> Bool {
+    let parts = filename.split(separator: "/").filter { $0 != "." }
+    return !parts.isEmpty && !parts.contains("..")
+}
+
+/// `path` with every symlink and ".." resolved, as the kernel would follow it;
+/// nil when there is nothing there.
+private func resolvedPath(_ path: String) -> String? {
+    guard let resolved = realpath(path, nil) else { return nil }
+    defer { free(resolved) }
+    return String(cString: resolved)
 }
 
 /// A small synchronous SQLite store: the persistent record of the track catalog
@@ -389,6 +412,12 @@ public final class JukeboxDatabase: @unchecked Sendable {
 
     // MARK: - track catalog reconciliation
 
+    /// Raise this when the parser starts keeping something it used to drop, so
+    /// that the next `reconcile` re-reads unchanged sidecars whose stored row is
+    /// missing it (a NULL `duration`).
+    private static let sidecarParserVersion = 1
+    private static let sidecarParserVersionKey = "sidecar_parser_version"
+
     /// Fills `trackFinder` with the catalog as last stored, without looking at
     /// the disk, so it can be served while `reconcile` runs.
     public func loadStoredCatalog(into trackFinder: TrackFinder) throws {
@@ -397,7 +426,7 @@ public final class JukeboxDatabase: @unchecked Sendable {
 
     /// Walks `musicDir`, reconciles what is on disk against the DB (incremental:
     /// JSON is only re-parsed when a sidecar is new or its modification time
-    /// changed), and rebuilds `trackFinder.tracks` to reflect what is currently
+    /// changed, or once after a parser upgrade), and rebuilds `trackFinder.tracks` to reflect what is currently
     /// available on disk. Tracks/files no longer present are flagged
     /// `available = 0` rather than deleted, so history keeps resolving them.
     /// After a disk error nothing is flagged: what was not seen may still be there.
@@ -409,6 +438,9 @@ public final class JukeboxDatabase: @unchecked Sendable {
         // 1. existing state from the DB
         let existingFiles = (try? loadTrackFiles()) ?? [:]      // json_path -> row
         let existingMeta = (try? loadTrackMetadata()) ?? [:]    // sha1 -> AudioTrack
+
+        let parsedBy = (try? metaValue(forKey: Self.sidecarParserVersionKey)).flatMap { Int($0) } ?? 0
+        let reparseMissingDurations = parsedBy < Self.sidecarParserVersion
 
         // 2. walk the tree (filesystem only — no DB I/O here)
         var seen = Set<String>()                                 // json_paths found this scan
@@ -426,6 +458,8 @@ public final class JukeboxDatabase: @unchecked Sendable {
             if let row = existingFiles[jsonPath],
                abs(row.mtime - mtime) < 0.001,
                let track = existingMeta[row.sha1],
+               !(reparseMissingDurations && track.Duration == nil),
+               staysInDirectory(track.Filename),
                FileManager.default.fileExists(atPath: row.audioPath)
             {
                 // unchanged sidecar with a reachable audio file: reuse stored
@@ -446,6 +480,8 @@ public final class JukeboxDatabase: @unchecked Sendable {
                 resultPaths[file.track.SHA1, default: []].append(URL(fileURLWithPath: file.audioPath))
             } catch let error as MissingAudioFile {
                 Log.d("\(jsonPath): \(error)")
+            } catch let error as EscapingFilename {
+                Log.e("\(jsonPath): \(error)")
             } catch let error as DecodingError {
                 Log.e("could not decode track json \(jsonPath): \(error)")
             } catch CocoaError.fileReadNoSuchFile {
@@ -482,6 +518,9 @@ public final class JukeboxDatabase: @unchecked Sendable {
                     }
                     try execOnQueue("UPDATE tracks SET available=0 WHERE sha1 NOT IN (SELECT DISTINCT sha1 FROM track_files WHERE available=1);")
                     try execOnQueue("UPDATE tracks SET available=1 WHERE sha1 IN (SELECT DISTINCT sha1 FROM track_files WHERE available=1);")
+                    // only a scan that saw the whole library has repaired it
+                    try setMetaOnQueue(key: Self.sidecarParserVersionKey,
+                                       value: "\(Self.sidecarParserVersion)")
                 }
                 try execOnQueue("COMMIT;")
             } catch {
@@ -514,17 +553,16 @@ public final class JukeboxDatabase: @unchecked Sendable {
     /// Ingests a single directory at runtime (the `/discover` route): upserts
     /// what it finds and merges it into `trackFinder`, without the
     /// mark-unavailable sweep that a full reconcile performs. Throws when the
-    /// directory cannot be walked or the database write fails; files that could
-    /// not be ingested are listed in the report.
-    public func ingest(directory: String, into trackFinder: TrackFinder) throws -> IngestReport {
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: directory, isDirectory: &isDirectory),
-              isDirectory.boolValue
-        else { throw JukeboxDatabaseError.notADirectory(directory) }
+    /// directory is not `musicDir` or below it, cannot be walked, or the
+    /// database write fails; files that could not be ingested are listed in the
+    /// report.
+    public func ingest(directory: String, musicDir: String,
+                       into trackFinder: TrackFinder) throws -> IngestReport
+    {
+        let dirURL = try confined(directory, to: musicDir)
 
         catalogLock.lock(); defer { catalogLock.unlock() }
         let now = Date().timeIntervalSince1970
-        let dirURL = URL(fileURLWithPath: directory, isDirectory: true)
         var found = [ScannedFile]()
         var failures = [String]()
         let walked = forEachSidecar(in: dirURL, onError: { url, error in
@@ -553,6 +591,29 @@ public final class JukeboxDatabase: @unchecked Sendable {
         for failure in failures { Log.e("ingest failed for \(failure)") }
         Log.i("ingest: \(found.count) tracks from \(directory), \(failures.count) failures")
         return IngestReport(ingested: found.count, failures: failures)
+    }
+
+    /// The URL to walk for `directory`, once it is known to be `musicDir` or
+    /// below it. It is spelled from `musicDir`, as `reconcile` spells it, so
+    /// that one sidecar is never stored under two paths.
+    private func confined(_ directory: String, to musicDir: String) throws -> URL {
+        var isDirectory: ObjCBool = false
+        guard let resolved = resolvedPath(directory),
+              FileManager.default.fileExists(atPath: resolved, isDirectory: &isDirectory),
+              isDirectory.boolValue
+        else { throw JukeboxDatabaseError.notADirectory(directory) }
+
+        let musicURL = URL(fileURLWithPath: musicDir, isDirectory: true)
+        guard let root = resolvedPath(musicDir) else {
+            throw JukeboxDatabaseError.outsideMusicDirectory(directory)
+        }
+        if resolved == root { return musicURL }
+        let prefix = root.hasSuffix("/") ? root : root + "/"
+        guard resolved.hasPrefix(prefix) else {
+            throw JukeboxDatabaseError.outsideMusicDirectory(directory)
+        }
+        return musicURL.appendingPathComponent(String(resolved.dropFirst(prefix.count)),
+                                               isDirectory: true)
     }
 
     // MARK: - sidecar files
@@ -585,6 +646,9 @@ public final class JukeboxDatabase: @unchecked Sendable {
 
     private func scanSidecar(_ url: URL, mtime: Double) throws -> ScannedFile {
         let track = try JSONDecoder().decode(AudioTrack.self, from: Data(contentsOf: url)).sanitized
+        guard staysInDirectory(track.Filename) else {
+            throw EscapingFilename(filename: track.Filename)
+        }
         let audioURL = url.deletingLastPathComponent()
           .appendingPathComponent(track.Filename, isDirectory: false)
         guard FileManager.default.fileExists(atPath: audioURL.path) else {
@@ -724,8 +788,11 @@ public final class JukeboxDatabase: @unchecked Sendable {
             let stmt = try prepareOnQueue("SELECT value FROM meta WHERE key=?;")
             defer { sqlite3_finalize(stmt) }
             bind(stmt, 1, key)
-            if sqlite3_step(stmt) == SQLITE_ROW { return columnText(stmt, 0) }
-            return nil
+            switch sqlite3_step(stmt) {
+            case SQLITE_ROW: return columnText(stmt, 0)
+            case SQLITE_DONE: return nil
+            default: throw JukeboxDatabaseError.step(String(cString: sqlite3_errmsg(db)))
+            }
         }
     }
 
@@ -753,24 +820,24 @@ public final class JukeboxDatabase: @unchecked Sendable {
     /// The canonical storage key for a scope. Throws if the fields required by
     /// the scope are missing (so a malformed request can't create a junk row).
     private func volumeKey(scope: String, sha1: String?, artist: String?, album: String?) throws -> String {
-        switch scope {
-        case "track":
+        switch VolumeScope(rawValue: scope) {
+        case .track:
             guard let sha1, !sha1.isEmpty else {
-                throw JukeboxDatabaseError.step("track volume adjustment requires a sha1")
+                throw JukeboxDatabaseError.invalidScope("track volume adjustment requires a sha1")
             }
             return sha1
-        case "album":
+        case .album:
             guard let artist, !artist.isEmpty, let album = album, !album.isEmpty else {
-                throw JukeboxDatabaseError.step("album volume adjustment requires artist and album")
+                throw JukeboxDatabaseError.invalidScope("album volume adjustment requires artist and album")
             }
             return artist + Self.volumeKeySeparator + album
-        case "artist":
+        case .artist:
             guard let artist, !artist.isEmpty else {
-                throw JukeboxDatabaseError.step("artist volume adjustment requires an artist")
+                throw JukeboxDatabaseError.invalidScope("artist volume adjustment requires an artist")
             }
             return artist
-        default:
-            throw JukeboxDatabaseError.step("unknown volume scope \(scope)")
+        case nil:
+            throw JukeboxDatabaseError.invalidScope("unknown volume scope \(scope)")
         }
     }
 
@@ -856,21 +923,27 @@ public final class JukeboxDatabase: @unchecked Sendable {
 
     /// Every stored adjustment, for listing back to clients.
     public func allVolumeAdjustments()
-      -> [(scope: String, sha1: String?, artist: String?, album: String?, decibels: Double)] {
-        (try? queue.sync {
+      throws -> [(scope: String, sha1: String?, artist: String?, album: String?, decibels: Double)] {
+        try queue.sync {
             var ret: [(scope: String, sha1: String?, artist: String?, album: String?, decibels: Double)] = []
             let stmt = try prepareOnQueue(
               "SELECT scope, sha1, artist, album, decibels FROM volume_adjustment;")
             defer { sqlite3_finalize(stmt) }
-            while sqlite3_step(stmt) == SQLITE_ROW {
+            var status = sqlite3_step(stmt)
+            while status == SQLITE_ROW {
                 ret.append((scope: columnText(stmt, 0) ?? "",
                             sha1: columnText(stmt, 1),
                             artist: columnText(stmt, 2),
                             album: columnText(stmt, 3),
                             decibels: sqlite3_column_double(stmt, 4)))
+                status = sqlite3_step(stmt)
+            }
+            // a failed step must not pass for the end of a shorter list
+            guard status == SQLITE_DONE else {
+                throw JukeboxDatabaseError.step(String(cString: sqlite3_errmsg(db)))
             }
             return ret
-        }) ?? []
+        }
     }
 
     // MARK: - master volume
@@ -881,10 +954,9 @@ public final class JukeboxDatabase: @unchecked Sendable {
     // compose additively.
     private static let masterGainMetaKey = "master_gain_db"
 
-    /// The global master gain (dB). 0 (full volume) when unset or on any error, so
-    /// playback never breaks.
-    public func masterGainDecibels() -> Double {
-        guard let raw = try? metaValue(forKey: Self.masterGainMetaKey),
+    /// The global master gain (dB). 0 (full volume) when unset.
+    public func masterGainDecibels() throws -> Double {
+        guard let raw = try metaValue(forKey: Self.masterGainMetaKey),
               let db = Double(raw) else { return 0 }
         return db
     }
