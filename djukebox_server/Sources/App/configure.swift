@@ -143,6 +143,18 @@ public func checkMusicDirectory(_ path: String) throws {
     }
 }
 
+/// The one-time import of the legacy .txt history. Unless all of it can be read,
+/// nothing is marked imported and the next start tries again. That includes a
+/// missing folder, which may only be on a volume that is not mounted yet.
+func importLegacyHistoryIfNeeded(into database: JukeboxDatabase, from directory: String) {
+    guard !database.isLegacyHistoryImported() else { return }
+    do {
+        try database.importLegacyHistory(History.legacyEvents(inDirectory: directory))
+    } catch {
+        Log.e("legacy history not imported from \(directory), will retry at next start: \(error)")
+    }
+}
+
 // configures your application
 public func configure(_ app: Application) throws {
     Log.handlers =
@@ -177,14 +189,7 @@ public func configure(_ app: Application) throws {
         jukeboxDatabase.reconcile(musicDir: musicDir, into: trackFinder)
     }
 
-    // one-time import of the legacy .txt history into the database
-    if !jukeboxDatabase.isLegacyHistoryImported() {
-        do {
-            try jukeboxDatabase.importLegacyHistory(History.legacyEvents(inDirectory: historyDir))
-        } catch {
-            Log.e("legacy history import failed: \(error)")
-        }
-    }
+    importLegacyHistoryIfNeeded(into: jukeboxDatabase, from: historyDir)
 
     // load the persisted play history into the in-RAM mirror
     do {
