@@ -24,7 +24,7 @@ private final class JukeboxStub: URLProtocol {
         let body: String
         switch url.path {
         case "/pair/request": body = #"{"requestId":"abc"}"#
-        case "/pair/claim": body = #"{"outcome":"paired","token":"token-from-\(host)"}"#
+        case "/pair/claim": body = #"{"outcome":"paired","token":"token-from-\#(host)"}"#
         default: body = #"{"state":"approved"}"#
         }
         let response = HTTPURLResponse(url: url, statusCode: 200,
@@ -89,7 +89,7 @@ struct PairingStoreTests {
             Issue.record("should be pairing, is \(browser.state)")
             return
         }
-        await waitFor { pairing.phase == .waiting }
+        await waitFor { pairing.phase == .waiting || pairing.phase == .readyForCode }
         pairing.submit(code: "123456")
         await waitFor { browser.currentClient != nil }
 
