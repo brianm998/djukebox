@@ -634,8 +634,16 @@ public class TrackFetcher {
         self.refreshQueue()
     }
     
-    func search(for searchQuery: String) -> [AudioTrack] {
-        guard searchQuery.count > 3 else { return [] }
+    static let minimumSearchLength = 2
+
+    // the part of what was typed that is searched for
+    static func searchTerm(_ typed: String) -> String {
+        typed.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func search(for typed: String) -> [AudioTrack] {
+        let searchQuery = Self.searchTerm(typed)
+        guard searchQuery.count >= Self.minimumSearchLength else { return [] }
 
         let revision = catalogRevision
         if let lastSearch, lastSearch.query == searchQuery, lastSearch.revision == revision {

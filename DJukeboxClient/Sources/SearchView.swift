@@ -1,5 +1,23 @@
 import SwiftUI
 
+// what the search panel says instead of showing a blank list
+enum SearchMessage: Equatable {
+    case tooShort
+    case noMatches(String)
+
+    @MainActor
+    init?(query: String, hasResults: Bool) {
+        let term = TrackFetcher.searchTerm(query)
+        if term.count < TrackFetcher.minimumSearchLength {
+            self = .tooShort
+        } else if hasResults {
+            return nil
+        } else {
+            self = .noMatches(term)
+        }
+    }
+}
+
 public struct SearchView: View {
     var trackFetcher: TrackFetcher
     @State private var searchQuery: String = "" 
@@ -30,6 +48,19 @@ public struct SearchView: View {
                 }
             }
             .djListChrome()
+            .overlay {
+                // of the query the results are for, so typing doesn't flash "no matches"
+                switch SearchMessage(query: searchedQuery, hasResults: !results.isEmpty) {
+                case .tooShort:
+                    ContentUnavailableView(
+                        "Type at least \(TrackFetcher.minimumSearchLength) characters",
+                        systemImage: "magnifyingglass")
+                case .noMatches(let term):
+                    ContentUnavailableView.search(text: term)
+                case nil:
+                    EmptyView()
+                }
+            }
         }
         .task(id: SearchKey(query: searchQuery, catalogRevision: trackFetcher.catalogRevision)) {
             // wait for a pause in typing; a newer key cancels this one
