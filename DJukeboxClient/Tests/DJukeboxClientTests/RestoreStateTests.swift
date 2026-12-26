@@ -105,6 +105,7 @@ struct RestoreStateTests {
                                               playingTrack: "a",
                                               playingTrackPosition: 120,
                                               pendingTracks: ["b"]))
+        fetcher.start()
 
         #expect(doghouse.playingTrack?.SHA1 == "a")
         #expect(doghouse.playingTrackPosition == 120)
