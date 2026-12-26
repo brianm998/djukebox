@@ -9,6 +9,17 @@ final class AudioTrackTests: XCTestCase {
         }
     }
 
+    func testSanitizedKeepsPlainAndApproximateDurations() {
+        for duration in ["0:07:11", " 0:07:11 ", "0:07:11 (approx)"] {
+            let sanitized = track(duration: duration).sanitized
+            XCTAssertEqual(sanitized.Duration, "0:07:11", duration)
+            XCTAssertEqual(sanitized.timeInterval, 431, duration)
+        }
+        for duration in [nil, "", " ", "(approx)"] {
+            XCTAssertNil(track(duration: duration).sanitized.Duration, duration ?? "nil")
+        }
+    }
+
     func testUnparseableDurationIsUnknown() {
         for duration in [nil, "", " ", "nan:nan:nan", "1:2", "inf:0:0", "0:-1:00",
                          "1e308:0:0", "0:07:xx", "(approx)"] {
