@@ -1,3 +1,4 @@
 # Tests that went red on develop and were fixed; keep them green (under 10 s each).
 # One per line: name, then the command that runs it from the repository root.
 ios_signing  bash scripts/tests/release/test_ios_signing.sh
+ios_app_report  bash scripts/tests/ci/test_app_report.sh
