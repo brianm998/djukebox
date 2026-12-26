@@ -220,13 +220,20 @@ public class TrackFetcher {
     // it to close the /stream socket while offline and reopen it afterwards
     @ObservationIgnored public var onLocalContentOnlyChange: (@MainActor (Bool) -> Void)?
 
+    // the on-device queue's hashes, or what is shown when the player isn't ours
+    private var queuedHashes: [String] {
+        if let local = audioPlayer.player as? AsyncAudioPlayer { return local.queuedHashes }
+        return (currentTrack.map { [$0.SHA1] } ?? []) + pendingTracks.map { $0.SHA1 }
+    }
+
     var runtimeState: RuntimeState {
+        let hashes = queuedHashes
         return RuntimeState(isPaused: self.audioPlayer.player?.isPaused ?? false,
                             isOffline: self.useLocalContentOnly,
                             playingQueue: self.queueType,
-                            playingTrack: currentTrack?.SHA1,
+                            playingTrack: hashes.first,
                             playingTrackPosition: self.audioPlayer.player?.playingTrackPosition ?? 0,
-                            pendingTracks: self.pendingTracks.map { $0.SHA1 })
+                            pendingTracks: Array(hashes.dropFirst()))
     }
 
     @ObservationIgnored fileprivate var initialRuntimeState: RuntimeState?
@@ -259,7 +266,7 @@ public class TrackFetcher {
     // what changes when the queue or pause state does, but not the position
     private var currentShape: [String] {
         let paused = (audioPlayer.player?.isPaused ?? false) ? "paused" : "playing"
-        return [paused, currentTrack?.SHA1 ?? ""] + pendingTracks.map { $0.SHA1 }
+        return [paused] + queuedHashes
     }
     @ObservationIgnored private var lastPersistedShape: [String] = []
     @ObservationIgnored private var lastPersisted: ContinuousClock.Instant?

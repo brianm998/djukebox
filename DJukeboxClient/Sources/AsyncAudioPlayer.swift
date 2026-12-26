@@ -75,16 +75,23 @@ public class AsyncAudioPlayer: AsyncAudioPlayerType {
         return player.playingTrack is AudioTrack ? 0 : 1
     }
 
+    // The playing track, if any, then the pending ones: what gets saved. Taken
+    // from the player, so a track that can't be shown is still kept.
+    var queuedHashes: [String] {
+        (player.playingTrack.map { [$0.SHA1] } ?? []) + player.trackQueue
+    }
+
     fileprivate var playingQueue: PlayingQueue {
         var trackQueue: [AudioTrack] = []
         if let playingTrack = player.playingTrack as? AudioTrack {
             trackQueue.append(playingTrack)
         }
         for queueHash in player.trackQueue {
-            if let queueTrack = fetcher?.trackMap[queueHash] {
+            // not trackMap: a queued stream is still queued while offline
+            if let queueTrack = fetcher?.catalog.audioTrack(forHash: queueHash) as? AudioTrack {
                 trackQueue.append(queueTrack)
             } else {
-                Log.i("HOLY FUCK")
+                Log.w("no metadata for queued track \(queueHash); not showing it")
             }
         }
         return PlayingQueue(isPaused: player.isPaused,
@@ -99,7 +106,7 @@ public class AsyncAudioPlayer: AsyncAudioPlayerType {
         let offset = pendingTracksOffset
         guard fromIndex >= 0,
               toIndex >= 0,
-              let track = fetcher?.trackMap[hash],
+              let track = fetcher?.catalog.audioTrack(forHash: hash),
               player.move(track: track,
                           fromIndex: fromIndex + offset,
                           toIndex: toIndex + offset)
