@@ -1,0 +1,12 @@
+#!/bin/bash
+# STUB_PLATFORM_MISSING: list destinations as Xcode does without the platform.
+echo "xcodebuild $*" >> "$STUB_LOG"
+case "$1" in
+    -version) echo "Xcode 26.1.1" ;;
+    -showdestinations)
+        if [ -n "${STUB_PLATFORM_MISSING:-}" ]; then
+            echo '{ platform:iOS, name:Any iOS Device, error:iOS 26.1 is not installed. Please download and install the platform from Xcode > Settings > Components. }'
+        else
+            echo '{ platform:iOS Simulator, name:Any iOS Simulator Device }'
+        fi ;;
+esac
