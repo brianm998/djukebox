@@ -101,7 +101,8 @@ struct CatalogLoadTests {
         try await Task.sleep(for: .milliseconds(100))
 
         #expect(fetcher.allTracks.isEmpty)
-        #expect(fetcher.loadState == .loaded)
+        // not .loaded: there is nowhere to read local tracks from
+        #expect(fetcher.loadState == .failed)
     }
 
     @Test func historyFillsInWhenItArrivesBeforeTheTracks() async throws {
