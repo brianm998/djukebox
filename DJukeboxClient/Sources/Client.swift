@@ -288,7 +288,8 @@ public class Client {
         // here is what makes ingest(_:) callable at all. Unifying onto one stream
         // consumed on the main actor is therefore strictly simpler, not a behavior
         // change for any of the three.
-        let socket = ServerStreamSocket(baseURL: serverURL, token: token)
+        let socket = ServerStreamSocket(baseURL: serverURL, token: token,
+                                        onUnauthorized: onUnauthorized)
         self.streamSocket = socket
         if let socket {
             // the writer is weak too: the player holds it for as long as the fetcher
