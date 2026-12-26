@@ -148,8 +148,10 @@ private extension NWListener {
         let server = try UnauthorizedServer()
         let port = try await server.start()
         let reports = Recorder()
-        let socket = try #require(ServerStreamSocket(baseURL: "http://127.0.0.1:\(port)", token: "t",
-                                                     onUnauthorized: { reports.add("401") }))
+        // built outside #require: the macro's expansion drops the closure's @Sendable
+        let made = ServerStreamSocket(baseURL: "http://127.0.0.1:\(port)", token: "t",
+                                      onUnauthorized: { reports.add("401") })
+        let socket = try #require(made)
         await socket.connect()
         let deadline = Date().addingTimeInterval(10)
         while reports.all.isEmpty && Date() < deadline {
@@ -169,9 +171,10 @@ private extension NWListener {
         let server = try SendingServer(messages: ["not json", "{}", #"{"type":"queue"}"#])
         let port = try await server.start()
         let warnings = Recorder()
-        let socket = try #require(ServerStreamSocket(baseURL: "http://127.0.0.1:\(port)", token: "t",
-                                                     onUnauthorized: nil,
-                                                     logWarning: { warnings.add($0) }))
+        let made = ServerStreamSocket(baseURL: "http://127.0.0.1:\(port)", token: "t",
+                                      onUnauthorized: nil,
+                                      logWarning: { warnings.add($0) })
+        let socket = try #require(made)
         await socket.connect()
         var types: [String] = []
         for await frame in socket.frames {
