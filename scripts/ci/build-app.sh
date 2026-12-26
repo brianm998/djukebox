@@ -9,11 +9,16 @@
 #        scripts/ci/build-app.sh --report ios|mac
 #
 # --report prints `test <app> app build ... ok|FAILED` for the last build, for
-# the MASON suite, whose build phase does the work.
+# the MASON suite, whose build phase does the work. With no passed build in this
+# checkout it builds first: MASON's run of the command at the base commit skips
+# the suite's build phase, in a fresh checkout.
 source "$(dirname "$0")/lib.sh"
 
 if [[ "${1:-}" == --report ]]; then
   app=${2:?usage: $0 --report ios|mac}
+  if [[ ! -f "$root/.build/logs/app-$app.ok" ]]; then
+    bash "$root/scripts/ci/build-app.sh" "$app" >&2 || true
+  fi
   if [[ -f "$root/.build/logs/app-$app.ok" ]]; then
     echo "test $app app build ... ok"
     exit 0
