@@ -67,6 +67,7 @@ func makeFetcher(tracks: [AudioTrack] = []) -> TrackFetcher {
     let fetcher = TrackFetcher(withServer: OfflineServer())
     fetcher.allTracks = tracks
     fetcher.trackMap = Dictionary(uniqueKeysWithValues: tracks.map { ($0.SHA1, $0) })
+    fetcher.catalog.update(trackMap: fetcher.trackMap)   // as a real load does
     return fetcher
 }
 

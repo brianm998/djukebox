@@ -215,6 +215,7 @@ struct AsyncAudioPlayerTests {
         let queue = try await player.listPlayingQueue()
 
         #expect(queue.tracks.map { $0.SHA1 } == ["a", "b", "c"])
+        withExtendedLifetime((server, fetcher)) {}
     }
 
     @Test func offlineStopAndMoveActOnTheIntendedTracks() async throws {
@@ -228,6 +229,7 @@ struct AsyncAudioPlayerTests {
         _ = try await player.stopPlayingTrack(withHash: "a", atIndex: -1)
         #expect(doghouse.playingTrack?.SHA1 == "c")
         #expect(doghouse.trackQueue == ["b"])
+        withExtendedLifetime((server, fetcher)) {}
     }
 
     @Test func theSavedQueueKeepsStreamedTracksAfterGoingOffline() throws {
@@ -241,6 +243,7 @@ struct AsyncAudioPlayerTests {
         let saved = RuntimeState.saved(defaultPlayingQueue: .local, from: url)
         #expect(saved.playingTrack == "a")
         #expect(saved.pendingTracks == ["b", "c"])
+        withExtendedLifetime((server, fetcher)) {}
     }
 }
 
