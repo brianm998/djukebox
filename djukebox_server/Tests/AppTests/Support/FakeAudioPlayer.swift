@@ -18,12 +18,19 @@ final class FakeAudioPlayer: AudioPlayerType, @unchecked Sendable {
 
     func play(sha1Hash: String) { trackQueue.append(sha1Hash) }
 
-    func stopPlaying(sha1Hash: String, atIndex index: Int) {
-        guard trackQueue.indices.contains(index), trackQueue[index] == sha1Hash else { return }
+    func stopPlaying(sha1Hash: String, atIndex index: Int) -> Bool {
+        if index == -1 { return skip(sha1Hash: sha1Hash) }
+        guard trackQueue.indices.contains(index), trackQueue[index] == sha1Hash else { return false }
         trackQueue.remove(at: index)
+        return true
     }
 
     func skip() { skipCount += 1 }
+    func skip(sha1Hash: String) -> Bool {
+        guard playingTrack?.SHA1 == sha1Hash else { return false }
+        skip()
+        return true
+    }
     func pause() { isPaused = true }
     func resume() { isPaused = false }
     func clearQueue() { trackQueue.removeAll() }

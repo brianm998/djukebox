@@ -50,8 +50,12 @@ final class FakeAudioPlayer: AudioPlayerType {
     var stoppedIndexes: [Int] = []
     var moves: [[Int]] = []   // [fromIndex, toIndex]
 
-    func stopPlaying(sha1Hash: String, atIndex index: Int) { stoppedIndexes.append(index) }
+    func stopPlaying(sha1Hash: String, atIndex index: Int) -> Bool {
+        stoppedIndexes.append(index)
+        return true
+    }
     func skip() {}
+    func skip(sha1Hash: String) -> Bool { true }
     func pause() { isPaused = true }
     func resume() { isPaused = false }
     func clearQueue() { trackQueue = [] }
