@@ -29,11 +29,6 @@ private final class MasterServer: ServerType, @unchecked Sendable {
 
 @MainActor
 struct VolumeTests {
-    private func makeStore() -> MasterGainStore {
-        let name = "VolumeTests-\(UUID().uuidString)"
-        return MasterGainStore(defaults: UserDefaults(suiteName: name)!)
-    }
-
     private func makeLocal(server: ServerType) -> (TrackFetcher, FakeAudioPlayer) {
         let fetcher = TrackFetcher(withServer: server)
         let tracks = [makeTrack("a"), makeTrack("b")]
@@ -91,7 +86,9 @@ struct VolumeTests {
 
     @Test func offlineMasterChangeIsSavedAndSentOnReconnect() async {
         let server = MasterServer()
-        let store = makeStore()
+        let environment = makeEnvironment()
+        defer { environment.remove() }
+        let store = MasterGainStore(defaults: environment.defaults)
         let (fetcher, _) = makeLocal(server: server)
         fetcher.masterGainStore = store
         fetcher.useLocalContentOnly = true
@@ -114,7 +111,9 @@ struct VolumeTests {
     @Test func failedSendStaysPendingForTheNextLaunch() async {
         let server = MasterServer()
         server.reachable = false
-        let store = makeStore()
+        let environment = makeEnvironment()
+        defer { environment.remove() }
+        let store = MasterGainStore(defaults: environment.defaults)
         let (fetcher, _) = makeLocal(server: server)
         fetcher.masterGainStore = store
 
@@ -132,7 +131,9 @@ struct VolumeTests {
 
     @Test func masterLevelFromTheServerIsReapplied() async throws {
         let server = MasterServer()
-        let store = makeStore()
+        let environment = makeEnvironment()
+        defer { environment.remove() }
+        let store = MasterGainStore(defaults: environment.defaults)
         let (fetcher, fake) = makeLocal(server: server)
         fetcher.masterGainStore = store
 

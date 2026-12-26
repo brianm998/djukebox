@@ -69,3 +69,37 @@ func makeFetcher(tracks: [AudioTrack] = []) -> TrackFetcher {
     fetcher.trackMap = Dictionary(uniqueKeysWithValues: tracks.map { ($0.SHA1, $0) })
     return fetcher
 }
+
+// All test environments live under one directory, removed when the run ends.
+private let testRoot: URL = {
+    let root = FileManager.default.temporaryDirectory
+        .appendingPathComponent("DJukeboxClientTests-\(UUID().uuidString)", isDirectory: true)
+    atexit { try? FileManager.default.removeItem(at: testRoot) }
+    return root
+}()
+
+// A ClientEnvironment of its own, so a test never touches this machine's
+// library, state files or preferences.
+func makeEnvironment() -> ClientEnvironment {
+    let root = testRoot.appendingPathComponent(UUID().uuidString, isDirectory: true)
+    try! FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    return ClientEnvironment(libraryDirectory: root.appendingPathComponent("Library", isDirectory: true),
+                             stateDirectory: root.appendingPathComponent("State", isDirectory: true),
+                             // a path as the suite name keeps the plist out of ~/Library/Preferences
+                             defaults: UserDefaults(suiteName: defaultsName(in: root))!,
+                             session: URLSession(configuration: .ephemeral),
+                             downloads: TrackDownloads())
+}
+
+private func defaultsName(in root: URL) -> String {
+    root.appendingPathComponent("Preferences").path
+}
+
+extension ClientEnvironment {
+    // Removes the defaults domain and the files of a makeEnvironment() one.
+    func remove() {
+        guard let root = libraryDirectory?.deletingLastPathComponent() else { return }
+        defaults.removePersistentDomain(forName: defaultsName(in: root))
+        try? FileManager.default.removeItem(at: root)
+    }
+}

@@ -213,8 +213,11 @@ public func configure(_ app: Application) throws {
 func announceAfterBinding(_ app: Application,
                           announce: @escaping @Sendable (Int) -> Void = advertiseService)
 {
+    // created here, before any request can ask for it
+    let streamSockets = app.streamSockets
     app.servers.use { app in
-        AnnouncingServer(base: app.http.server.shared, announce: announce)
+        AnnouncingServer(base: app.http.server.shared, announce: announce,
+                         streamSockets: streamSockets)
     }
 }
 

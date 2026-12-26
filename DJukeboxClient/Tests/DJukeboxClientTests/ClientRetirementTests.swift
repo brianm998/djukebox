@@ -46,6 +46,7 @@ private struct Sandbox {
                             initialQueueType: .local,
                             restoring: RuntimeState(isPaused: true, isOffline: false,
                                                     playingQueue: .local),
+                            environment: makeEnvironment(), onUnauthorized: nil,
                             makeLocalTracks: {
             LocalTracks(trackFinder: $0, directory: dir, scanDisk: false,
                         downloads: downloads)
