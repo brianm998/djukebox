@@ -13,6 +13,7 @@ public enum JukeboxDatabaseError: Error {
     case prepare(String)
     case step(String)
     case notADirectory(String)
+    case outsideMusicDirectory(String)
     // the client named no usable volume scope, or left out a field it needs
     case invalidScope(String)
 }
@@ -27,6 +28,26 @@ public struct IngestReport: Codable, Sendable {
 private struct MissingAudioFile: Error, CustomStringConvertible {
     let path: String
     var description: String { "audio file missing: \(path)" }
+}
+
+private struct EscapingFilename: Error, CustomStringConvertible {
+    let filename: String
+    var description: String { "Filename leaves the sidecar's directory: \(filename)" }
+}
+
+/// Whether a sidecar's `Filename` names something below the sidecar's own
+/// directory. Any ".." is refused: after a symlink it need not lead back.
+private func staysInDirectory(_ filename: String) -> Bool {
+    let parts = filename.split(separator: "/").filter { $0 != "." }
+    return !parts.isEmpty && !parts.contains("..")
+}
+
+/// `path` with every symlink and ".." resolved, as the kernel would follow it;
+/// nil when there is nothing there.
+private func resolvedPath(_ path: String) -> String? {
+    guard let resolved = realpath(path, nil) else { return nil }
+    defer { free(resolved) }
+    return String(cString: resolved)
 }
 
 /// A small synchronous SQLite store: the persistent record of the track catalog
@@ -438,6 +459,7 @@ public final class JukeboxDatabase: @unchecked Sendable {
                abs(row.mtime - mtime) < 0.001,
                let track = existingMeta[row.sha1],
                !(reparseMissingDurations && track.Duration == nil),
+               staysInDirectory(track.Filename),
                FileManager.default.fileExists(atPath: row.audioPath)
             {
                 // unchanged sidecar with a reachable audio file: reuse stored
@@ -458,6 +480,8 @@ public final class JukeboxDatabase: @unchecked Sendable {
                 resultPaths[file.track.SHA1, default: []].append(URL(fileURLWithPath: file.audioPath))
             } catch let error as MissingAudioFile {
                 Log.d("\(jsonPath): \(error)")
+            } catch let error as EscapingFilename {
+                Log.e("\(jsonPath): \(error)")
             } catch let error as DecodingError {
                 Log.e("could not decode track json \(jsonPath): \(error)")
             } catch CocoaError.fileReadNoSuchFile {
@@ -529,17 +553,16 @@ public final class JukeboxDatabase: @unchecked Sendable {
     /// Ingests a single directory at runtime (the `/discover` route): upserts
     /// what it finds and merges it into `trackFinder`, without the
     /// mark-unavailable sweep that a full reconcile performs. Throws when the
-    /// directory cannot be walked or the database write fails; files that could
-    /// not be ingested are listed in the report.
-    public func ingest(directory: String, into trackFinder: TrackFinder) throws -> IngestReport {
-        var isDirectory: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: directory, isDirectory: &isDirectory),
-              isDirectory.boolValue
-        else { throw JukeboxDatabaseError.notADirectory(directory) }
+    /// directory is not `musicDir` or below it, cannot be walked, or the
+    /// database write fails; files that could not be ingested are listed in the
+    /// report.
+    public func ingest(directory: String, musicDir: String,
+                       into trackFinder: TrackFinder) throws -> IngestReport
+    {
+        let dirURL = try confined(directory, to: musicDir)
 
         catalogLock.lock(); defer { catalogLock.unlock() }
         let now = Date().timeIntervalSince1970
-        let dirURL = URL(fileURLWithPath: directory, isDirectory: true)
         var found = [ScannedFile]()
         var failures = [String]()
         let walked = forEachSidecar(in: dirURL, onError: { url, error in
@@ -568,6 +591,29 @@ public final class JukeboxDatabase: @unchecked Sendable {
         for failure in failures { Log.e("ingest failed for \(failure)") }
         Log.i("ingest: \(found.count) tracks from \(directory), \(failures.count) failures")
         return IngestReport(ingested: found.count, failures: failures)
+    }
+
+    /// The URL to walk for `directory`, once it is known to be `musicDir` or
+    /// below it. It is spelled from `musicDir`, as `reconcile` spells it, so
+    /// that one sidecar is never stored under two paths.
+    private func confined(_ directory: String, to musicDir: String) throws -> URL {
+        var isDirectory: ObjCBool = false
+        guard let resolved = resolvedPath(directory),
+              FileManager.default.fileExists(atPath: resolved, isDirectory: &isDirectory),
+              isDirectory.boolValue
+        else { throw JukeboxDatabaseError.notADirectory(directory) }
+
+        let musicURL = URL(fileURLWithPath: musicDir, isDirectory: true)
+        guard let root = resolvedPath(musicDir) else {
+            throw JukeboxDatabaseError.outsideMusicDirectory(directory)
+        }
+        if resolved == root { return musicURL }
+        let prefix = root.hasSuffix("/") ? root : root + "/"
+        guard resolved.hasPrefix(prefix) else {
+            throw JukeboxDatabaseError.outsideMusicDirectory(directory)
+        }
+        return musicURL.appendingPathComponent(String(resolved.dropFirst(prefix.count)),
+                                               isDirectory: true)
     }
 
     // MARK: - sidecar files
@@ -600,6 +646,9 @@ public final class JukeboxDatabase: @unchecked Sendable {
 
     private func scanSidecar(_ url: URL, mtime: Double) throws -> ScannedFile {
         let track = try JSONDecoder().decode(AudioTrack.self, from: Data(contentsOf: url)).sanitized
+        guard staysInDirectory(track.Filename) else {
+            throw EscapingFilename(filename: track.Filename)
+        }
         let audioURL = url.deletingLastPathComponent()
           .appendingPathComponent(track.Filename, isDirectory: false)
         guard FileManager.default.fileExists(atPath: audioURL.path) else {
