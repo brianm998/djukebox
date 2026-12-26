@@ -63,9 +63,8 @@ public class AsyncAudioPlayer: AsyncAudioPlayerType {
     public func stopPlayingTrack(withHash hash: String,
                           atIndex index: Int) async throws -> Bool {
         // a negative index means the playing track, not a pending one
-        player.stopPlaying(sha1Hash: hash,
-                           atIndex: index < 0 ? index : index + pendingTracksOffset)
-        return true
+        return player.stopPlaying(sha1Hash: hash,
+                                  atIndex: index < 0 ? index : index + pendingTracksOffset)
     }
 
     // The UI's pending tracks are playingQueue.tracks minus the first. With no

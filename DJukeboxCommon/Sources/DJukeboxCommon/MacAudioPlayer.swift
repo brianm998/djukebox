@@ -235,18 +235,15 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
         needsReschedule = false
     }
 
-    public func stopPlaying(sha1Hash: String, atIndex index: Int) {
-        Log.d("should stop playing \(sha1Hash) trackQueue.count \(trackQueue.count)");
-        stateLock.withLock { state in
-            for (trackIndex, hash) in state.trackQueue.enumerated() {
-                Log.d("index \(trackIndex) hash \(sha1Hash)")
-                if hash == sha1Hash,
-                   index == trackIndex
-                {
-                    Log.d("index \(index) needs to be removed")
-                    state.trackQueue.remove(at: index)
-                }
-            }
+    public func stopPlaying(sha1Hash: String, atIndex index: Int) -> Bool {
+        if index == -1 { return skip(sha1Hash: sha1Hash) }
+        Log.d("should stop playing \(sha1Hash) at index \(index)")
+        return stateLock.withLock { state in
+            guard state.trackQueue.indices.contains(index),
+                  state.trackQueue[index] == sha1Hash
+            else { return false }
+            state.trackQueue.remove(at: index)
+            return true
         }
     }
 
@@ -268,22 +265,45 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
 
     // skips the currently playing song, removing it from the playlist
     public func skip() {
-        dispatchQueue.async { [weak self] in
-            guard let self else { return }
-            if let track = self.playingTrack {
-                do {
-                    try self.historyWriter.writeSkip(of: track.SHA1, at: Date())
-                } catch {
-                    Log.d("coudn't write history: \(error)")
-                }
-                // keep skipped songs out of history (track these?)
-                self.stateLock.withLock { $0.playingTrack = nil }
+        dispatchQueue.async { [weak self] in self?.skipPlayingTrack() }
+    }
+
+    // The comparison and the skip are one step on dispatchQueue, so the track
+    // can't change between them. Must not be called on dispatchQueue.
+    public func skip(sha1Hash: String) -> Bool {
+        dispatchQueue.sync {
+            if let track = playingTrack {
+                guard track.SHA1 == sha1Hash else { return false }
+                skipPlayingTrack()
+                return true
             }
-            // invalidate any in-flight completion callback before stopping the node
-            self.playGeneration &+= 1
-            self.playerNode.stop()
-            self.playingDone()
+            // Nothing is playing (the engine would not start), so clients show the
+            // head of the queue as the current track: drop it and try the next.
+            let dropped = stateLock.withLock { state in
+                guard state.trackQueue.first == sha1Hash else { return false }
+                state.trackQueue.removeFirst()
+                return true
+            }
+            if dropped { serviceQueue() }
+            return dropped
         }
+    }
+
+    // must be called on dispatchQueue
+    private func skipPlayingTrack() {
+        if let track = playingTrack {
+            do {
+                try historyWriter.writeSkip(of: track.SHA1, at: Date())
+            } catch {
+                Log.d("coudn't write history: \(error)")
+            }
+            // keep skipped songs out of history (track these?)
+            stateLock.withLock { $0.playingTrack = nil }
+        }
+        // invalidate any in-flight completion callback before stopping the node
+        playGeneration &+= 1
+        playerNode.stop()
+        playingDone()
     }
 
     public func pause() {

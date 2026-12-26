@@ -576,11 +576,36 @@ final class AppTests: XCTestCase {
 
     func testStopAtIndexMinusOneSkips() async throws {
         try await withQueue { tester, player, token in
+            player.playingTrack = trackFinder.audioTrack(forHash: self.trackA)
+            player.trackQueue = [self.trackB, self.trackC]
             let stop = try await self.send(tester, .GET, "stop/\(self.trackA)/-1", token: token)
             XCTAssertEqual(stop.status, .ok)
             XCTAssertEqual(player.skipCount, 1)
             let res = try await self.send(tester, .GET, "queue", token: token)
             XCTAssertEqual(try self.queuedHashes(res), [self.trackA, self.trackB, self.trackC])
+        }
+    }
+
+    func testStopNamingATrackThatIsNotPlayingIsNotFound() async throws {
+        try await withQueue { tester, player, token in
+            player.playingTrack = trackFinder.audioTrack(forHash: self.trackA)
+            for path in ["stop/\(self.trackB)/-1", "stop/\(self.trackB)"] {
+                let res = try await self.send(tester, .GET, path, token: token)
+                XCTAssertEqual(res.status, .notFound, path)
+            }
+            XCTAssertEqual(player.skipCount, 0)
+            XCTAssertEqual(player.playingTrack?.SHA1, self.trackA)
+        }
+    }
+
+    func testStopAtStaleIndexIsBadRequestAndLeavesQueue() async throws {
+        try await withQueue { tester, player, token in
+            for index in ["0", "3", "-2"] {
+                let res = try await self.send(tester, .GET, "stop/\(self.trackB)/\(index)", token: token)
+                XCTAssertEqual(res.status, .badRequest, index)
+            }
+            XCTAssertEqual(player.trackQueue, [self.trackA, self.trackB, self.trackC])
+            XCTAssertEqual(player.skipCount, 0)
         }
     }
 

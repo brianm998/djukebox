@@ -288,29 +288,36 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
     
     // An index of -1 means the playing track. Any other index is a queue position,
     // resolved by hash if it is stale.
-    public func stopPlaying(sha1Hash: String, atIndex index: Int) {
+    public func stopPlaying(sha1Hash: String, atIndex index: Int) -> Bool {
         Log.d("should stop playing \(sha1Hash) trackQueue.count \(trackQueue.count)");
 
         if index == -1 {
-            if player.items().isEmpty {
-                // Nothing is loaded, so the UI's "playing" track is really the
-                // head of trackQueue (stranded after a failed advance). Drop it
-                // and load the next one, so Stop always moves on.
-                if trackQueue.first == sha1Hash {
-                    trackQueue.removeFirst()
-                }
-                seekTime = nil
-                serviceQueue()   // starts the new item unless paused
-                if player.items().isEmpty { closeAdvanceHold() }
-            } else if playingTrack?.SHA1 == sha1Hash {
-                self.skip()
-            }
+            return skip(sha1Hash: sha1Hash)
         } else if index >= 0,
                   let queueIndex = queueIndex(of: sha1Hash, expectedAt: index)
         {
             Log.d("index \(queueIndex) needs to be removed")
             trackQueue.remove(at: queueIndex)
+            return true
         }
+        return false
+    }
+
+    public func skip(sha1Hash: String) -> Bool {
+        if player.items().isEmpty {
+            // Nothing is loaded, so the UI's "playing" track is really the
+            // head of trackQueue (stranded after a failed advance). Drop it
+            // and load the next one, so Stop always moves on.
+            let dropped = trackQueue.first == sha1Hash
+            if dropped { trackQueue.removeFirst() }
+            seekTime = nil
+            serviceQueue()   // starts the new item unless paused
+            if player.items().isEmpty { closeAdvanceHold() }
+            return dropped
+        }
+        guard playingTrack?.SHA1 == sha1Hash else { return false }
+        self.skip()
+        return true
     }
 
     // where this hash is in trackQueue: the expected index if it still matches,
