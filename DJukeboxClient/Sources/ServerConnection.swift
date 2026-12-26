@@ -34,7 +34,7 @@ public protocol ServerType: Sendable {
 }
 
 // What the live activity needs of the server: somewhere to leave its push token.
-public protocol LiveActivityTokenServing: Sendable {
+public protocol LiveActivityTokenServing: AnyObject, Sendable {
     func registerLiveActivityToken(activityId: String, token: String) async throws
     func deleteLiveActivityToken(activityId: String) async throws
 }
