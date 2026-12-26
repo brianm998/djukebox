@@ -12,7 +12,7 @@ func makeTrack(_ hash: String, duration: String? = "0:01:00") -> AudioTrack {
 // A client with no server, like the offline / local-only one.
 struct OfflineServer: ServerType {
     var authHeaderValue: String { "local" }
-    var url: String { "" }
+    var url = ""   // set for stream URLs that resolve
     var hasServer: Bool { false }
 
     func listTracks() async throws -> [AudioTrack] { throw ServerConnectionError.notConnected }
@@ -67,6 +67,7 @@ func makeFetcher(tracks: [AudioTrack] = []) -> TrackFetcher {
     let fetcher = TrackFetcher(withServer: OfflineServer())
     fetcher.allTracks = tracks
     fetcher.trackMap = Dictionary(uniqueKeysWithValues: tracks.map { ($0.SHA1, $0) })
+    fetcher.catalog.update(trackMap: fetcher.trackMap)   // as a real load does
     return fetcher
 }
 
