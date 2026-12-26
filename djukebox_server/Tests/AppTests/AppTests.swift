@@ -1,4 +1,5 @@
 @testable import App
+import CSQLite
 import XCTVapor
 import Logging
 import NIOCore
@@ -1124,6 +1125,72 @@ final class AppTests: XCTestCase {
             XCTAssertEqual(clear.status, .ok)
             let cleared = try await self.decibels(tester, path, token: token)
             XCTAssertEqual(cleared, 0)
+        }
+    }
+
+    func testNonFiniteLiveVolumeIsBadRequest() async throws {
+        try await withApp { tester, player in
+            let token = try await self.pairedToken(tester)
+            for level in ["nan", "inf", "-inf", "loud"] {
+                let res = try await self.send(tester, .GET, "volume/live/\(level)", token: token)
+                XCTAssertEqual(res.status, .badRequest, level)
+            }
+            XCTAssertEqual(player.liveGains, [])
+
+            let res = try await self.send(tester, .GET, "volume/live/6.5", token: token)
+            XCTAssertEqual(res.status, .ok)
+            XCTAssertEqual(player.liveGains, [6.5])
+        }
+    }
+
+    func testBadVolumeScopeIsBadRequest() async throws {
+        try await withApp { tester, _ in
+            let token = try await self.pairedToken(tester)
+            let bad = [
+                VolumeAdjustment(scope: "song", sha1: self.trackA,
+                                 artist: nil, album: nil, decibels: 3),
+                VolumeAdjustment(scope: "album", sha1: nil,
+                                 artist: "Queen", album: nil, decibels: 3),
+                VolumeAdjustment(scope: "track", sha1: nil,
+                                 artist: nil, album: nil, decibels: 3),
+                VolumeAdjustment(scope: "artist", sha1: nil,
+                                 artist: "", album: nil, decibels: 3)
+            ]
+            for adjustment in bad {
+                for path in ["volume", "volume/clear"] {
+                    let res = try await self.send(tester, .POST, path, token: token,
+                                                  body: adjustment)
+                    XCTAssertEqual(res.status, .badRequest, "\(path) \(adjustment)")
+                }
+            }
+        }
+    }
+
+    func testVolumeReadFailureIsServerError() async throws {
+        try await withApp { tester, _ in
+            let token = try await self.pairedToken(tester)
+            for (path, table) in [("volume", "volume_adjustment"), ("volume/master", "meta")] {
+                // make the read fail by hiding its table from the server
+                try self.runSQL("ALTER TABLE \(table) RENAME TO hidden;")
+                defer { XCTAssertNoThrow(try self.runSQL("ALTER TABLE hidden RENAME TO \(table);")) }
+                let res = try await self.send(tester, .GET, path, token: token)
+                XCTAssertEqual(res.status, .internalServerError, path)
+                // playback carries on with what can still be read
+                XCTAssertEqual(volumeAdjustments.gainDecibels(forHash: self.trackC), 0)
+            }
+        }
+    }
+
+    /// Runs SQL against the server's database over a second connection.
+    private func runSQL(_ sql: String) throws {
+        var db: OpaquePointer?
+        defer { sqlite3_close(db) }
+        XCTAssertEqual(sqlite3_open(databasePath, &db), SQLITE_OK)
+        sqlite3_busy_timeout(db, 5000)
+        let status = sqlite3_exec(db, sql, nil, nil, nil)
+        struct SQLFailure: Error { let message: String }
+        guard status == SQLITE_OK else {
+            throw SQLFailure(message: String(cString: sqlite3_errmsg(db)))
         }
     }
 

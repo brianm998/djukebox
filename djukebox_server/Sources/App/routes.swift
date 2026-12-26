@@ -628,6 +628,16 @@ private let volumeDecibelLimit = 24.0
 // the master knob only attenuates: 0 dB = full volume, down to this many dB of cut.
 private let masterReductionLimit = 30.0
 
+// Runs a volume write off the event loop, answering 400 when the request's
+// scope or the fields it needs are wrong.
+private func rejectingInvalidScope(_ work: @escaping @Sendable () throws -> Void) async throws {
+    do {
+        try await offload(work)
+    } catch JukeboxDatabaseError.invalidScope(let reason) {
+        throw Abort(.badRequest, reason: reason)
+    }
+}
+
 func volumeRoutes(_ protected: any RoutesBuilder) throws {
 
     // list every stored volume adjustment
@@ -636,7 +646,7 @@ func volumeRoutes(_ protected: any RoutesBuilder) throws {
     // read (via queue.sync); offloaded so the event loop isn't blocked for it.
     protected.get("volume") { req async throws -> [VolumeAdjustment] in
         return try await offload {
-            jukeboxDatabase.allVolumeAdjustments().map {
+            try jukeboxDatabase.allVolumeAdjustments().map {
                 VolumeAdjustment(scope: $0.scope, sha1: $0.sha1,
                                  artist: $0.artist, album: $0.album, decibels: $0.decibels)
             }
@@ -663,7 +673,8 @@ func volumeRoutes(_ protected: any RoutesBuilder) throws {
     // curl -H Authorization:<token> localhost:8080/volume/live/6.5
     // NOTE (F32 scoping): only touches in-RAM audioPlayer state, no DB — left sync.
     protected.get("volume", "live", ":decibels") { req -> Response in
-        guard let raw = req.parameters.get("decibels"), let db = Double(raw) else {
+        // "nan" parses, and min/max would turn it into the loudest gain
+        guard let raw = req.parameters.get("decibels"), let db = Double(raw), db.isFinite else {
             throw Abort(.badRequest)
         }
         audioPlayer.setLivePlaybackGain(decibels: max(-96, min(volumeDecibelLimit, db)))
@@ -676,7 +687,7 @@ func volumeRoutes(_ protected: any RoutesBuilder) throws {
     protected.post("volume") { req async throws -> Response in
         let adj = try req.content.decode(VolumeAdjustment.self)
         let clamped = max(-volumeDecibelLimit, min(volumeDecibelLimit, adj.decibels))
-        try await offload {
+        try await rejectingInvalidScope {
             try jukeboxDatabase.setVolumeAdjustment(scope: adj.scope, sha1: adj.sha1,
                                                     artist: adj.artist, album: adj.album,
                                                     decibels: clamped,
@@ -690,7 +701,7 @@ func volumeRoutes(_ protected: any RoutesBuilder) throws {
     // F32: clearVolumeAdjustment is a real synchronous SQLite write; offloaded.
     protected.post("volume", "clear") { req async throws -> Response in
         let adj = try req.content.decode(VolumeAdjustment.self)
-        try await offload {
+        try await rejectingInvalidScope {
             try jukeboxDatabase.clearVolumeAdjustment(scope: adj.scope, sha1: adj.sha1,
                                                       artist: adj.artist, album: adj.album)
         }
@@ -703,7 +714,7 @@ func volumeRoutes(_ protected: any RoutesBuilder) throws {
     // F32: masterGainDecibels reads through the database's `meta` table
     // synchronously; offloaded.
     protected.get("volume", "master") { req async throws -> MasterVolume in
-        let db = try await offload { jukeboxDatabase.masterGainDecibels() }
+        let db = try await offload { try jukeboxDatabase.masterGainDecibels() }
         return MasterVolume(decibels: db)
     }
 
