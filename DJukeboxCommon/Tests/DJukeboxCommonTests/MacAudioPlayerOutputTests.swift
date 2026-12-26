@@ -137,6 +137,60 @@ private struct Rig {
         #expect(rig.player.playingTrackPosition == position)
     }
 
+    // the audio queue is held so the track start and pause() are both pending
+    @Test func pauseAfterAQueuedPlayStaysPaused() throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        rig.player.dispatchQueue.suspend()
+        rig.player.play(sha1Hash: "a")
+        rig.player.pause()
+        rig.player.dispatchQueue.resume()
+        rig.settle()
+
+        #expect(rig.player.isPaused)
+        #expect(rig.player.playingTrack?.SHA1 == "a")
+        let position = try #require(rig.player.playingTrackPosition)
+        try rig.render(chunks: 4)
+        #expect(rig.player.playingTrackPosition == position)
+    }
+
+    @Test func pauseAfterAQueuedSkipStaysPaused() throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        rig.player.play(sha1Hashes: ["a", "b"])
+        rig.settle()
+        try rig.render(chunks: 2)
+
+        rig.player.dispatchQueue.suspend()
+        rig.player.skip()
+        rig.player.pause()
+        rig.player.dispatchQueue.resume()
+        rig.settle()
+
+        #expect(rig.player.isPaused)
+        #expect(rig.player.playingTrack?.SHA1 == "b")
+        let position = try #require(rig.player.playingTrackPosition)
+        try rig.render(chunks: 4)
+        #expect(rig.player.playingTrackPosition == position)
+    }
+
+    @Test func resumeAfterAQueuedPauseStaysResumed() throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        rig.player.play(sha1Hash: "a")
+        rig.settle()
+
+        rig.player.dispatchQueue.suspend()
+        rig.player.pause()
+        rig.player.resume()
+        rig.player.dispatchQueue.resume()
+        rig.settle()
+
+        #expect(!rig.player.isPaused)
+        try rig.renderUntilPlayed(1)
+        #expect(rig.history.plays == ["a"])
+    }
+
     @Test func aConfigurationChangeWhilePausedStaysPausedUntilResumed() throws {
         let rig = try Rig()
         defer { rig.cleanUp() }

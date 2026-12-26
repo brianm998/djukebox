@@ -314,6 +314,8 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
             // read the position first: a paused node no longer reports one
             self.holdPosition()
             self.playerNode.pause()
+            // set again: a track start queued ahead of this block clears it
+            self.isPaused = true
         }
     }
 
@@ -321,6 +323,8 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
         isPaused = false
         dispatchQueue.async { [weak self] in
             guard let self else { return }
+            // set again: a pause() block queued ahead of this one sets it
+            self.isPaused = false
             // With no file loaded nothing is connected to the engine, and starting
             // it raises an Objective-C exception that Swift cannot catch. There
             // may be a queue left over from an engine that would not start.
