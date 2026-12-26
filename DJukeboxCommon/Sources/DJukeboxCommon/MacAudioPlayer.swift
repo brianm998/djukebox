@@ -89,9 +89,13 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
     }
 
     // The player node's sample clock is reset (via stop()) before each segment is
-    // scheduled. nil while the node is paused or the engine is stopped.
+    // scheduled. nil while the node is paused or the engine is stopped, or before
+    // the node has rendered.
     private func nodePosition(segmentStart: TimeInterval) -> TimeInterval? {
+        // a node that has not rendered yet can report a time with neither field
+        // valid, and playerTime(forNodeTime:) raises on it
         guard let nodeTime = playerNode.lastRenderTime,
+              nodeTime.isSampleTimeValid || nodeTime.isHostTimeValid,
               let playerTime = playerNode.playerTime(forNodeTime: nodeTime),
               playerTime.sampleRate > 0
         else { return nil }
@@ -314,6 +318,8 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
             // read the position first: a paused node no longer reports one
             self.holdPosition()
             self.playerNode.pause()
+            // set again: a track start queued ahead of this block clears it
+            self.isPaused = true
         }
     }
 
@@ -321,6 +327,8 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
         isPaused = false
         dispatchQueue.async { [weak self] in
             guard let self else { return }
+            // set again: a pause() block queued ahead of this one sets it
+            self.isPaused = false
             // With no file loaded nothing is connected to the engine, and starting
             // it raises an Objective-C exception that Swift cannot catch. There
             // may be a queue left over from an engine that would not start.
