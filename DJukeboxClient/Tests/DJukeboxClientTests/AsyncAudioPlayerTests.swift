@@ -232,6 +232,23 @@ struct AsyncAudioPlayerTests {
         withExtendedLifetime((server, fetcher)) {}
     }
 
+    @Test func offlineSkipPassesOverAStreamedTrackAndKeepsItQueued() async throws {
+        let server = try SilentServer()
+        let (doghouse, fetcher) = try makeOfflineQueue(server: server)
+
+        doghouse.skip()   // from "a": "b" can't play, "c" can
+
+        #expect(doghouse.playingTrack?.SHA1 == "c")
+        #expect(doghouse.trackQueue == ["b"])
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        fetcher.persistRuntimeState(to: url)
+        let saved = RuntimeState.saved(defaultPlayingQueue: .local, from: url)
+        #expect(saved.playingTrack == "c")
+        #expect(saved.pendingTracks == ["b"])
+        withExtendedLifetime((server, fetcher)) {}
+    }
+
     @Test func theSavedQueueKeepsStreamedTracksAfterGoingOffline() throws {
         let server = try SilentServer()
         let (_, fetcher) = try makeOfflineQueue(server: server)

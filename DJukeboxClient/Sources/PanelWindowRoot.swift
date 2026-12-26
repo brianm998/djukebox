@@ -29,9 +29,9 @@ struct PanelWindowRoot: View {
                 // window's panels into it.
                 .simultaneousGesture(
                     DragGesture(minimumDistance: 6, coordinateSpace: .global)
-                        .onChanged { _ in
+                        .onChanged { drag in
                             let session = controller.dragSession
-                            if !session.isDragging { session.beginWindow(sourceWindow: model.id) }
+                            session.begin(from: drag.startLocation) { .window(sourceWindowID: model.id) }
                             session.update(screenPoint: NSEvent.mouseLocation)
                         }
                         .onEnded { _ in
