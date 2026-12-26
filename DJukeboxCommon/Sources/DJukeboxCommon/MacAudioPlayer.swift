@@ -89,9 +89,13 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
     }
 
     // The player node's sample clock is reset (via stop()) before each segment is
-    // scheduled. nil while the node is paused or the engine is stopped.
+    // scheduled. nil while the node is paused or the engine is stopped, or before
+    // the node has rendered.
     private func nodePosition(segmentStart: TimeInterval) -> TimeInterval? {
+        // a node that has not rendered yet can report a time with neither field
+        // valid, and playerTime(forNodeTime:) raises on it
         guard let nodeTime = playerNode.lastRenderTime,
+              nodeTime.isSampleTimeValid || nodeTime.isHostTimeValid,
               let playerTime = playerNode.playerTime(forNodeTime: nodeTime),
               playerTime.sampleRate > 0
         else { return nil }
