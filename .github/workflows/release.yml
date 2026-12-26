@@ -131,39 +131,23 @@ jobs:
       - name: Select Xcode ${{ env.XCODE_VERSION }}
         run: sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app"
 
+      - name: Check MARKETING_VERSION
+        run: scripts/ci/check-version.sh
+
       - name: Test the server
-        run: swift test
-        working-directory: djukebox_server
+        run: scripts/ci/test-package.sh djukebox_server
 
       - name: Test DJukeboxCommon
-        run: swift test
-        working-directory: DJukeboxCommon
+        run: scripts/ci/test-package.sh DJukeboxCommon
 
       - name: Test DJukeboxClient
-        run: swift test
-        working-directory: DJukeboxClient
+        run: scripts/ci/test-package.sh DJukeboxClient
 
       - name: Build the iOS app (unsigned)
-        run: |
-          xcodebuild build \
-            -project DJukeboxiOS.xcodeproj \
-            -scheme DJukeboxiOS \
-            -destination 'generic/platform=iOS Simulator' \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO
-        working-directory: ios_client/DJukeboxiOS
+        run: scripts/ci/build-app.sh ios
 
       - name: Build the macOS app (unsigned)
-        run: |
-          xcodebuild build \
-            -project DJukeboxMac.xcodeproj \
-            -scheme DJukebox \
-            -destination 'platform=macOS' \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO
-        working-directory: mac_client/DJukeboxMac
+        run: scripts/ci/build-app.sh mac
 
   # ── Server tarball ───────────────────────────────────────────────────────
   server:

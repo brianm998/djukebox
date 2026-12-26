@@ -1,6 +1,6 @@
 #!/bin/bash
-# Run before the swift-client suite builds anything: can the selected Xcode
-# build for the iOS Simulator? If not, print a `swift-client-MISSING` line and
+# Run before the swift-app-ios suite builds anything: can the selected Xcode
+# build for the iOS Simulator? If not, print a `swift-app-ios-MISSING` line and
 # exit 69, so the red is read as the node's problem and not the change's.
 set -u
 cd "$(dirname "$0")/.." || exit 2
@@ -10,7 +10,7 @@ xcode=$(xcodebuild -version 2>/dev/null | head -n 1)
 xcode="${xcode:-unknown Xcode} ($(xcode-select -p 2>/dev/null))"
 
 missing() {
-    echo "swift-client-MISSING: iOS Simulator platform not usable on node $node with $xcode: $1;" \
+    echo "swift-app-ios-MISSING: iOS Simulator platform not usable on node $node with $xcode: $1;" \
         "install it in Xcode > Settings > Components or select an Xcode that has it"
     exit 69
 }
