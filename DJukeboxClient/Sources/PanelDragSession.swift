@@ -13,7 +13,7 @@
 import SwiftUI
 import AppKit
 
-public enum DropZone: Equatable {
+public enum DropZone: Equatable, Sendable {
     case left, right, top, bottom, center
 }
 
@@ -128,11 +128,12 @@ struct DropIndicatorOverlay: View {
     @EnvironmentObject var session: PanelDragSession
 
     var body: some View {
-        GeometryReader { _ in
+        GeometryReader { geo in
             if let target = session.dropTarget,
                target.windowID == windowID,
                let rect = session.frame(window: windowID, leaf: target.leafID) {
-                let ind = indicatorRect(rect, target.zone)
+                let ind = target.zone.indicatorRect(leaf: rect,
+                                                    overlayOrigin: geo.frame(in: .global).origin)
                 Rectangle()
                     .fill(DJTheme.neonCyan.opacity(0.22))
                     .overlay(Rectangle()
@@ -144,9 +145,14 @@ struct DropIndicatorOverlay: View {
         }
         .allowsHitTesting(false)
     }
+}
 
-    private func indicatorRect(_ r: CGRect, _ zone: DropZone) -> CGRect {
-        switch zone {
+extension DropZone {
+    /// The indicator for this zone of `leaf` (global space), in the coordinates
+    /// of a view whose global origin is `origin`.
+    func indicatorRect(leaf: CGRect, overlayOrigin origin: CGPoint) -> CGRect {
+        let r = leaf.offsetBy(dx: -origin.x, dy: -origin.y)
+        switch self {
         case .center: return r
         case .left:   return CGRect(x: r.minX, y: r.minY, width: r.width / 2, height: r.height)
         case .right:  return CGRect(x: r.midX, y: r.minY, width: r.width / 2, height: r.height)

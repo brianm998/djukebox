@@ -174,6 +174,19 @@ struct PanelWindowTests {
         #expect(dragged() == next.id)
     }
 
+    // Leaf frames are global; the overlay starts below the window's header.
+    @Test(arguments: [
+        (DropZone.center, CGRect(x: 200, y: 30, width: 400, height: 300)),
+        (.left, CGRect(x: 200, y: 30, width: 200, height: 300)),
+        (.right, CGRect(x: 400, y: 30, width: 200, height: 300)),
+        (.top, CGRect(x: 200, y: 30, width: 400, height: 150)),
+        (.bottom, CGRect(x: 200, y: 180, width: 400, height: 150)),
+    ])
+    func dropIndicatorIsInTheOverlaysSpace(zone: DropZone, expected: CGRect) {
+        let leaf = CGRect(x: 210, y: 90, width: 400, height: 300)
+        #expect(zone.indicatorRect(leaf: leaf, overlayOrigin: CGPoint(x: 10, y: 60)) == expected)
+    }
+
     // A centre swap between two single-panel windows puts another panel in the
     // same place in the view tree, without changing its frame.
     @Test func aPanelSwappedIntoPlaceReportsItsFrame() async throws {
