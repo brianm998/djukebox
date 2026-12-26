@@ -44,8 +44,9 @@ public enum PlaybackMode: Sendable {
   - Bonjour discovery (always on iOS, and the fallback on mac): browse for the
     `_djukebox._tcp` service the server advertises, resolve it, and connect. A
     server reached this way is on the WiFi, so it requires a pairing token. If this
-    device has a stored token we use it; otherwise (or if the server rejects it) we
-    drop into the pairing flow instead of failing.
+    device has a token that server issued we use it; otherwise (or if the server
+    rejects it) we drop into the pairing flow instead of failing. A token is never
+    offered to any other server (see ServerID).
 
  Every step that can go wrong moves to `.failed` with a message so the UI can show
  something other than an empty view.
@@ -96,6 +97,7 @@ public class ServerBrowser: ObservableObject {
     // from local can skip Bonjour
     public private(set) var lastServerURL: String?
     public private(set) var lastServerToken: String?
+    private var lastServerID: ServerID?
 
     // Checks that a remembered server still answers with this token. Replaceable
     // so tests can exercise switchToServer without sockets.
@@ -282,7 +284,7 @@ public class ServerBrowser: ObservableObject {
             let ok = await serverProbe(url, token)
             guard gen == generation else { return playbackMode }
             if ok {
-                connect(toURL: url, token: token, gen: gen)
+                connect(toURL: url, token: token, serverID: lastServerID, gen: gen)
                 return playbackMode
             }
             Log.i("remembered server \(url) didn't answer; scanning")
@@ -344,7 +346,7 @@ public class ServerBrowser: ObservableObject {
         state = .connecting
         serverAvailability = .searching
         searchFailure = nil
-        verify(urlString: urlString, gen: gen)
+        verify(urlString: urlString, serverID: .address(urlString), gen: gen)
     }
 
     // MARK: - loopback
@@ -451,7 +453,8 @@ public class ServerBrowser: ObservableObject {
                         let urlString = self.urlString(host: host, port: port)
                         connection.cancel()
                         self.probe = nil
-                        self.verify(urlString: urlString, gen: gen)
+                        let serverID = ServerID(endpoint: endpoint) ?? .address(urlString)
+                        self.verify(urlString: urlString, serverID: serverID, gen: gen)
                     } else {
                         connection.cancel()
                         self.fail("Found a DJukebox server but couldn't resolve its address.", gen: gen)
@@ -516,17 +519,17 @@ public class ServerBrowser: ObservableObject {
 
     // MARK: - verify / pair / connect
 
-    // Confirm a WiFi server answers and that we're allowed in. Uses this device's
-    // stored token if it has one. A 401 (or no token) means we need to pair.
+    // Confirm a WiFi server answers and that we're allowed in. Uses the token this
+    // server issued, if this device has one. A 401 (or no token) means we need to pair.
     // /queue is gated by the same header auth as everything else but its response
     // is tiny — /tracks (used here previously) returned the entire multi-megabyte
     // catalog just to learn the status code, adding seconds to every startup.
-    private func verify(urlString: String, gen: Int) {
+    func verify(urlString: String, serverID: ServerID, gen: Int) {
         guard let url = URL(string: "\(urlString)/queue") else {
             self.fail("\(urlString) is not a valid server address.", gen: gen)
             return
         }
-        let token = environment.pairingStore.load()
+        let token = environment.pairingStore.token(for: serverID)
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         if let token {
@@ -547,10 +550,10 @@ public class ServerBrowser: ObservableObject {
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
             if (200..<300).contains(status), let token = token {
                 // our stored token still works
-                self.connect(toURL: urlString, token: token, gen: gen)
+                self.connect(toURL: urlString, token: token, serverID: serverID, gen: gen)
             } else if status == 401 || token == nil {
                 // not paired (or token no longer accepted): start pairing
-                self.beginPairing(urlString: urlString, gen: gen)
+                self.beginPairing(urlString: urlString, serverID: serverID, gen: gen)
             } else {
                 self.fail("The DJukebox server refused the connection (HTTP \(status)).", gen: gen)
             }
@@ -558,23 +561,25 @@ public class ServerBrowser: ObservableObject {
     }
 
     // Hand off to the pairing flow. On success we build a real client with the new token.
-    func beginPairing(urlString: String, gen: Int) {
+    func beginPairing(urlString: String, serverID: ServerID? = nil, gen: Int) {
         guard gen == self.generation else { return }
         Log.i("not paired with \(urlString); starting pairing flow")
+        let serverID = serverID ?? .address(urlString)
         let pairing = PairingClient(serverURL: urlString, store: environment.pairingStore,
-                                    session: pairingSession) { [weak self] token in
+                                    serverID: serverID, session: pairingSession) { [weak self] token in
             guard let self, gen == self.generation else { return }
-            self.connect(toURL: urlString, token: token, gen: gen)
+            self.connect(toURL: urlString, token: token, serverID: serverID, gen: gen)
         }
         self.pairingClient = pairing
         self.state = .needsPairing(pairing)
         pairing.start()
     }
 
-    func connect(toURL urlString: String, token: String, gen: Int) {
+    func connect(toURL urlString: String, token: String, serverID: ServerID? = nil, gen: Int) {
         guard gen == self.generation else { return }
         lastServerURL = urlString
         lastServerToken = token
+        lastServerID = serverID ?? .address(urlString)
         serverAvailability = .available
         searchFailure = nil
         // were we offline (i.e. is this a scan/reconnect) before this connection?
@@ -583,6 +588,7 @@ public class ServerBrowser: ObservableObject {
         currentClient?.shutdown()   // before the new client restores the saved state
         clientSerial += 1
         let serial = clientSerial
+        let serverID = serverID ?? .address(urlString)
         var environment = self.environment
         environment.session = serverSession
         let client = Client(serverURL: urlString,
@@ -592,7 +598,7 @@ public class ServerBrowser: ObservableObject {
                             environment: environment,
                             onUnauthorized: { [weak self] in
                                 Task { @MainActor in
-                                    self?.tokenRejected(by: urlString, clientSerial: serial)
+                                    self?.tokenRejected(by: urlString, serverID: serverID, clientSerial: serial)
                                 }
                             },
                             makeLocalTracks: nil)
@@ -614,7 +620,7 @@ public class ServerBrowser: ObservableObject {
     // The server stopped accepting the connected client's token (401): retire
     // that client and pair again. Ignored once the client has been replaced or
     // has gone offline, and for the further 401s of requests already in flight.
-    private func tokenRejected(by urlString: String, clientSerial serial: Int) {
+    private func tokenRejected(by urlString: String, serverID: ServerID, clientSerial serial: Int) {
         guard serial == clientSerial,
               let client = currentClient,
               !client.trackFetcher.useLocalContentOnly
@@ -627,7 +633,8 @@ public class ServerBrowser: ObservableObject {
         currentClient = nil
         lastServerURL = nil
         lastServerToken = nil
-        beginPairing(urlString: urlString, gen: generation)
+        lastServerID = nil
+        beginPairing(urlString: urlString, serverID: serverID, gen: generation)
     }
 
     private func fail(_ reason: String, gen: Int) {

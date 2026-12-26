@@ -1,14 +1,11 @@
 import Foundation
 import Combine
 import DJukeboxCommon
-#if os(iOS)
-import UIKit
-#endif
 
 /*
  The client side of device pairing.
 
-  - PairingStore    persists this device's bearer token across launches.
+  - PairingStore    keeps the bearer token each server issued (PairingStore.swift).
   - PairingClient    drives the *new device* side of the handshake (request a
                      pairing, wait for approval, claim a token with the code).
   - PairingMonitor   drives the *approver* side on an already-trusted client
@@ -16,43 +13,6 @@ import UIKit
 
  See the server's PairingService / PairingController for the matching endpoints.
  */
-
-// MARK: - persisted token
-
-public struct PairingStore: Sendable {
-    private struct Stored: Codable { let token: String }
-
-    // the token file, from the ClientEnvironment; nil keeps nothing
-    let url: URL?
-
-    /// The token for the jukebox this device is paired with, or nil if unpaired.
-    func load() -> String? {
-        guard let url,
-              let data = try? Data(contentsOf: url),
-              let stored = try? JSONDecoder().decode(Stored.self, from: data)
-        else { return nil }
-        return stored.token
-    }
-
-    func save(_ token: String) {
-        guard let url else { return }
-        do {
-            try JSONEncoder().encode(Stored(token: token)).write(to: url)
-        } catch {
-            Log.e("could not save pairing token: \(error)")
-        }
-    }
-
-    /// A friendly default name for this device, shown in the pair request.
-    @MainActor
-    public static var defaultDeviceName: String {
-#if os(iOS)
-        return UIDevice.current.name
-#else
-        return Host.current().localizedName ?? "Mac"
-#endif
-    }
-}
 
 // MARK: - wire types
 
@@ -103,6 +63,7 @@ public class PairingClient: ObservableObject {
     private var requestId: String?
     private var pollTask: Task<Void, Never>?
     private let store: PairingStore
+    private let serverID: ServerID
     private let session: URLSession
     // bumped by start() and cancel() so responses to an abandoned attempt are ignored
     private var attempt = 0
@@ -114,6 +75,7 @@ public class PairingClient: ObservableObject {
 
     public init(serverURL: String,
                 store: PairingStore,
+                serverID: ServerID? = nil,
                 deviceName: String = PairingStore.defaultDeviceName,
                 session: URLSession = .shared,
                 onPaired: @escaping (String) -> Void)
@@ -121,6 +83,7 @@ public class PairingClient: ObservableObject {
         self.serverURL = serverURL
         self.deviceName = deviceName
         self.store = store
+        self.serverID = serverID ?? .address(serverURL)
         self.session = session
         self.onPaired = onPaired
     }
@@ -187,7 +150,7 @@ public class PairingClient: ObservableObject {
                 let claim = try? JSONDecoder().decode(PairClaimResponse.self, from: data)
                 guard current == self.attempt else {
                     // abandoned, but the server has paired us: keep the token
-                    if let token = claim?.token { self.store.save(token) }
+                    if let token = claim?.token { self.store.save(token, for: self.serverID) }
                     return
                 }
                 guard let decoded = claim else {
@@ -198,7 +161,7 @@ public class PairingClient: ObservableObject {
                 switch decoded.outcome {
                 case "paired":
                     if let token = decoded.token {
-                        self.store.save(token)
+                        self.store.save(token, for: self.serverID)
                         self.stopPolling()
                         self.setPhase(.paired)
                         self.onPaired(token)

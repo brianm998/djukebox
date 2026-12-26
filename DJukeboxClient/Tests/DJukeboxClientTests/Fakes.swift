@@ -89,7 +89,29 @@ func makeEnvironment() -> ClientEnvironment {
                              // a path as the suite name keeps the plist out of ~/Library/Preferences
                              defaults: UserDefaults(suiteName: defaultsName(in: root))!,
                              session: URLSession(configuration: .ephemeral),
-                             downloads: TrackDownloads())
+                             downloads: TrackDownloads(),
+                             tokenStorage: MemoryTokenStorage())
+}
+
+// Stands in for the Keychain, which tests must not touch.
+final class MemoryTokenStorage: TokenStorage, @unchecked Sendable {
+    private let lock = NSLock()
+    private var tokens: [String: String] = [:]
+    // makes setToken fail, like a Keychain that can't be written
+    var refusesWrites = false
+
+    func token(account: String) -> String? { lock.withLock { tokens[account] } }
+
+    @discardableResult
+    func setToken(_ token: String, account: String) -> Bool {
+        lock.withLock {
+            if refusesWrites { return false }
+            tokens[account] = token
+            return true
+        }
+    }
+
+    func removeToken(account: String) { lock.withLock { tokens[account] = nil } }
 }
 
 private func defaultsName(in root: URL) -> String {
