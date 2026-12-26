@@ -85,7 +85,7 @@ struct ServerStatusTests {
     }
 
     @Test func rejectedTokenDuringASessionLeadsToPairing() async throws {
-        let browser = ServerBrowser(initialQueueType: .remote, autoFallbackToLocal: true)
+        let browser = ServerBrowser(initialQueueType: .remote, autoFallbackToLocal: true, environment: makeEnvironment())
         browser.serverSession = StatusStub.session()
         browser.pairingSession = StatusStub.session()
         browser.connect(toURL: "http://later401.test", token: "t", gen: 0)
@@ -107,7 +107,7 @@ struct ServerStatusTests {
     }
 
     @Test func rejectedTokenAfterGoingLocalStaysLocal() async throws {
-        let browser = ServerBrowser(initialQueueType: .remote, autoFallbackToLocal: true)
+        let browser = ServerBrowser(initialQueueType: .remote, autoFallbackToLocal: true, environment: makeEnvironment())
         browser.serverSession = StatusStub.session()
         browser.connect(toURL: "http://later401.test", token: "t", gen: 0)
         let server = try #require(browser.currentClient?.trackFetcher.queues[.remote])

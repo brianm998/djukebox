@@ -34,6 +34,8 @@ public struct LayoutView: View {
                  onFractions: { fractions, splitID in
                      onChange(root.settingFractions(fractions, for: splitID))
                  })
+            // artist/album links in any panel drive this window's browse panels
+            .environment(\.browseFetcher, context.browseClient.trackFetcher)
     }
 }
 

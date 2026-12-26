@@ -19,17 +19,14 @@ import UIKit
 
 // MARK: - persisted token
 
-public enum PairingStore {
+public struct PairingStore: Sendable {
     private struct Stored: Codable { let token: String }
 
-    private static var url: URL? {
-        LocalCache.urlForLibrary(appending: ["State"])?
-          .appendingPathComponent("Pairing")
-          .appendingPathExtension("json")
-    }
+    // the token file, from the ClientEnvironment; nil keeps nothing
+    let url: URL?
 
     /// The token for the jukebox this device is paired with, or nil if unpaired.
-    public static func load() -> String? {
+    func load() -> String? {
         guard let url,
               let data = try? Data(contentsOf: url),
               let stored = try? JSONDecoder().decode(Stored.self, from: data)
@@ -37,7 +34,7 @@ public enum PairingStore {
         return stored.token
     }
 
-    public static func save(_ token: String) {
+    func save(_ token: String) {
         guard let url else { return }
         do {
             try JSONEncoder().encode(Stored(token: token)).write(to: url)
@@ -105,6 +102,7 @@ public class PairingClient: ObservableObject {
     private let onPaired: (String) -> Void
     private var requestId: String?
     private var pollTask: Task<Void, Never>?
+    private let store: PairingStore
     private let session: URLSession
     // bumped by start() and cancel() so responses to an abandoned attempt are ignored
     private var attempt = 0
@@ -115,12 +113,14 @@ public class PairingClient: ObservableObject {
     private static let expiredMessage = "This pairing request expired. Try again."
 
     public init(serverURL: String,
+                store: PairingStore,
                 deviceName: String = PairingStore.defaultDeviceName,
                 session: URLSession = .shared,
                 onPaired: @escaping (String) -> Void)
     {
         self.serverURL = serverURL
         self.deviceName = deviceName
+        self.store = store
         self.session = session
         self.onPaired = onPaired
     }
@@ -187,7 +187,7 @@ public class PairingClient: ObservableObject {
                 let claim = try? JSONDecoder().decode(PairClaimResponse.self, from: data)
                 guard current == self.attempt else {
                     // abandoned, but the server has paired us: keep the token
-                    if let token = claim?.token { PairingStore.save(token) }
+                    if let token = claim?.token { self.store.save(token) }
                     return
                 }
                 guard let decoded = claim else {
@@ -198,7 +198,7 @@ public class PairingClient: ObservableObject {
                 switch decoded.outcome {
                 case "paired":
                     if let token = decoded.token {
-                        PairingStore.save(token)
+                        self.store.save(token)
                         self.stopPolling()
                         self.setPhase(.paired)
                         self.onPaired(token)

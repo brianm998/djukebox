@@ -59,7 +59,7 @@ struct CarPlayPlaybackPolicyTests {
     }
 
     @Test func lateClientIsAttachedInLocalMode() {
-        let browser = ServerBrowser(initialQueueType: .remote)
+        let browser = ServerBrowser(initialQueueType: .remote, environment: makeEnvironment())
         var attached: [Client] = []
         let following = followClientsForCarPlay(of: browser) { attached.append($0) }
         #expect(attached.isEmpty)
@@ -72,7 +72,7 @@ struct CarPlayPlaybackPolicyTests {
     }
 
     @Test func replacementClientIsAttachedInLocalMode() {
-        let browser = ServerBrowser(initialQueueType: .remote)
+        let browser = ServerBrowser(initialQueueType: .remote, environment: makeEnvironment())
         connect(browser)
         var attached: [Client] = []
         let following = followClientsForCarPlay(of: browser) { attached.append($0) }
