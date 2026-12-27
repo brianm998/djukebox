@@ -8,7 +8,11 @@ import DJukeboxCommon
 
 // The 'doghouse' is that we only keep a single item in the AVQueuePlayer's queue at a time.
 // this approach seems to avoid problems seen with other approaches, specifically running in the
-// background properly, and playing each track fully without skipping back
+// background properly, and playing each track fully without skipping back.
+// The one exception is the handoff at the end of a track: the next item goes in behind the
+// finished one before that is removed, so the player is never empty while a playable track
+// is queued (iOS may take an empty player to mean playback is over). Nothing is preloaded
+// while a track plays.
 // @unchecked Sendable: an AudioPlayerType (a non-isolated DJukeboxCommon protocol).
 // Playback runs through a single AVQueuePlayer and the queue/trackMap mutations are
 // driven from the main thread: AVFoundation's end-of-item and failure signals hop
@@ -234,6 +238,9 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         super.init()
 
         player.automaticallyWaitsToMinimizeStalling = true
+        // left to itself the player drops a finished item, emptying itself before
+        // advance(after:) can put the next one behind it
+        player.actionAtItemEnd = AVPlayer.ActionAtItemEnd.none
         playingObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
             let status = player.timeControlStatus
             let waiting = player.reasonForWaitingToPlay?.rawValue
@@ -789,31 +796,33 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
             Log.d("coudn't write history: \(error)")
         }
 
-        // Drop the finished item ourselves. An AVQueuePlayer only removes an
-        // item when it ADVANCES to a following one, but the doghouse only ever
-        // holds a SINGLE item — so a finished track just stays as currentItem
-        // (parked at its end) and items() never empties on its own. That made
-        // the isEmpty guard below never fire, so the queue never auto-advanced
-        // and local/offline playback stopped dead after one track. Its gain tap
-        // is torn down with it and nothing looks up a played item again.
-        self.player.remove(finished)
-        self.forget(finished)
+        // Refill from the doghouse queue while the finished item is still there,
+        // so the player is never empty in between. Unless a play() already
+        // slipped an item in during the finish-to-hop gap (then that is the
+        // next one, and a second insert would break the one-item invariant for
+        // good).
+        var loaded = false
+        if player.items().allSatisfy({ $0 === finished }) {
+            seekTime = nil   // it was meant for the track that just ended
+            serviceQueue()
+            loaded = player.items().contains { $0 !== finished }
+        }
 
-        // Now refill from the doghouse queue — unless a play() already slipped
-        // an item in during the finish-to-hop gap (then it's already playing
-        // the right thing and a second insert would break the one-item
-        // invariant for good).
-        if self.player.items().isEmpty {
-            self.seekTime = nil   // it was meant for the track that just ended
-            self.serviceQueue()
-            // A track just played to its end, so keep playing the next one.
-            // serviceQueue() enqueues it, but play()'s `if !isPaused` gate can
-            // leave it sitting silently at position NaN (auto-advance, unlike a
-            // user tap, never calls resume()). Setting isPaused fires
-            // startPlayer() via its didSet and keeps play/pause state correct.
-            if !self.player.items().isEmpty {
-                self.isPaused = false
-            }
+        // Then drop the finished item, which advances to the next if it is still
+        // the current one. Not advanceToNextItem(): had the player moved on by
+        // itself, that would skip the new track. With nothing behind it this
+        // empties the player. Its gain tap is torn down with it and nothing
+        // looks up a played item again.
+        player.remove(finished)
+        forget(finished)
+
+        // A track just played to its end, so keep playing the next one.
+        // serviceQueue() enqueues it, but play()'s `if !isPaused` gate can
+        // leave it sitting silently at position NaN (auto-advance, unlike a
+        // user tap, never calls resume()). Setting isPaused fires
+        // startPlayer() via its didSet and keeps play/pause state correct.
+        if loaded {
+            isPaused = false
         }
 
         // Otherwise it stays open until the next track is playing.
