@@ -12,7 +12,7 @@ public enum ServerCheck {
     }
 
     /// What a DJukebox server on this Mac says it is; nil when none answers.
-    static func version(port: Int, attempts: Int) async -> ServerVersion? {
+    public static func version(port: Int, attempts: Int) async -> ServerVersion? {
         guard let url = URL(string: "http://127.0.0.1:\(port)/version") else { return nil }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.connectionProxyDictionary = [:]   // never through a proxy
