@@ -19,6 +19,8 @@ final class InstallScriptTests: XCTestCase {
     private var sleeps: URL { root.appendingPathComponent("sleeps") }
     private var portTaken: URL { root.appendingPathComponent("port-taken") }
     private var music: URL { root.appendingPathComponent("music") }
+    /// While this exists, the server stops before it opens its database.
+    private var noDatabase: URL { root.appendingPathComponent("no-database") }
 
     override func setUpWithError() throws {
         root = URL(fileURLWithPath: NSTemporaryDirectory())
@@ -32,7 +34,7 @@ final class InstallScriptTests: XCTestCase {
               bootstrap) echo bootstrap >> "\(calls.path)"; touch "\(loaded.path)"
                 # as the server does, create the database it was given
                 db="$(plutil -extract EnvironmentVariables.DJUKEBOX_DB_PATH raw -o - "$3")"
-                [ -f "$db" ] || touch "$db";;
+                [ -f "$db" ] || [ -f "\(noDatabase.path)" ] || touch "$db";;
               bootout) echo bootout >> "\(calls.path)"; rm -f "\(loaded.path)";;
             esac
             """)
@@ -354,6 +356,41 @@ final class InstallScriptTests: XCTestCase {
         XCTAssertEqual(result.status, 5, result.output)
         XCTAssertEqual(try String(contentsOf: sleeps, encoding: .utf8)
                          .split(separator: "\n").count, 7, result.output)
+    }
+
+    func testFailedFirstInstallCanBeRetriedWithNewDB() throws {
+        let marker = installDir.appendingPathComponent("first-install-without-database")
+        try write("", to: noDatabase)
+
+        let first = try install("broken", ["--port", "9000"])
+
+        XCTAssertEqual(first.status, 5, first.output)
+        // it stays installed, so launchd keeps trying
+        XCTAssertTrue(fm.fileExists(atPath: plist.path), first.output)
+        XCTAssertTrue(fm.fileExists(atPath: loaded.path), first.output)
+
+        // a retry that fails too does not make the database remembered
+        let second = try install("broken-again", newDB: false)
+        XCTAssertEqual(second.status, 5, second.output)
+
+        try fm.removeItem(at: noDatabase)
+        // as Server Setup retries: without --new-db, since a plist is installed
+        let third = try install("two", newDB: false)
+
+        XCTAssertEqual(third.status, 0, third.output)
+        XCTAssertTrue(try installedBinary().contains("two"))
+        XCTAssertFalse(fm.fileExists(atPath: marker.path))
+        try assertNoLeftovers()
+    }
+
+    func testFailedFirstInstallStillRemembersADatabaseThatExists() throws {
+        let database = installDir.appendingPathComponent("db.sqlite")
+        XCTAssertEqual(try install("broken").status, 5)
+        try fm.removeItem(at: database)
+
+        let result = try install("two")
+
+        XCTAssertEqual(result.status, 4, result.output)
     }
 
     func testDryRunShowsTheNetworkChoice() throws {
