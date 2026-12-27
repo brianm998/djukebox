@@ -27,7 +27,7 @@ FOUND=$(cat "$@" \
           print rest
         next
       }
-      /^warning: .(djukeboxcommon|djukebox_server|djukeboxclient|realdata).: / { print }
+      /^warning: .(djukeboxcommon|djukebox_server|djukeboxclient|server_setup|realdata).: / { print }
     ' \
   | sort -u)
 

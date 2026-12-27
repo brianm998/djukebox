@@ -24,6 +24,13 @@ switch or `swift build` in a checkout does not change what the agent runs.
    not be moved or deleted. A missing database is an error unless you pass
    `--new-db`.
 
+### With the Server Setup app
+
+"DJukebox Server Setup" (`server_setup/`, built by
+`scripts/build_server_setup_app.sh`) asks for the music folder and who may
+connect, then runs the installer below from its own copy of the server. Run it
+again to update an installed server or change those two settings.
+
 ### From a release tarball
 
 No Xcode or checkout is needed:
