@@ -543,7 +543,10 @@ public class TrackFetcher {
     }
     private var ownQueueType: PlayingQueueType = .local {
         didSet {
-            if oldValue != ownQueueType { queueSource = nil }
+            if oldValue != ownQueueType {
+                queueSource = nil
+                awaitingFirstQueue = true
+            }
         }
     }
 
@@ -552,7 +555,10 @@ public class TrackFetcher {
     private(set) var queueSource: UUID?
 
     func streamConnected() {
-        if queueType == .remote { queueSource = nil }
+        if queueType == .remote {
+            queueSource = nil
+            awaitingFirstQueue = true
+        }
     }
 
     public private(set) var loadState: CatalogLoadState {
@@ -1054,7 +1060,16 @@ public class TrackFetcher {
     @ObservationIgnored private var confirmedPending: [AudioTrack] = []
     @ObservationIgnored private let editChain = SerialTaskChain()
 
+    // The old song can stay on screen until the new queue arrives. Change
+    // identity with that first snapshot, even if it repeats the same song.
+    private(set) var queueSession = UUID()
+    @ObservationIgnored private var awaitingFirstQueue = false
+
     func update(playingQueue: PlayingQueue) {
+        if awaitingFirstQueue {
+            awaitingFirstQueue = false
+            queueSession = UUID()
+        }
         if queueSource == nil { queueSource = UUID() }
         self.audioPlayer.player?.noteQueue(playingQueue)
         self.playingQueueUpdates.send(playingQueue)
