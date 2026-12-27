@@ -20,16 +20,16 @@ final class AppTests: XCTestCase {
         super.tearDown()
     }
 
-    private let trackA = TestEnvironment.trackA
-    private let trackB = TestEnvironment.trackB
-    private let trackC = TestEnvironment.trackC
+    let trackA = TestEnvironment.trackA
+    let trackB = TestEnvironment.trackB
+    let trackC = TestEnvironment.trackC
 
     // MARK: - helpers
 
     /// Runs `body` against a configured app whose audio player is a fake.
     /// In-memory requests have no remote address, so they are never trusted as
     /// loopback; `.loopback` makes a real TCP connection from 127.0.0.1.
-    private func withApp(loopback: Bool = false,
+    func withApp(loopback: Bool = false,
                          log: LogCapture? = nil,
                          _ body: (any XCTApplicationTester, FakeAudioPlayer) async throws -> Void)
       async throws
@@ -54,7 +54,7 @@ final class AppTests: XCTestCase {
         try await app.asyncShutdown()
     }
 
-    private func send(_ tester: any XCTApplicationTester,
+    func send(_ tester: any XCTApplicationTester,
                       _ method: HTTPMethod,
                       _ path: String,
                       token: String? = nil,
@@ -90,7 +90,7 @@ final class AppTests: XCTestCase {
 
     /// A token for a freshly paired device. Approval goes straight to the
     /// service, standing in for an already-trusted client.
-    private func pairedToken(_ tester: any XCTApplicationTester) async throws -> String {
+    func pairedToken(_ tester: any XCTApplicationTester) async throws -> String {
         let requestId = try await requestPairing(tester)
         let approved = await pairingService.approve(id: requestId)
         let code = try XCTUnwrap(approved)
@@ -118,7 +118,7 @@ final class AppTests: XCTestCase {
         }
     }
 
-    private func history(_ tester: any XCTApplicationTester,
+    func history(_ tester: any XCTApplicationTester,
                          _ path: String, token: String) async throws -> PlayingHistory
     {
         let res = try await send(tester, .GET, path, token: token)
@@ -1448,7 +1448,7 @@ final class AppTests: XCTestCase {
 }
 
 // Collects everything the app's logger (and so each request's logger) writes.
-private final class LogCapture: @unchecked Sendable {
+final class LogCapture: @unchecked Sendable {
     private let lock = NSLock()
     private var lines: [String] = []
 

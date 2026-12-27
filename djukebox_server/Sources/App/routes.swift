@@ -786,6 +786,7 @@ func routes(_ app: Application) throws {
     try trackServingRoutes(protected)
     try historyRoutes(protected)
     try playerRoutes(protected)
+    try queueTransferRoutes(protected)
     try volumeRoutes(protected)
     try pairingRoutes(app, protected: protected)
     try liveActivityRoutes(protected)
