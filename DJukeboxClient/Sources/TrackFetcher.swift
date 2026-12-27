@@ -629,7 +629,32 @@ public class TrackFetcher {
     // can't start the old player again. The server's queue is left alone.
     func stopLocalPlayback() {
         initialRuntimeState = nil
+        madeQueueTransfer?.retire()
         (queues[.local] as? AsyncAudioPlayer)?.stopLocalPlayback()
+    }
+
+    // Moves the server's queue here; the same one for every window.
+    public var queueTransfer: QueueTransfer {
+        if let source { return source.queueTransfer }
+        if let madeQueueTransfer { return madeQueueTransfer }
+        let transfer = QueueTransfer(fetcher: self)
+        madeQueueTransfer = transfer
+        return transfer
+    }
+    @ObservationIgnored private var madeQueueTransfer: QueueTransfer?
+
+    // The server can queue tracks this catalog hasn't listed yet; without
+    // them they couldn't be played here.
+    func learn(_ tracks: [AudioTrack]) {
+        let unknown = tracks.filter { catalog.audioTrack(forHash: $0.SHA1) == nil }
+        if !unknown.isEmpty { catalog.insert(unknown) }
+    }
+
+    // Download one track through the cache; done at once if it is there. A
+    // failure is not reported here: the caller streams the track instead.
+    func downloadForHandoff(_ track: AudioTrack) -> Task<Void, Never> {
+        guard let localTracks, localFileURL(forHash: track.SHA1) == nil else { return Task {} }
+        return localTracks.keepLocal(sha1Hashes: [track.SHA1])
     }
 
     public func watch(queue: PlayingQueueType) throws {
