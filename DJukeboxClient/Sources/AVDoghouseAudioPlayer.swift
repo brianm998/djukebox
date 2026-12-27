@@ -253,9 +253,9 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
             forName: AVPlayer.rateDidChangeNotification, object: player, queue: nil
         ) { note in
             let rate = (note.object as? AVPlayer)?.rate ?? 0
-            let reason = note.userInfo?[AVPlayer.rateDidChangeReasonKey]
-                as? AVPlayer.RateDidChangeReason
-            playbackLog.record("rate \(rate) reason=\(reason?.rawValue ?? "none")")
+            // spelled out: the SDK ties AVPlayer.rateDidChangeReasonKey to the main actor
+            let reason = note.userInfo?["AVPlayerRateDidChangeReasonKey"] as? String
+            playbackLog.record("rate \(rate) reason=\(reason ?? "none")")
         }
         // says why the rate changed, and doesn't depend on the status changing
         let rateChanges = NotificationCenter.default.notifications(named: AVPlayer.rateDidChangeNotification)
