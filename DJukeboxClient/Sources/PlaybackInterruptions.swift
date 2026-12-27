@@ -1,9 +1,9 @@
 import Foundation
 import DJukeboxCommon
 
-// What audio-session interruptions (calls, Siri, navigation prompts) and a lost
-// output route do to playback. NowPlayingCoordinator observes the notifications
-// and calls this; it is kept free of AVAudioSession so it can be tested on macOS.
+// What audio-session interruptions (calls, Siri, navigation prompts), a lost
+// output route and a media services reset do to playback.
+// NowPlayingCoordinator observes the notifications and calls this; it is kept free of AVAudioSession so it can be tested on macOS.
 //
 // Only the LOCAL queue is concerned: with the remote queue the server makes the
 // sound, not the phone.
@@ -56,6 +56,12 @@ final class PlaybackInterruptions {
         cancelResume()
         doghouse?.outputRouteLost()
         _ = await pauseLocalIfPlaying()
+    }
+
+    // the players made before the reset are dead
+    func mediaServicesReset() {
+        doghouse?.rebuildPlayer()
+        trackFetcher?.refreshQueue()
     }
 
     // the user played or paused, so the end of the interruption must not override it

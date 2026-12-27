@@ -550,8 +550,33 @@ final class AppTests: XCTestCase {
     // `serve -p` is applied after configure() has run, so the announced port has
     // to come from the bound server. Port 0 makes the system pick one.
     func testAnnouncesThePortFromTheServeOptions() async throws {
+        try await assertAnnouncement(boundTo: "0.0.0.0", reachedAt: "127.0.0.1", announces: true)
+    }
+
+    // nothing but this Mac could reach the server, so it is not advertised
+    func testDoesNotAnnounceWhenBoundToLoopback() async throws {
+        try await assertAnnouncement(boundTo: "127.0.0.1", reachedAt: "127.0.0.1", announces: false)
+        try await assertAnnouncement(boundTo: "::1", reachedAt: "[::1]", announces: false)
+    }
+
+    func testLoopbackOnlyAddresses() throws {
+        for (ip, expected) in [("127.0.0.1", true), ("127.1.2.3", true), ("::1", true),
+                               ("0.0.0.0", false), ("::", false), ("192.168.1.127", false),
+                               ("fe80::1", false)]
+        {
+            let address = try SocketAddress(ipAddress: ip, port: 8080)
+            XCTAssertEqual(isLoopbackOnly(address), expected, ip)
+        }
+    }
+
+    /// Starts a real server on `hostname`, checks what it announced, and that a
+    /// request over loopback needs no token.
+    private func assertAnnouncement(boundTo hostname: String,
+                                    reachedAt host: String,
+                                    announces: Bool) async throws
+    {
         let environment = Environment(name: "testing",
-                                      arguments: ["Run", "serve", "-H", "127.0.0.1", "-p", "0"])
+                                      arguments: ["Run", "serve", "-H", hostname, "-p", "0"])
         let app = try await makeTestApp(environment)
         let announced = NIOLockedValueBox<[Int]>([])
         do {
@@ -563,7 +588,9 @@ final class AppTests: XCTestCase {
             try await app.startup()
 
             let bound = try XCTUnwrap(app.http.server.shared.localAddress?.port)
-            XCTAssertEqual(announced.withLockedValue { $0 }, [bound])
+            XCTAssertEqual(announced.withLockedValue { $0 }, announces ? [bound] : [], hostname)
+            let res = try await app.client.get("http://\(host):\(bound)/queue")
+            XCTAssertEqual(res.status, .ok, hostname)
         } catch {
             try? await app.asyncShutdown()
             throw error

@@ -112,6 +112,14 @@ final class LibraryScanTests: XCTestCase {
         XCTAssertEqual(database.count(ofTable: "play_history"), 2)
     }
 
+    func testEmptyHistoryDirectoryImportsNothingAndIsNotMarked() throws {
+        let database = try JukeboxDatabase(path: root.appendingPathComponent("db.sqlite").path)
+        // an empty path would otherwise list the working directory
+        importLegacyHistoryIfNeeded(into: database, from: "")
+        XCTAssertFalse(database.isLegacyHistoryImported())
+        XCTAssertEqual(database.count(ofTable: "play_history"), 0)
+    }
+
     func testDiskErrorLeavesUnseenTracksAvailable() throws {
         let database = try JukeboxDatabase(path: root.appendingPathComponent("db.sqlite").path)
         try write("top", in: music, sha1: "top", title: "Top")

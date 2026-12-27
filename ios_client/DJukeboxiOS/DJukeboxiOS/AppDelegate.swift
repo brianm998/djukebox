@@ -8,7 +8,6 @@
 
 import UIKit
 import Intents
-import AVFoundation
 import DJukeboxCommon
 import DJukeboxClient
 
@@ -39,14 +38,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         startPlaybackLog()
 
         // make sure that the app can play audio in the background
-        let session = AVAudioSession.sharedInstance()
-        do {
-            try session.setCategory(AVAudioSession.Category.playback,
-                                    mode: AVAudioSession.Mode.default,
-                                    options: [])
-        } catch let error as NSError {
-            Log.e("Failed to set the audio session category and mode: \(error.localizedDescription)")
-        }
+        PlaybackAudioSession.setCategory()
 
         configureBarAppearance()
 

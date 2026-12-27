@@ -16,6 +16,15 @@ public enum PlaybackProblem: Equatable, Sendable {
 }
 
 enum PlaybackFailure {
+    // AVError.Code.mediaServicesWereReset, which the macOS SDK doesn't declare
+    static let mediaServicesWereResetCode = -11819
+
+    static func isMediaServicesReset(_ error: Error?) -> Bool {
+        let error = error as NSError?
+        return error?.domain == AVFoundationErrorDomain
+            && error?.code == mediaServicesWereResetCode
+    }
+
     // True only for an error that says this track itself is bad: it can't be
     // decoded, or the server doesn't have it. Anything else from a stream (a
     // refused connection, a timeout, an unexplained failure) may well work
