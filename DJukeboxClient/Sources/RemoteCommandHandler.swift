@@ -23,7 +23,12 @@ final class RemoteCommandHandler {
     // answer .commandFailed at once instead of claiming success for nothing.
     private let canHandleCommands = OSAllocatedUnfairLock(initialState: false)
 
-    init(trackFetcher: TrackFetcher, interruptions: PlaybackInterruptions) {
+    private let playbackLog: PlaybackLog
+
+    init(trackFetcher: TrackFetcher, interruptions: PlaybackInterruptions,
+         playbackLog: PlaybackLog = .shared)
+    {
+        self.playbackLog = playbackLog
         self.trackFetcher = trackFetcher
         self.interruptions = interruptions
     }
@@ -114,6 +119,7 @@ final class RemoteCommandHandler {
     }
 
     func perform(_ command: Command) async {
+        playbackLog.record("remote command \(command)")
         guard let trackFetcher,
               let player = trackFetcher.audioPlayer.player
         else { return }

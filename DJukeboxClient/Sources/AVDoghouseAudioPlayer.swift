@@ -128,6 +128,9 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
 
     let historyWriter: HistoryWriterType
 
+    private let playbackLog: PlaybackLog
+    private weak var startedItem: AVPlayerItem?   // the last one logged as started
+
     // Open from the end of one track until the next one is playing, or there
     // is nothing left to wait for.
     private let advanceHold: AdvanceHold
@@ -213,8 +216,10 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
                 retryDelay: Duration = .seconds(1),
                 backgroundTasks: BackgroundTaskProviding = SystemBackgroundTasks(),
                 stallGrace: Duration = .seconds(1),
-                player: AVQueuePlayer = AVQueuePlayer())
+                player: AVQueuePlayer = AVQueuePlayer(),
+                playbackLog: PlaybackLog = .shared)
     {
+        self.playbackLog = playbackLog
         self.player = player
         self.stallGrace = stallGrace
         self.advanceHold = AdvanceHold(tasks: backgroundTasks)
@@ -230,6 +235,9 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         player.automaticallyWaitsToMinimizeStalling = true
         playingObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
             let status = player.timeControlStatus
+            let waiting = player.reasonForWaitingToPlay?.rawValue
+            playbackLog.record("status \(Self.name(of: status))"
+                               + (waiting.map { " reason=\($0)" } ?? ""))
             Task { @MainActor in
                 if status == .playing {
                     self?.closeAdvanceHoldIfPlaying()
@@ -282,6 +290,15 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
 */
     }
 
+    private static func name(of status: AVPlayer.TimeControlStatus) -> String {
+        switch status {
+        case .paused: return "paused"
+        case .waitingToPlayAtSpecifiedRate: return "waiting"
+        case .playing: return "playing"
+        @unknown default: return "unknown"
+        }
+    }
+
     deinit {
         endOfItemTask?.cancel()
         failedItemTask?.cancel()
@@ -296,6 +313,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         await MainActor.run {
             let reason = noteBox.value.userInfo?[AVPlayer.rateDidChangeReasonKey]
                 as? AVPlayer.RateDidChangeReason
+            self.playbackLog.record("rate \(self.player.rate) reason=\(reason?.rawValue ?? "none")")
             if self.isStalled {
                 Log.w("player stopped without being asked to: \(reason?.rawValue ?? "unknown")")
             }
@@ -332,11 +350,13 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
                 guard self.isStalled else { break }
                 if attempt == Self.maxStallRetries || self.isInterrupted || self.isOutputRouteLost {
                     Log.w("playback stays stopped; showing it as paused")
+                    self.playbackLog.record("playback stays stopped; shown as paused")
                     self.isPaused = true   // also ends this watch
                     return
                 }
                 Log.w("restarting playback that stopped by itself")
                 self.stallRetries += 1
+                self.playbackLog.record("automatic retry \(attempt + 1): restarting stopped playback")
                 self.player.play()
                 self.applyPendingSeek()
             }
@@ -418,6 +438,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
 
     public func skip(sha1Hash: String) -> Bool {
         if player.items().isEmpty {
+            playbackLog.record("skip \(PlaybackLog.trackID(sha1Hash)) (not loaded)")
             // Nothing is loaded, so the UI's "playing" track is really the
             // first queued track that can be shown (stranded after a failed
             // advance, or unplayable offline). Drop it and load the next one,
@@ -563,6 +584,9 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
 
     // skips the currently playing song, removing it from the playlist
     public func skip() {
+        if let hash = player.items().first.flatMap({ trackMap[$0] }) {
+            playbackLog.record("skip \(PlaybackLog.trackID(hash))")
+        }
         if let track = self.playingTrack {
             do {
                 try historyWriter.writeSkip(of: track.SHA1, at: Date())
@@ -620,7 +644,17 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         guard player.timeControlStatus == .playing,
               player.currentItem?.status == .readyToPlay
         else { return }
+        noteTrackStart()
         closeAdvanceHold()
+    }
+
+    // once per item, when it is really playing
+    private func noteTrackStart() {
+        guard let item = player.currentItem, item !== startedItem,
+              let hash = trackMap[item]
+        else { return }
+        startedItem = item
+        playbackLog.record("track start \(PlaybackLog.trackID(hash))")
     }
 
     // Callers are on the main thread already, like the rest of this player's
@@ -635,6 +669,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
     }
     
     public func pause() {
+        playbackLog.record(isPaused ? "resume requested" : "pause requested")
         if isPaused {
             allowPlayback()
             forgetFailures()
@@ -652,6 +687,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
     // handles pausing) so it's safe to call after enqueuing a user-tapped track to
     // ensure playback actually starts even when the player was restored paused.
     public func resume() {
+        playbackLog.record("resume requested")
         allowPlayback()
         forgetFailures()
         loadStrandedQueue()
@@ -734,6 +770,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         guard let finished,
               let hash = self.trackMap[finished]
         else { return }
+        playbackLog.record("track end \(PlaybackLog.trackID(hash))")
         advanceHold.open()
         self.forgetFailures()
         do {
@@ -805,6 +842,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         guard let hash = trackMap[item] else { return }
         let error = item.error ?? error
         Log.w("couldn't play \(hash): \(String(describing: error))")
+        playbackLog.record("track failed \(PlaybackLog.trackID(hash)): \(PlaybackLog.describe(error))")
 
         let isStream = (item.asset as? AVURLAsset)?.url.isFileURL == false
         let position = CMTimeGetSeconds(item.currentTime())
@@ -838,6 +876,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
 
     private func hold(_ hash: String, problem: PlaybackProblem, at position: TimeInterval) {
         let wasPlaying = !isPaused
+        playbackLog.record("held \(PlaybackLog.trackID(hash)): \(problem)")
         trackQueue.insert(hash, at: 0)
         heldProblem = problem
         heldPosition = position.isFinite && position > 0 ? position : nil
@@ -877,6 +916,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         else { return !isHeld }
         let shouldPlay = resumeWhenReachable
         automaticRetries += 1
+        playbackLog.record("automatic retry \(automaticRetries) of held \(PlaybackLog.trackID(head))")
         loadHead()
         if shouldPlay { isPaused = false }
         return true

@@ -158,6 +158,9 @@ public final class NowPlayingCoordinator {
               guard let type = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
               else { return nil }
               let options = note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt
+              let began = type == AVAudioSession.InterruptionType.began.rawValue
+              PlaybackLog.shared.record("interruption \(began ? "began" : "ended") "
+                                        + "options=\(options ?? 0)")
               return (type, options ?? 0)
           }
         interruptionTask = Task { [weak self] in
@@ -175,11 +178,33 @@ public final class NowPlayingCoordinator {
         }
     }
 
+    private nonisolated static func name(ofRouteChange value: UInt?) -> String {
+        guard let value, let reason = AVAudioSession.RouteChangeReason(rawValue: value)
+        else { return "none" }
+        switch reason {
+        case .unknown: return "unknown"
+        case .newDeviceAvailable: return "newDeviceAvailable"
+        case .oldDeviceUnavailable: return "oldDeviceUnavailable"
+        case .categoryChange: return "categoryChange"
+        case .override: return "override"
+        case .wakeFromSleep: return "wakeFromSleep"
+        case .noSuitableRouteForCategory: return "noSuitableRouteForCategory"
+        case .routeConfigurationChange: return "routeConfigurationChange"
+        @unknown default: return String(value)
+        }
+    }
+
     private func observeRouteChanges() {
         let reasons = NotificationCenter.default
           .notifications(named: AVAudioSession.routeChangeNotification)
           .compactMap { note -> UInt? in
-              note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+              let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+              // port types only: a port's name is the device's name
+              let outputs = AVAudioSession.sharedInstance().currentRoute.outputs
+                .map(\.portType.rawValue).joined(separator: ",")
+              PlaybackLog.shared.record("route change reason=\(Self.name(ofRouteChange: reason)) "
+                                        + "outputs=\(outputs)")
+              return reason
           }
         routeChangeTask = Task { [weak self] in
             for await reason in reasons {
