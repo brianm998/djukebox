@@ -31,6 +31,9 @@ public struct Motion: Equatable, Sendable {
     /// Items changing place.
     public var move: Animation? { active(.snappy(duration: 0.3, extraBounce: 0)) }
 
+    /// Following something that advances by itself, `seconds` at a time.
+    public func steady(_ seconds: TimeInterval) -> Animation? { active(.linear(duration: seconds)) }
+
     /// `move`, unless `count` rows changing place at once are too many to follow.
     public func move(count: Int) -> Animation? {
         count > Self.moveLimit ? nil : move
