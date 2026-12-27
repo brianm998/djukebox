@@ -25,6 +25,7 @@ echo app > "$tmp/built/DJukeboxServerSetup"
 cat > "$tmp/bin/swift" <<'STUB'
 #!/bin/sh
 echo "$*" >> "$STUB_CALLS"
+[ -z "${STUB_NO_UNIVERSAL:-}" ] || case "$*" in *x86_64*) exit 1;; esac
 case "$*" in *--show-bin-path*) echo "$STUB_BUILT";; esac
 STUB
 cat > "$tmp/bin/xcrun" <<'STUB'
@@ -56,6 +57,12 @@ value() { plutil -extract "$1" raw -o - "$app/Contents/Info.plist"; }
 STUB_ARCHS=arm64 run --payload "$payload" --version 1.0.0 --build 1 --out "$tmp/thin" \
     && fail "an arm64-only app passed"
 [[ "$out" == *"not built for x86_64"* && ! -e "$tmp/thin/DJukebox Server Setup.app" ]] || fail "thin app: $out"
+STUB_NO_UNIVERSAL=1 STUB_ARCHS=arm64 run --payload "$payload" --version 1.0.0 --build 1 --out "$tmp/fail" \
+    && fail "a failed universal build passed"
+[[ "$out" == *"universal setup app build failed"* ]] || fail "universal failure: $out"
+STUB_NO_UNIVERSAL=1 STUB_ARCHS=arm64 run --payload "$payload" --version 1.0.0 --build 1 --out "$tmp/arm" \
+    --allow-arm64-only || fail "--allow-arm64-only: $out"
+[[ "$out" == *"BUILDING ARM64 ONLY"* && -d "$tmp/arm/DJukebox Server Setup.app" ]] || fail "arm64 fallback: $out"
 run --payload "$payload" --version 1.0 --build 1 && fail "bad version accepted"
 run --payload "$payload" --build 1 && fail "missing version accepted"
 for f in bin/Run $SERVER_PAYLOAD_SCRIPTS "$SERVER_PAYLOAD_TEMPLATE"; do
