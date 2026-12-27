@@ -8,11 +8,11 @@ import DJukeboxCommon
 // scripts/test-real-data.sh). Everything waits on a condition with a generous
 // timeout; nothing asserts on elapsed time.
 
-private struct SetupError: Error, CustomStringConvertible {
+struct SetupError: Error, CustomStringConvertible {
     let description: String
 }
 
-private func env(_ key: String) throws -> String {
+func env(_ key: String) throws -> String {
     guard let value = ProcessInfo.processInfo.environment[key], !value.isEmpty else {
         throw SetupError(description: "\(key) is not set; run scripts/test-real-data.sh")
     }
@@ -21,17 +21,17 @@ private func env(_ key: String) throws -> String {
 
 /// Polls `condition` until it holds or `timeout` seconds pass. Returns whether it held.
 @MainActor @discardableResult
-private func wait(timeout: TimeInterval = 90,
-                  _ condition: @MainActor () async throws -> Bool) async rethrows -> Bool {
+func wait(timeout: TimeInterval = 90, every interval: Duration = .milliseconds(100),
+          _ condition: @MainActor () async throws -> Bool) async rethrows -> Bool {
     let deadline = Date(timeIntervalSinceNow: timeout)
     while Date() < deadline {
         if try await condition() { return true }
-        try? await Task.sleep(for: .milliseconds(100))
+        try? await Task.sleep(for: interval)
     }
     return try await condition()
 }
 
-private struct ServerQueue {
+struct ServerQueue {
     let isPaused: Bool
     let hashes: [String]
     let duration: Double?
@@ -39,7 +39,7 @@ private struct ServerQueue {
 }
 
 @MainActor
-private struct Server {
+struct Server {
     let base: String
 
     func get(_ path: String) async throws -> (Data, Int) {
@@ -53,6 +53,18 @@ private struct Server {
     func command(_ path: String) async throws {
         let (_, status) = try await get(path)
         #expect(status == 200, "GET /\(path) answered \(status)")
+    }
+
+    func post(_ path: String, _ json: String) async throws {
+        let url = try #require(URL(string: "\(base)/\(path)"))
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("local", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        request.httpBody = Data(json.utf8)
+        let (_, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        #expect((200..<300).contains(status), "POST /\(path) answered \(status)")
     }
 
     func queue() async throws -> ServerQueue {
@@ -97,7 +109,7 @@ struct RealDataTests {
     let hashC = (try? env("RD_HASH_C")) ?? ""
     let hashBad = (try? env("RD_HASH_BAD")) ?? ""
 
-    private var server: Server { Server(base: url) }
+    var server: Server { Server(base: url) }
 
     // MARK: server, real player
 
