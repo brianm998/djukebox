@@ -47,6 +47,7 @@ private final class RecordingPlayer: AsyncAudioPlayerType {
     }
     func resumePlaying() async throws -> Bool { calls.append("resume"); isPaused = false; return true }
     func shuffleQueue() {}
+    func setPlayForever(_ enabled: Bool) async throws {}
     func playUntil(date: Date) async throws -> PlayingQueue {
         calls.append("playUntil")
         playUntilDates.append(date)

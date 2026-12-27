@@ -5,7 +5,7 @@ import Testing
 import DJukeboxCommon
 @testable import DJukeboxClient
 
-private final class RecordingHistoryWriter: HistoryWriterType {
+final class PlayForeverHistoryWriter: HistoryWriterType {
     private let recorded = OSAllocatedUnfairLock(initialState: [String]())
     var plays: [String] { recorded.withLock { $0 } }
     func writePlay(of sha1: String, at date: Date) throws { recorded.withLock { $0.append(sha1) } }
@@ -16,12 +16,12 @@ private final class RecordingHistoryWriter: HistoryWriterType {
 @MainActor
 struct PlayForeverLocalTests {
     @MainActor
-    private struct Rig {
+    struct Rig {
         let player: AVDoghouseAudioPlayer
         let queue: AsyncAudioPlayer
         let fetcher: TrackFetcher
         let dir: URL
-        let history: RecordingHistoryWriter
+        let history: PlayForeverHistoryWriter
 
         var playing: String? { player.playingTrack?.SHA1 }
 
@@ -34,7 +34,7 @@ struct PlayForeverLocalTests {
     }
 
     // `downloaded` have files; `streamed` only resolve when there is a server URL.
-    private func makeRig(downloaded: [String] = [],
+    func makeRig(downloaded: [String] = [],
                          streamed: [String] = [],
                          serverURL: String = "",
                          offline: Bool = false) throws -> Rig
@@ -62,7 +62,7 @@ struct PlayForeverLocalTests {
         fetcher.catalog.update(trackMap: fetcher.trackMap)
         fetcher.catalog.setLocalTracks(FakeLocalTracks(files))
 
-        let history = RecordingHistoryWriter()
+        let history = PlayForeverHistoryWriter()
         let player = AVDoghouseAudioPlayer(trackFinder: fetcher.catalog,
                                            historyWriter: history)
         let historyFetcher = HistoryFetcher(withServer: OfflineServer(), trackFetcher: fetcher)
