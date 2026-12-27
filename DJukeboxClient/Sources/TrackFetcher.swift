@@ -655,7 +655,20 @@ public class TrackFetcher {
         (queues[.local] as? AsyncAudioPlayer)?.stopLocalPlayback()
     }
 
-    // Moves the server's queue here; the same one for every window.
+    // A queue switch can happen while the replace is in flight. Save the
+    // empty local queue even if the remote queue is already on screen.
+    func finishMoveToServer() {
+        madeQueueTransfer?.forgetMovedQueue()
+        (queues[.local] as? AsyncAudioPlayer)?.stopLocalPlayback()
+        if queueType == .local {
+            persistRuntimeState()
+        } else if let stateFileURL {
+            RuntimeState(isPaused: true, isOffline: useLocalContentOnly,
+                         playingQueue: .local).save(to: stateFileURL)
+        }
+    }
+
+    // One transfer in either direction for every window.
     public var queueTransfer: QueueTransfer {
         if let source { return source.queueTransfer }
         if let madeQueueTransfer { return madeQueueTransfer }
