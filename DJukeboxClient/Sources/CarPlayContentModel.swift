@@ -369,22 +369,23 @@ public final class CarPlayContentModel {
                 _ = try await player.playTracks(tracks)
             case .playRandom:
                 guard canPickTracks(fetcher) else { return nothingToPlay(fetcher) }
-                return await fetcher.playRandomTrack().value
+                return await fetcher.playRandomTrack(fromDownloads: true).value
             case .playNewRandom:
                 guard canPickTracks(fetcher) else { return nothingToPlay(fetcher) }
-                return await fetcher.playNewRandomTrack().value
+                return await fetcher.playNewRandomTrack(fromDownloads: true).value
             case .shuffle:
                 fetcher.shuffleQueue()
             case .playFor(let duration):
                 guard canPickTracks(fetcher) else { return nothingToPlay(fetcher) }
-                return await fetcher.playUntil(date: now.addingTimeInterval(duration)).value
+                return await fetcher.playUntil(date: now.addingTimeInterval(duration),
+                                               fromDownloads: true).value
             case .playUntil(let date):
                 guard canPickTracks(fetcher) else { return nothingToPlay(fetcher) }
                 guard date > now else {
                     fetcher.report("That time has already passed")
                     return false
                 }
-                return await fetcher.playUntil(date: date).value
+                return await fetcher.playUntil(date: date, fromDownloads: true).value
             case .setPlayForever(let enabled):
                 return await fetcher.setPlayForever(enabled)
             case .play:

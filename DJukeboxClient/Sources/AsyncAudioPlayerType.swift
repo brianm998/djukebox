@@ -39,6 +39,12 @@ public protocol AsyncAudioPlayerType {
     func resumePlaying() async throws -> Bool
     func shuffleQueue() async throws
     func playUntil(date: Date) async throws -> PlayingQueue
+    // The picks above, from downloaded songs only if asked and there are any:
+    // for CarPlay, as a stream stops once the car leaves the WiFi. Only the
+    // on-device player knows what is downloaded.
+    func playRandomTrack(fromDownloads: Bool) async throws -> AudioTrack
+    func playNewRandomTrack(fromDownloads: Bool) async throws -> AudioTrack
+    func playUntil(date: Date, fromDownloads: Bool) async throws -> PlayingQueue
     // switch this queue's Play Forever on or off
     func setPlayForever(_ enabled: Bool) async throws
 
@@ -61,6 +67,15 @@ public protocol AsyncAudioPlayerType {
 
 public extension AsyncAudioPlayerType {
     var playbackProblem: PlaybackProblem? { nil }
+    func playRandomTrack(fromDownloads: Bool) async throws -> AudioTrack {
+        try await playRandomTrack()
+    }
+    func playNewRandomTrack(fromDownloads: Bool) async throws -> AudioTrack {
+        try await playNewRandomTrack()
+    }
+    func playUntil(date: Date, fromDownloads: Bool) async throws -> PlayingQueue {
+        try await playUntil(date: date)
+    }
     func noteQueue(_ queue: PlayingQueue) { }
     func setLivePlaybackGain(decibels: Double) { }
     func setMasterGain(decibels: Double, reapply: Bool) { }
