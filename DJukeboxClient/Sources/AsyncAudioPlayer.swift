@@ -274,6 +274,23 @@ public class AsyncAudioPlayer: AsyncAudioPlayerType {
         player.shuffleQueue()
     }
 
+    // Moving a queue to or from this device; see AVDoghouseAudioPlayer.
+    func prepareHandoff(sha1Hash: String) async {
+        await (player as? AVDoghouseAudioPlayer)?.prepareHandoff(sha1Hash: sha1Hash)
+    }
+
+    func cancelHandoff() {
+        (player as? AVDoghouseAudioPlayer)?.cancelHandoff()
+    }
+
+    func startHandoff(_ handoff: QueueHandoff) {
+        (player as? AVDoghouseAudioPlayer)?.startHandoff(handoff)
+    }
+
+    func takeHandoff() -> QueueHandoff? {
+        (player as? AVDoghouseAudioPlayer)?.takeHandoff()
+    }
+
     // local queue: audition the gain on the underlying local player's tap
     public func setLivePlaybackGain(decibels: Double) {
         player.setLivePlaybackGain(decibels: decibels)
