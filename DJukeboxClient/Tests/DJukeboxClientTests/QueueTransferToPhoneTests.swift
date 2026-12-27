@@ -180,6 +180,8 @@ private struct Rig {
         server = FakeServer(events, tracks.map { makeTrack($0) })
         transfer = QueueTransfer(fetcher: fetcher, server: server)
         transfer.retryDelay = .milliseconds(1)
+        // not this machine's network
+        transfer.localNetwork = { AsyncStream { $0.yield(true) } }
     }
 
     var saved: RuntimeState {
@@ -215,8 +217,8 @@ struct QueueTransferToPhoneTests {
         #expect(rig.transfer.state == .idle)
         #expect(rig.phone.started == [QueueHandoff(tracks: ["a", "b", "c"], position: 42,
                                                    isPaused: paused)])
-        // only the current song is downloaded, and the take comes after it is ready
-        #expect(rig.downloads.asked == ["a"])
+        // the current song is downloaded before the take, then the whole queue
+        #expect(rig.downloads.asked == ["a", "a", "b", "c"])
         #expect(rig.events.all == ["prepare a", "take a"])
         #expect(rig.fetcher.queueType == .local)
         #expect(!rig.fetcher.useLocalContentOnly)
@@ -388,7 +390,7 @@ struct QueueTransferToPhoneTests {
         rig.downloads.finish()
         await rig.transfer.task?.value
 
-        #expect(rig.downloads.asked == ["a"])
+        #expect(rig.downloads.asked == ["a", "a", "b", "c"])
         #expect(rig.server.takeIds.count == 1)
         #expect(rig.phone.started.count == 1)
     }
