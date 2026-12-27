@@ -50,16 +50,14 @@ public enum PlaybackMode: Sendable {
 
  Every step that can go wrong moves to `.failed` with a message so the UI can show
  something other than an empty view.
+
+ locateServer() is the other kind of search: it finds a server while leaving the
+ present client, and all the published state, alone.
  */
-// @MainActor: a UI state machine driving @Published `state`. The NWBrowser/NWConnection
-// handlers are started with queue: .main, so they run on the main thread at runtime, but
-// the compiler still sees them as plain nonisolated @Sendable closures — Swift 6 doesn't
-// treat "queue: .main" as proof of main-actor isolation, so each handler hops back in via
-// `Task { @MainActor in ... }` (a same-thread, immediate resumption in practice, not a
-// dispatch queue round trip) rather than assuming isolation lines up. The loopback/verify
-// probes use async URLSession.data(for:), which resumes its awaiting Task on the main
-// actor here since the whole class (and therefore every Task { ... } it spawns) is
-// @MainActor.
+// @MainActor: a UI state machine driving @Published `state`. The network steps are
+// ServerLocator's; the loopback/verify probes use async URLSession.data(for:),
+// which resumes its awaiting Task on the main actor here since the whole class
+// (and therefore every Task { ... } it spawns) is @MainActor.
 @MainActor
 public class ServerBrowser: ObservableObject {
 
@@ -98,6 +96,8 @@ public class ServerBrowser: ObservableObject {
     public private(set) var lastServerURL: String?
     public private(set) var lastServerToken: String?
     private var lastServerID: ServerID?
+    // the server the present client was built for; nil when it has none
+    private var presentServer: ServerEndpoint?
 
     // Checks that a remembered server still answers with this token. Replaceable
     // so tests can exercise switchToServer without sockets.
@@ -110,9 +110,7 @@ public class ServerBrowser: ObservableObject {
     // autoFallbackToLocal; the mac client, which has no offline mode, does not)
     public var allowsOfflineMode: Bool { autoFallbackToLocal }
 
-    private let serviceType: String
     private let initialQueueType: PlayingQueueType
-    private let searchTimeout: TimeInterval
     // when true, giving up on discovery drops into offline mode (local cache only)
     // instead of showing the failure screen. The iOS client opts in; the mac client doesn't.
     private let autoFallbackToLocal: Bool
@@ -126,9 +124,13 @@ public class ServerBrowser: ObservableObject {
     // the server for loopback peers, but the streaming path needs a non-empty value)
     private static let loopbackToken = "local"
 
-    private var browser: NWBrowser?
-    private var probe: NWConnection?
-    private var hasResolved = false
+    // browse, resolve and verify; its sources are replaceable for tests
+    var locator: ServerLocator
+    private var searchTask: Task<Void, Never>?
+    private var locateTask: Task<LocateResult, Never>?
+    // a pairing that locateServer() asked for, and where its outcome arrives
+    private var locatePairing: (client: PairingClient, paired: AsyncStream<ServerEndpoint>,
+                                continuation: AsyncStream<ServerEndpoint>.Continuation)?
     // bumped on every start()/retry() so stale async callbacks can be ignored
     private var generation = 0
     // the play-local choice from before we went offline, so a later scan can
@@ -167,21 +169,21 @@ public class ServerBrowser: ObservableObject {
                   let http = response as? HTTPURLResponse else { return false }
             return (200..<300).contains(http.statusCode)
         }
-        self.serviceType = serviceType
+        self.locator = ServerLocator(serviceType: serviceType, timeout: searchTimeout,
+                                     session: environment.session)
         self.initialQueueType = initialQueueType
         self.autoFallbackToLocal = autoFallbackToLocal
         self.autoResumeOffline = autoResumeOffline
         self.tryLoopbackFirst = tryLoopbackFirst
         self.loopbackPort = loopbackPort
-        self.searchTimeout = searchTimeout
     }
 
     // Begin finding a server: probe loopback first (if enabled), then browse WiFi.
     public func start() {
+        cancelLocate()
         cancelAll()
         generation += 1
         let gen = generation
-        hasResolved = false
         state = .searching
         serverAvailability = .searching
         searchFailure = nil
@@ -197,6 +199,7 @@ public class ServerBrowser: ObservableObject {
     // and resume it offline (playing); otherwise search as start() does.
     public func startAtLaunch(savedState: RuntimeState) {
         if autoResumeOffline, savedState.resumesOfflineOnLaunch {
+            cancelLocate()
             cancelAll()
             generation += 1
             makeLocalClient(gen: generation, restoring: savedState.resumingPlaying())
@@ -275,6 +278,7 @@ public class ServerBrowser: ObservableObject {
         {
             _ = try? await local.pausePlaying()
         }
+        cancelLocate()
         cancelAll()
         generation += 1
         let gen = generation
@@ -310,6 +314,7 @@ public class ServerBrowser: ObservableObject {
 
     // Stop searching and run from locally-cached tracks only (offline mode).
     public func goOffline() {
+        cancelLocate()
         cancelAll()
         generation += 1
         makeLocalClient(gen: generation)
@@ -327,12 +332,14 @@ public class ServerBrowser: ObservableObject {
         try? client.trackFetcher.watch(queue: .local)  // offline always plays local
         client.trackFetcher.useLocalContentOnly = true
         self.currentClient = client
+        self.presentServer = nil
         self.state = .connected(client)
         Log.i("offline mode: no server found, playing locally cached tracks only")
     }
 
     // Bypass discovery and connect to a host the user typed in.
     public func connectManually(toHost host: String, port: Int) {
+        cancelLocate()
         cancelAll()
         generation += 1
         let gen = generation
@@ -347,6 +354,109 @@ public class ServerBrowser: ObservableObject {
         serverAvailability = .searching
         searchFailure = nil
         verify(urlString: urlString, serverID: .address(urlString), gen: gen)
+    }
+
+    // MARK: - locate (find a server without disturbing playback)
+
+    // Find a server to use, leaving the present client, its playback and every
+    // published property alone. The present client's own server is preferred when
+    // the client is online and it still answers; otherwise mDNS is searched.
+    // Starting a search, or another locate, cancels this one.
+    public func locateServer() async -> LocateResult {
+        cancelLocate()
+        let task = Task { await self.performLocate() }
+        locateTask = task
+        return await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    // Stop the running locate, and the pairing it asked for.
+    public func cancelLocate() {
+        locateTask?.cancel()
+        locateTask = nil
+        locatePairing?.client.cancel()
+        locatePairing?.continuation.finish()
+        locatePairing = nil
+    }
+
+    // Wait for a pairing that locateServer() returned to complete. .cancelled if
+    // it is abandoned first, including by cancelling the waiting task.
+    public func pairedEndpoint(for pairing: PairingClient) async -> LocateResult {
+        guard let pending = locatePairing, pending.client === pairing else { return .cancelled }
+        for await endpoint in pending.paired {
+            return .found(endpoint)
+        }
+        if locatePairing?.client === pairing { cancelLocate() }
+        return .cancelled
+    }
+
+    // Use a server locateServer() found, showing `queue` whatever the Play Local
+    // choice was before. A client already on that server is kept.
+    public func connect(to endpoint: ServerEndpoint, showing queue: PlayingQueueType) {
+        cancelLocate()
+        cancelAll()
+        generation += 1
+        guard let client = currentClient,
+              let present = presentServer,
+              present.url == endpoint.url, present.token == endpoint.token
+        else {
+            connect(toURL: endpoint.url, token: endpoint.token, serverID: endpoint.serverID,
+                    showing: queue, gen: generation)
+            return
+        }
+        serverAvailability = .available
+        searchFailure = nil
+        rememberedQueueType = nil
+        client.trackFetcher.useLocalContentOnly = false
+        client.trackFetcher.selectQueue(queue)
+        state = .connected(client)
+    }
+
+    private func performLocate() async -> LocateResult {
+        if let client = currentClient, !client.trackFetcher.useLocalContentOnly,
+           let present = presentServer,
+           await serverProbe(present.url, present.token)
+        {
+            return Task.isCancelled ? .cancelled : .found(present)
+        }
+        guard !Task.isCancelled else { return .cancelled }
+        do {
+            let endpoint = try await locator.browse()
+            try Task.checkCancellation()
+            let urlString = try await locator.resolve(endpoint)
+            try Task.checkCancellation()
+            let serverID = ServerID(endpoint: endpoint) ?? .address(urlString)
+            let verdict = await locator.verify(urlString: urlString, serverID: serverID,
+                                               store: environment.pairingStore)
+            try Task.checkCancellation()
+            switch verdict {
+            case .allowed(let token):
+                return .found(ServerEndpoint(url: urlString, token: token, serverID: serverID))
+            case .needsPairing:
+                return .needsPairing(startLocatePairing(urlString: urlString, serverID: serverID))
+            case .failed(let reason):
+                return .notFound(reason)
+            }
+        } catch let failure as ServerLocator.Failure {
+            return Task.isCancelled ? .cancelled : .notFound(failure.reason)
+        } catch {
+            return .cancelled
+        }
+    }
+
+    private func startLocatePairing(urlString: String, serverID: ServerID) -> PairingClient {
+        let (paired, continuation) = AsyncStream.makeStream(of: ServerEndpoint.self)
+        let pairing = PairingClient(serverURL: urlString, store: environment.pairingStore,
+                                    serverID: serverID, session: pairingSession) { token in
+            continuation.yield(ServerEndpoint(url: urlString, token: token, serverID: serverID))
+            continuation.finish()
+        }
+        locatePairing = (pairing, paired, continuation)
+        pairing.start()
+        return pairing
     }
 
     // MARK: - loopback
@@ -387,175 +497,43 @@ public class ServerBrowser: ObservableObject {
     private func startBonjour(gen: Int) {
         guard gen == self.generation else { return }
         state = .searching
-
-        let browser = NWBrowser(for: .bonjour(type: serviceType, domain: nil), using: .tcp)
-        self.browser = browser
-
-        // NWBrowser delivers these on .main, so at runtime this is an immediate
-        // same-thread resumption, not a real dispatch hop — but the compiler still
-        // requires an explicit hop back to the main actor (see the class doc comment).
-        browser.stateUpdateHandler = { [weak self] browserState in
-            Task { @MainActor in
-                guard let self, gen == self.generation else { return }
-                if case .failed(let error) = browserState {
-                    self.fail("Couldn't search the local network: \(error.localizedDescription)", gen: gen)
-                }
-            }
-        }
-
-        browser.browseResultsChangedHandler = { [weak self] results, _ in
-            Task { @MainActor in
-                guard let self, gen == self.generation, !self.hasResolved else { return }
-                guard let result = results.first else { return }
-                self.hasResolved = true
-                self.resolve(result.endpoint, gen: gen)
-            }
-        }
-
-        browser.start(queue: .main)
-
-        // if nothing shows up in time, stop spinning and tell the user
-        let timeout = searchTimeout
-        Task { [weak self] in
-            try? await Task.sleep(for: .seconds(timeout))
-            guard let self, gen == self.generation else { return }
-            if case .searching = self.state {
-                self.fail("Couldn't find a DJukebox server on your WiFi network. "
-                          + "Make sure the server is running on the same network.", gen: gen)
-            }
+        searchTask = Task { [weak self] in
+            await self?.search(gen: gen)
         }
     }
 
-    private func resolve(_ endpoint: NWEndpoint, gen: Int) {
-        state = .connecting
-
-        // Connecting to the Bonjour endpoint resolves it to a concrete host/port.
-        // Restrict the probe to IPv4: the server only listens on IPv4, but mDNS
-        // also advertises the host's IPv6 link-local address, and letting the
-        // probe try that first cost seconds of connect/reset fallback at startup
-        // (and the address we extract here is what all later HTTP goes to).
-        let params = NWParameters.tcp
-        if let ip = params.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options {
-            ip.version = .v4
+    private func search(gen: Int) async {
+        do {
+            let endpoint = try await locator.browse()
+            guard gen == generation else { return }
+            state = .connecting
+            let urlString = try await locator.resolve(endpoint)
+            guard gen == generation else { return }
+            verify(urlString: urlString,
+                   serverID: ServerID(endpoint: endpoint) ?? .address(urlString), gen: gen)
+        } catch let failure as ServerLocator.Failure {
+            fail(failure.reason, gen: gen)
+        } catch {
+            // cancelled: whatever cancelled it has moved on
         }
-        let connection = NWConnection(to: endpoint, using: params)
-        self.probe = connection
-        // delivered on .main, so at runtime this is an immediate same-thread
-        // resumption, not a real dispatch hop — but the compiler still requires
-        // an explicit hop back to the main actor (see the class doc comment).
-        connection.stateUpdateHandler = { [weak self] connectionState in
-            Task { @MainActor in
-                guard let self, gen == self.generation else { return }
-                switch connectionState {
-                case .ready:
-                    if let remote = connection.currentPath?.remoteEndpoint,
-                       case let .hostPort(host, port) = remote {
-                        let urlString = self.urlString(host: host, port: port)
-                        connection.cancel()
-                        self.probe = nil
-                        let serverID = ServerID(endpoint: endpoint) ?? .address(urlString)
-                        self.verify(urlString: urlString, serverID: serverID, gen: gen)
-                    } else {
-                        connection.cancel()
-                        self.fail("Found a DJukebox server but couldn't resolve its address.", gen: gen)
-                    }
-                case .failed(let error):
-                    connection.cancel()
-                    self.fail("Found a DJukebox server but couldn't connect: \(error.localizedDescription)", gen: gen)
-                default:
-                    break
-                }
-            }
-        }
-        connection.start(queue: .main)
-
-        // The searchTimeout watchdog only fires while state is .searching, and we
-        // just moved to .connecting — a probe with no viable candidate (e.g. the
-        // service resolves to no IPv4 address) sits in .preparing/.waiting forever
-        // without ever reaching .failed. Give the probe its own deadline so
-        // fail()'s offline fallback still happens. Reuse the browse-phase budget:
-        // a working-but-slow connect (mDNS retransmit backoff on lossy WiFi, a
-        // sleeping server waking on demand) can legitimately need well over 5s.
-        let timeout = searchTimeout
-        Task { [weak self] in
-            try? await Task.sleep(for: .seconds(timeout))
-            guard let self, gen == self.generation, self.probe === connection else { return }
-            connection.cancel()
-            self.probe = nil
-            self.fail("Found a DJukebox server but couldn't connect to it.", gen: gen)
-        }
-    }
-
-    private func urlString(host: NWEndpoint.Host, port: NWEndpoint.Port) -> String {
-        switch host {
-        case .ipv4(let address):
-            // a resolved address can carry an interface scope (e.g. "127.0.0.1%lo0"),
-            // which is meaningless for IPv4 in a URL — drop it.
-            return "http://\(stripZone("\(address)")):\(port.rawValue)"
-        case .ipv6(let address):
-            // IPv6 literals must be bracketed. A link-local zone id (%en0) is required
-            // for routing and must be %25-encoded; for other addresses it's noise.
-            var raw = "\(address)"
-            if raw.lowercased().hasPrefix("fe80") {
-                if let pct = raw.firstIndex(of: "%") {
-                    raw.replaceSubrange(pct...pct, with: "%25")
-                }
-            } else {
-                raw = stripZone(raw)
-            }
-            return "http://[\(raw)]:\(port.rawValue)"
-        case .name(let name, _):
-            return "http://\(stripZone(name)):\(port.rawValue)"
-        @unknown default:
-            return "http://\(host):\(port.rawValue)"
-        }
-    }
-
-    // Remove an interface scope identifier ("192.168.1.5%en0" -> "192.168.1.5").
-    private func stripZone(_ host: String) -> String {
-        guard let pct = host.firstIndex(of: "%") else { return host }
-        return String(host[..<pct])
     }
 
     // MARK: - verify / pair / connect
 
-    // Confirm a WiFi server answers and that we're allowed in. Uses the token this
-    // server issued, if this device has one. A 401 (or no token) means we need to pair.
-    // /queue is gated by the same header auth as everything else but its response
-    // is tiny — /tracks (used here previously) returned the entire multi-megabyte
-    // catalog just to learn the status code, adding seconds to every startup.
+    // See ServerLocator.verify.
     func verify(urlString: String, serverID: ServerID, gen: Int) {
-        guard let url = URL(string: "\(urlString)/queue") else {
-            self.fail("\(urlString) is not a valid server address.", gen: gen)
-            return
-        }
-        let token = environment.pairingStore.token(for: serverID)
-        var request = URLRequest(url: url)
-        request.httpMethod = "GET"
-        if let token {
-            request.setValue(token, forHTTPHeaderField: "Authorization")
-        }
-        request.timeoutInterval = 8.0
         Task { [weak self] in
-            guard let self else { return }
-            var response: URLResponse?
-            do {
-                (_, response) = try await self.environment.session.data(for: request)
-            } catch {
-                guard gen == self.generation else { return }
-                self.fail("Couldn't reach the DJukebox server: \(error.localizedDescription)", gen: gen)
-                return
-            }
+            guard let self, gen == self.generation else { return }
+            let verdict = await self.locator.verify(urlString: urlString, serverID: serverID,
+                                                    store: self.environment.pairingStore)
             guard gen == self.generation else { return }
-            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-            if (200..<300).contains(status), let token = token {
-                // our stored token still works
+            switch verdict {
+            case .allowed(let token):
                 self.connect(toURL: urlString, token: token, serverID: serverID, gen: gen)
-            } else if status == 401 || token == nil {
-                // not paired (or token no longer accepted): start pairing
+            case .needsPairing:
                 self.beginPairing(urlString: urlString, serverID: serverID, gen: gen)
-            } else {
-                self.fail("The DJukebox server refused the connection (HTTP \(status)).", gen: gen)
+            case .failed(let reason):
+                self.fail(reason, gen: gen)
             }
         }
     }
@@ -575,7 +553,9 @@ public class ServerBrowser: ObservableObject {
         pairing.start()
     }
 
-    func connect(toURL urlString: String, token: String, serverID: ServerID? = nil, gen: Int) {
+    // `showing` overrides which queue the new client shows.
+    func connect(toURL urlString: String, token: String, serverID: ServerID? = nil,
+                 showing queue: PlayingQueueType? = nil, gen: Int) {
         guard gen == self.generation else { return }
         lastServerURL = urlString
         lastServerToken = token
@@ -608,11 +588,12 @@ public class ServerBrowser: ObservableObject {
         }
         // coming back from offline via a scan: restore the play-local choice from
         // before we went offline, or default to not playing local if there was none
-        if reconnectingFromOffline {
-            try? client.trackFetcher.watch(queue: rememberedQueueType ?? .remote)
+        if let queue = queue ?? (reconnectingFromOffline ? rememberedQueueType ?? .remote : nil) {
+            client.trackFetcher.selectQueue(queue)
         }
         rememberedQueueType = nil
         self.currentClient = client
+        self.presentServer = ServerEndpoint(url: urlString, token: token, serverID: serverID)
         self.state = .connected(client)
         Log.i("connected to DJukebox server at \(urlString)")
     }
@@ -626,6 +607,7 @@ public class ServerBrowser: ObservableObject {
               !client.trackFetcher.useLocalContentOnly
         else { return }
         Log.w("\(urlString) no longer accepts this device's token")
+        cancelLocate()
         cancelAll()
         generation += 1
         client.shutdown()
@@ -634,6 +616,7 @@ public class ServerBrowser: ObservableObject {
         lastServerURL = nil
         lastServerToken = nil
         lastServerID = nil
+        presentServer = nil
         beginPairing(urlString: urlString, serverID: serverID, gen: generation)
     }
 
@@ -652,8 +635,7 @@ public class ServerBrowser: ObservableObject {
     }
 
     private func cancelAll() {
-        browser?.cancel(); browser = nil
-        probe?.cancel(); probe = nil
+        searchTask?.cancel(); searchTask = nil
         pairingClient?.cancel(); pairingClient = nil
     }
 }
