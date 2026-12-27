@@ -21,6 +21,15 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
 
     public var trackQueue: [String] = []
 
+    // Play Forever: the hash of a song to play now that the queue has nothing to
+    // load, or nil (always, while it is off). It is given the tracks that failed
+    // as bad, which must not be picked again. A pick is loaded straight into the
+    // player, never into trackQueue. Called on the main thread.
+    var pickSong: (@MainActor (_ bad: Set<String>) -> String?)?
+    private var badTracks: Set<String> = []
+
+    var hasNothingLoaded: Bool { player.items().isEmpty }
+
     public var playingTrack: AudioTrackType? {
         var items = player.items()
         if items.count > 0 {
@@ -517,7 +526,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
                 dropped = true
             }
             seekTime = nil
-            serviceQueue()   // starts the new item unless paused
+            serviceQueueOrPick()   // starts the new item unless paused
             if player.items().isEmpty { closeAdvanceHold() }
             return dropped
         }
@@ -661,8 +670,9 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         }
         let skipped = player.items().first
         seekTime = nil   // it was meant for the skipped track
-        serviceQueue()
-        player.advanceToNextItem()
+        let picked = serviceQueueOrPick()
+        // with nothing to skip, this would drop the pick itself
+        if skipped != nil || !picked { player.advanceToNextItem() }
         if let skipped { forget(skipped) }
         if player.items().isEmpty { closeAdvanceHold() }
     }
@@ -771,12 +781,13 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
     }
 
     // With nothing loaded but tracks still queued (an advance that found nothing
-    // playable at the time), load the next playable one so Play recovers. The
-    // item starts here if not paused; otherwise un-pausing starts it.
+    // playable at the time), load the next playable one so Play recovers; failing
+    // that, a Play Forever pick. The item starts here if not paused; otherwise
+    // un-pausing starts it.
     private func loadStrandedQueue() {
-        if player.items().isEmpty && !trackQueue.isEmpty {
-            loadHead()
-        }
+        guard player.items().isEmpty else { return }
+        if !trackQueue.isEmpty { loadHead() }
+        if player.items().isEmpty { loadPick() }
     }
 
     // The user asked to play: try the queue again with a clean slate.
@@ -804,17 +815,39 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
 
     // Hand the player the next queued track that resolves to a URL. Those that
     // don't (streams while offline) are passed over and stay queued.
-    fileprivate func serviceQueue() {
+    // False if nothing was loaded.
+    @discardableResult
+    fileprivate func serviceQueue() -> Bool {
         releaseHold()
         for index in trackQueue.indices {
             let nextTrack = trackQueue[index]
             if enqueue(sha1Hash: nextTrack, alwaysAdd: true) {
                 // enqueue(alwaysAdd:) never touches trackQueue, so index holds
                 trackQueue.remove(at: index)
-                return
+                return true
             }
             Log.i("passing over queued track \(nextTrack): no playable URL for it now")
         }
+        return false
+    }
+
+    // The next queued track, or else a pick. True if it was a pick.
+    @discardableResult
+    private func serviceQueueOrPick() -> Bool {
+        if serviceQueue() { return false }
+        return loadPick()
+    }
+
+    // Load a Play Forever pick, if there is one. It may go in behind a finished or
+    // skipped item that is about to be removed. True if it was loaded.
+    @discardableResult
+    private func loadPick() -> Bool {
+        guard let pickSong else { return false }
+        let bad = badTracks
+        guard let hash = MainActor.assumeIsolated({ pickSong(bad) }) else { return false }
+        playbackLog.record("play forever picked \(PlaybackLog.trackID(hash))")
+        seekTime = nil   // a pick starts at the beginning
+        return enqueue(sha1Hash: hash, alwaysAdd: true)
     }
     
     // AVFoundation posts this on its own thread, but everything the handler
@@ -857,7 +890,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         var loaded = false
         if player.items().allSatisfy({ $0 === finished }) {
             seekTime = nil   // it was meant for the track that just ended
-            serviceQueue()
+            serviceQueueOrPick()
             loaded = player.items().contains { $0 !== finished }
         }
 
@@ -935,12 +968,13 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
             hold(hash, problem: .serverUnreachable, at: position)
             return
         }
+        badTracks.insert(hash)
         failuresInARow += 1
         if failuresInARow >= Self.maxFailuresInARow {
             hold(hash, problem: .repeatedFailures, at: position)
             return
         }
-        serviceQueue()
+        serviceQueueOrPick()
         if player.items().isEmpty {
             closeAdvanceHold()
         } else if !isPaused {
