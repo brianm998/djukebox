@@ -1,6 +1,16 @@
 import Foundation
 import DJukeboxCommon
 
+// An on-device player a queue can be moved to and from; see AVDoghouseAudioPlayer.
+protocol HandoffPlayer: AudioPlayerType {
+    @MainActor func prepareHandoff(sha1Hash: String) async
+    @MainActor func cancelHandoff()
+    @MainActor func startHandoff(_ handoff: QueueHandoff)
+    @MainActor func takeHandoff() -> QueueHandoff?
+}
+
+extension AVDoghouseAudioPlayer: HandoffPlayer {}
+
 // this class takes an AudioPlayerType and makes it async so the UI can use it
 // a lot of this logic mirrors that in routes.swift on the server,
 // so that clients can have their own local playing queue
@@ -139,7 +149,8 @@ public class AsyncAudioPlayer: AsyncAudioPlayerType {
         return PlayingQueue(isPaused: player.isPaused,
                             tracks: trackQueue,
                             playingTrackDuration: player.playingTrackDuration,
-                            playingTrackPosition: player.playingTrackPosition)
+                            playingTrackPosition: player.playingTrackPosition,
+                            playForever: playForever)
     }
 
     public func movePlayingTrack(withHash hash: String,
@@ -273,8 +284,29 @@ public class AsyncAudioPlayer: AsyncAudioPlayerType {
         player.clearQueue()
     }
 
+    public func setPlayForever(_ enabled: Bool) async throws {
+        playForever = enabled
+    }
+
     public func shuffleQueue() async throws {
         player.shuffleQueue()
+    }
+
+    // Moving a queue to or from this device; see HandoffPlayer.
+    func prepareHandoff(sha1Hash: String) async {
+        await (player as? HandoffPlayer)?.prepareHandoff(sha1Hash: sha1Hash)
+    }
+
+    func cancelHandoff() {
+        (player as? HandoffPlayer)?.cancelHandoff()
+    }
+
+    func startHandoff(_ handoff: QueueHandoff) {
+        (player as? HandoffPlayer)?.startHandoff(handoff)
+    }
+
+    func takeHandoff() -> QueueHandoff? {
+        (player as? HandoffPlayer)?.takeHandoff()
     }
 
     // local queue: audition the gain on the underlying local player's tap

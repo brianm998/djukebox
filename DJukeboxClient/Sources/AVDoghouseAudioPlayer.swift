@@ -63,6 +63,25 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
     private var seekingTime: CMTime?
     private weak var seekingItem: AVPlayerItem?
     private(set) var seeksIssued = 0   // for tests
+    // The item of a handed-over queue that must not be heard before its seek
+    // is done, and whether the exact seek was refused.
+    private weak var exactStartItem: AVPlayerItem?
+    private var exactSeekFailed = false
+
+    // True while playback waits for that seek: nothing may call play().
+    private var awaitsExactStart: Bool {
+        guard seekTime != nil, let exactStartItem else { return false }
+        return player.items().first === exactStartItem
+    }
+
+    // The next handoff's first track, loaded ahead of time. Main thread only.
+    private struct PreparedHandoff {
+        let hash: String
+        let url: URL
+        let asset: AVURLAsset
+    }
+    private var preparedHandoff: PreparedHandoff?
+    var preparedHandoffHash: String? { preparedHandoff?.hash }   // for tests
     private var playingObservation: NSKeyValueObservation?
 
     // The playback point, in seconds, within the current item; nil when there is
@@ -341,6 +360,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
     func rebuildPlayer() {
         let current = player.items().first.flatMap { trackMap[$0] }
         let position = playingTrackPosition
+        let exact = awaitsExactStart
         let play = !isPaused && !isInterrupted && !isOutputRouteLost
         playbackLog.record("rebuilding the player")
         cancelStallWatch()   // it was watching the old player
@@ -369,6 +389,8 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
             if !enqueue(sha1Hash: current, alwaysAdd: true) {
                 seekTime = nil
                 holdOrPlayWithoutServer(current, at: position ?? 0)
+            } else if exact {
+                startExactly()
             }
         }
         if player.items().isEmpty { closeAdvanceHold() }
@@ -408,23 +430,45 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
 
     // Wanting to play, with an item, yet paused: something outside the app did
     // that. Buffering is .waitingToPlayAtSpecifiedRate, not this. An item at its
-    // end is left to advance(after:), and a failed one to itemDidFail().
+    // end is isStoppedAtEnd, and a failed one is left to itemDidFail().
     @MainActor
     private var isStalled: Bool {
-        guard !isPaused, player.timeControlStatus == .paused,
+        guard let item = stoppedItem else { return false }
+        return !isAtEnd(item)
+    }
+
+    // The same, with 0.25 s or less left. Usually a track ending by itself, with
+    // advance(after:) on its way; but no end notification comes if something
+    // outside paused it just before the end.
+    @MainActor
+    private var isStoppedAtEnd: Bool {
+        guard let item = stoppedItem else { return false }
+        return isAtEnd(item)
+    }
+
+    @MainActor
+    private var stoppedItem: AVPlayerItem? {
+        guard !isPaused, !awaitsExactStart, player.timeControlStatus == .paused,
               let item = player.currentItem, item.status != .failed
-        else { return false }
+        else { return nil }
+        return item
+    }
+
+    @MainActor
+    private func isAtEnd(_ item: AVPlayerItem) -> Bool {
         let duration = item.duration
-        guard duration.isNumeric else { return true }
-        return CMTimeGetSeconds(duration) - CMTimeGetSeconds(item.currentTime()) > 0.25
+        guard duration.isNumeric else { return false }
+        return CMTimeGetSeconds(duration) - CMTimeGetSeconds(item.currentTime()) <= 0.25
     }
 
     // Give a stall a grace period to clear up, then call play() a few times.
     // isPaused stays false meanwhile, so an interruption arriving late still sees
-    // a playing queue to resume. If nothing takes, say that we are paused.
+    // a playing queue to resume. If nothing takes, say that we are paused. A
+    // track still stopped at its end is finished instead: play() may have
+    // nothing left to play.
     @MainActor
     private func watchForStall() {
-        guard stallTask == nil, isStalled else { return }
+        guard stallTask == nil, stoppedItem != nil else { return }
         // the app may be suspended once it falls silent
         advanceHold.openIfClosed()
         let grace = stallGrace
@@ -432,8 +476,17 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
             for attempt in 0...Self.maxStallRetries {
                 try? await Task.sleep(for: grace)
                 guard !Task.isCancelled, let self else { return }
-                guard self.isStalled else { break }
-                if attempt == Self.maxStallRetries || self.isInterrupted || self.isOutputRouteLost {
+                let atEnd = self.isStoppedAtEnd
+                guard atEnd || self.isStalled else { break }
+                let mayPlay = !self.isInterrupted && !self.isOutputRouteLost
+                if atEnd && mayPlay {
+                    self.playbackLog.record("stopped at the end of the track: advancing")
+                    self.stallTask = nil
+                    // a late end notification finds the item gone and does nothing
+                    self.advance(after: self.player.currentItem)
+                    return
+                }
+                if attempt == Self.maxStallRetries || !mayPlay {
                     Log.w("playback stays stopped; showing it as paused")
                     self.playbackLog.record("playback stays stopped; shown as paused")
                     self.isPaused = true   // also ends this watch
@@ -584,7 +637,8 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
 
     // play(), reporting whether it inserted an item into the player (false when
     // it only queued the hash, or the hash doesn't resolve to a URL).
-    private func enqueue(sha1Hash: String, alwaysAdd: Bool) -> Bool {
+    private func enqueue(sha1Hash: String, alwaysAdd: Bool,
+                         preparedAsset: AVURLAsset? = nil) -> Bool {
         guard let (_, url) = self.trackFinder.track(forHash: sha1Hash) else {
             return false
         }
@@ -596,7 +650,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
             return false
         }
         releaseHold()   // something is loaded now, so nothing is waiting
-        let asset = trackFinder.asset(for: url)
+        let asset = preparedAsset ?? trackFinder.asset(for: url)
         let item = AVPlayerItem(asset: asset)
         trackMap[item] = sha1Hash
         observeStatus(of: item)   // before insert, which starts the load
@@ -702,20 +756,117 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         seekingTime = time
         seeksIssued += 1
         let seeking = ObjectIdentifier(player)
-        player.seek(to: time) { [weak self] success in
+        let sought = ObjectIdentifier(item)
+        let completion: @Sendable (Bool) -> Void = { [weak self] success in
             // called on whatever queue AVFoundation likes
             DispatchQueue.main.async {
                 // a replaced player's answer says nothing about the new one
                 guard let self, ObjectIdentifier(self.player) == seeking else { return }
-                self.seekDidEnd(at: time, success: success)
+                self.seekDidEnd(at: time, of: sought, success: success)
             }
+        }
+        if awaitsExactStart && !exactSeekFailed {
+            player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero,
+                        completionHandler: completion)
+        } else {
+            player.seek(to: time, completionHandler: completion)
         }
     }
 
     // A seek that didn't finish stays pending, and a newer one is left alone.
-    private func seekDidEnd(at time: CMTime, success: Bool) {
-        if seekingTime == time { seekingTime = nil }
-        if success, seekTime == time { seekTime = nil }
+    private func seekDidEnd(at time: CMTime, of item: ObjectIdentifier, success: Bool) {
+        let isLatest = seekingTime == time && seekingItem.map(ObjectIdentifier.init) == item
+        if isLatest { seekingTime = nil }
+        guard awaitsExactStart else {
+            if success, seekTime == time { seekTime = nil }
+            return
+        }
+        guard isLatest, seekTime == time else { return }
+        if !success && !exactSeekFailed {
+            Log.w("exact seek failed; seeking to the nearest position")
+            exactSeekFailed = true
+            applyPendingSeek()
+            return
+        }
+        // there, or as near as it gets: better than staying silent
+        seekTime = nil
+        exactStartItem = nil
+        if !isPaused { startPlayer() }
+    }
+
+    // MARK: - handoff. Moving a queue here or away is neither a play nor a skip.
+
+    // Build and load the asset of the track a handoff will start with, so that
+    // it starts sooner. Nothing is inserted: the queue and playback are as before.
+    @MainActor
+    func prepareHandoff(sha1Hash: String) async {
+        cancelHandoff()
+        guard let (_, url) = trackFinder.track(forHash: sha1Hash) else { return }
+        let asset = handoffAsset(for: url)
+        preparedHandoff = PreparedHandoff(hash: sha1Hash, url: url, asset: asset)
+        do {
+            _ = try await asset.load(.tracks, .duration)
+        } catch {
+            Log.w("couldn't prepare \(sha1Hash): \(error)")
+            if preparedHandoff?.asset === asset { preparedHandoff = nil }
+        }
+    }
+
+    @MainActor
+    func cancelHandoff() {
+        preparedHandoff?.asset.cancelLoading()
+        preparedHandoff = nil
+    }
+
+    // Replace the queue with `handoff`, starting its first track exactly at its
+    // position: nothing from before that is heard.
+    @MainActor
+    func startHandoff(_ handoff: QueueHandoff) {
+        let prepared = preparedHandoff
+        preparedHandoff = nil
+        cancelStallWatch()
+        // a playing player would start the new item as soon as it is inserted
+        player.pause()
+        clearQueue()
+        allowPlayback()
+        isPaused = handoff.isPaused
+        guard let head = handoff.tracks.first else { return }
+        trackQueue = Array(handoff.tracks.dropFirst())
+        let position = handoff.position.isFinite ? max(0, handoff.position) : 0
+        guard let (_, url) = trackFinder.track(forHash: head) else {
+            holdOrPlayWithoutServer(head, at: position)
+            return
+        }
+        seekTime = position > 0
+            ? CMTime(seconds: position, preferredTimescale: 1_000_000) : nil
+        let ready = prepared.flatMap { $0.hash == head && $0.url == url ? $0.asset : nil }
+        _ = enqueue(sha1Hash: head, alwaysAdd: true,
+                    preparedAsset: ready ?? handoffAsset(for: url))
+        startExactly()   // before startPlayer's block runs
+    }
+
+    // What this player holds, or nil if nothing. It keeps playing: clearQueue()
+    // once the other side has it.
+    @MainActor
+    func takeHandoff() -> QueueHandoff? {
+        let current = player.items().first.flatMap { trackMap[$0] }
+        let tracks = (current.map { [$0] } ?? []) + trackQueue
+        guard !tracks.isEmpty else { return nil }
+        let position = current != nil || isHeld ? playingTrackPosition ?? 0 : 0
+        return QueueHandoff(tracks: tracks, position: max(0, position), isPaused: isPaused)
+    }
+
+    // hold playback of the head item until its pending seek is done exactly
+    private func startExactly() {
+        exactStartItem = player.items().first
+        exactSeekFailed = false
+    }
+
+    private func handoffAsset(for url: URL) -> AVURLAsset {
+        // a file can be indexed for exact times; a stream would be fetched whole
+        url.isFileURL
+            ? AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: true])
+            : trackFinder.asset(for: url)
     }
 
     fileprivate func startPlayer() {
@@ -724,7 +875,8 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
             // paused again before we got here
             guard !self.isPaused else { return }
             self.logPlayerStatus()
-            self.player.play()
+            // if it does, the seek's completion comes back here
+            if !self.awaitsExactStart { self.player.play() }
             self.applyPendingSeek()
             // no status change is reported if the player never stopped "playing"
             MainActor.assumeIsolated { self.closeAdvanceHoldIfPlaying() }
@@ -977,7 +1129,9 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         playbackLog.record("track failed \(PlaybackLog.trackID(hash)): \(PlaybackLog.describe(error))")
 
         let isStream = (item.asset as? AVURLAsset)?.url.isFileURL == false
-        let position = CMTimeGetSeconds(item.currentTime())
+        // a handed-over item that never got to its position still has it
+        let pending = awaitsExactStart && player.items().first === item ? seekTime : nil
+        let position = CMTimeGetSeconds(pending ?? item.currentTime())
         player.remove(item)
         forget(item)
 

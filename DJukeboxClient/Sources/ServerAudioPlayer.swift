@@ -101,6 +101,11 @@ public class ServerAudioPlayer: ServerConnection, AsyncAudioPlayerType, @uncheck
         return true
     }
 
+    public func setPlayForever(_ enabled: Bool) async throws {
+        let body = try JSONEncoder().encode(["enabled": enabled])
+        try await self.post(body: body, toPath: "playforever")
+    }
+
     public func shuffleQueue() async throws {
         try await self.request(path: "shuffle")
     }

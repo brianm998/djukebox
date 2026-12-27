@@ -22,6 +22,8 @@ if launchctl print "$SVC" >/dev/null 2>&1; then
 fi
 rm -f "$PLIST"
 rm -rf "$BIN_DIR"
+# the installer's note about an unfinished first install goes with the plist
+rm -f "$INSTALL_DIR/first-install-without-database"
 echo "djukebox launch agent removed."
 if [ -n "$DB" ]; then
   echo "kept: the database $DB"

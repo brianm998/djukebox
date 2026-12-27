@@ -358,8 +358,9 @@ struct AVDoghouseAudioPlayerQueueTests {
         #expect(player.player.items().isEmpty)
     }
 
-    // Two real (silent, 2s) tracks, "a" playing and "b" queued.
-    private func makePlaying(stallGrace: Duration = .milliseconds(200),
+    // Two real (silent, 2s unless told otherwise) tracks, "a" playing and "b" queued.
+    private func makePlaying(seconds: Int = 2,
+                             stallGrace: Duration = .milliseconds(200),
                              player inner: AVQueuePlayer = AVQueuePlayer()) async throws
         -> (AVDoghouseAudioPlayer, TrackFetcher, URL)
     {
@@ -367,7 +368,8 @@ struct AVDoghouseAudioPlayerQueueTests {
             .appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 8000, channels: 1))
-        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16_000))
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format,
+                                                   frameCapacity: AVAudioFrameCount(8000 * seconds)))
         buffer.frameLength = buffer.frameCapacity
         try #require(buffer.floatChannelData)[0].update(repeating: 0, count: Int(buffer.frameLength))
         var files: [String: URL] = [:]
@@ -396,18 +398,28 @@ struct AVDoghouseAudioPlayerQueueTests {
     }
 
     @Test func anOutsidePauseIsRecoveredFromAndTheQueueGoesOn() async throws {
-        let (player, _, dir) = try await makePlaying()
+        // long tracks: a pause in the last 0.25s of one counts as its end and is
+        // not retried, and a loaded runner can be seconds late to pause
+        let (player, _, dir) = try await makePlaying(seconds: 10)
         defer { try? FileManager.default.removeItem(at: dir) }
         defer { player.clearQueue() }
 
         player.player.pause()
+        // the status alone may not show the pause yet
+        try await wait { player.stallRetries > 0 && player.player.timeControlStatus == .playing }
+
+        #expect(player.playingTrack?.SHA1 == "a")
+        #expect(player.player.timeControlStatus == .playing)
+        #expect(!player.isPaused)
+        // timing decides how many retries it takes: a slow player gets another
+        #expect((1...AVDoghouseAudioPlayer.maxStallRetries).contains(player.stallRetries))
+
+        _ = await player.player.seek(to: CMTime(seconds: 9, preferredTimescale: 600))
         try await wait { player.playingTrack?.SHA1 == "b" && player.player.timeControlStatus == .playing }
 
         #expect(player.playingTrack?.SHA1 == "b")
         #expect(player.player.timeControlStatus == .playing)
         #expect(!player.isPaused)
-        // timing decides how many retries it takes: a slow player gets another
-        #expect((1...AVDoghouseAudioPlayer.maxStallRetries).contains(player.stallRetries))
     }
 
     @Test func whenRetriesDoNotTakeItShowsPausedAndOneResumePlays() async throws {
@@ -500,6 +512,45 @@ struct AVDoghouseAudioPlayerQueueTests {
 
         #expect(player.player.items().isEmpty)
         #expect(player.stallRetries == 0)
+    }
+
+    private func seekNearTheEnd(_ player: AVDoghouseAudioPlayer) async {
+        _ = await player.player.seek(to: CMTime(seconds: 1.8, preferredTimescale: 600),
+                                     toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    // No end notification comes for this. Pausing first is sure to stop short
+    // of the end; seeking first is how a pause in the last 0.25 s arrives.
+    @Test(arguments: [true, false])
+    func anOutsidePauseAtTheEndGoesOnToTheNextTrack(pauseFirst: Bool) async throws {
+        let (player, _, dir) = try await makePlaying(stallGrace: .seconds(1))
+        defer { try? FileManager.default.removeItem(at: dir) }
+        defer { player.clearQueue() }
+
+        if pauseFirst { player.player.pause() }
+        await seekNearTheEnd(player)
+        if !pauseFirst { player.player.pause() }
+        try await wait { player.playingTrack?.SHA1 == "b" && player.player.timeControlStatus == .playing }
+
+        #expect(player.playingTrack?.SHA1 == "b")
+        #expect(player.player.timeControlStatus == .playing)
+        #expect(!player.isPaused)
+        #expect(player.stallRetries == 0)
+    }
+
+    @Test func anInterruptedTrackAtItsEndDoesNotAdvance() async throws {
+        let (player, _, dir) = try await makePlaying(stallGrace: .seconds(1))
+        defer { try? FileManager.default.removeItem(at: dir) }
+        defer { player.clearQueue() }
+
+        player.interruptionBegan()
+        player.player.pause()
+        await seekNearTheEnd(player)
+        try await wait { player.isPaused }
+
+        #expect(player.isPaused)
+        #expect(player.playingTrack?.SHA1 == "a")
+        #expect(player.trackQueue == ["b"])
     }
 
     @Test(arguments: [(NSURLErrorDomain, NSURLErrorCannotConnectToHost, false),

@@ -22,6 +22,9 @@ secrets = [
   { name = "MAC_APPSTORE_API_ISSUER_ID", scope = "repo" },
   { name = "MAC_APPSTORE_API_KEY_ID", scope = "repo" },
   { name = "MAC_APPSTORE_API_KEY_P8_BASE64", scope = "repo" },
+  { name = "MAC_APP_PROFILE_BASE64", scope = "repo" },
+  { name = "MAC_INSTALLER_DIST_CERTIFICATE_P12_BASE64", scope = "repo" },
+  { name = "MAC_INSTALLER_DIST_CERTIFICATE_PASSWORD", scope = "repo" },
 ]
 
 # Nightly build, staggered after the other projects' trains so they don't share GitHub runners.
