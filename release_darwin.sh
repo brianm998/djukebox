@@ -77,6 +77,12 @@ fi
 mkdir -p "$DIST"
 DIST="$(cd "$DIST" && pwd)"
 
+# which commit this is, stamped into the apps and the server tarball (empty
+# outside a git checkout)
+. "$ROOT/djukebox_server/scripts/server_payload.sh"
+COMMIT="$(server_payload_commit "$ROOT/djukebox_server")" || COMMIT=""
+COMMIT_DATE="$(server_payload_commit_date "$ROOT/djukebox_server")" || COMMIT_DATE=""
+
 MAC_PROJECT="$ROOT/mac_client/DJukeboxMac/DJukeboxMac.xcodeproj"
 IOS_PROJECT="$ROOT/ios_client/DJukeboxiOS/DJukeboxiOS.xcodeproj"
 
@@ -200,7 +206,6 @@ build_server() {
   local server="$ROOT/djukebox_server" name="djukebox-server-macos-$VERSION"
   local stage="$DIST/$name" products f
   local arch_flags=(--arch arm64 --arch x86_64)
-  . "$server/scripts/server_payload.sh"
 
   step "Building the server $VERSION (arm64 + x86_64)"
   if ! swift build -c release --package-path "$server" "${arch_flags[@]}"; then
@@ -217,6 +222,8 @@ build_server() {
   rm -rf "$stage" "$stage.tar.gz"
   mkdir -p "$stage/scripts" "$stage/launchd"
   server_payload_stage "$products" "$stage/bin"
+  # a build number only when CI (or the caller) gave one
+  server_payload_build_info "$server" "$stage/bin" "${BUILD_NUMBER:-${GITHUB_RUN_NUMBER:+$BUILD}}"
   cp "$server/$SERVER_PAYLOAD_TEMPLATE" "$stage/$SERVER_PAYLOAD_TEMPLATE"
   for f in $SERVER_PAYLOAD_SCRIPTS; do
     cp "$server/$f" "$stage/$f"
@@ -253,6 +260,8 @@ build_mac() {
     -destination 'generic/platform=macOS' \
     MARKETING_VERSION="$VERSION" \
     CURRENT_PROJECT_VERSION="$BUILD" \
+    DJUKEBOX_COMMIT="$COMMIT" \
+    DJUKEBOX_COMMIT_DATE="$COMMIT_DATE" \
     CODE_SIGN_STYLE=Manual \
     CODE_SIGN_IDENTITY="$IDENTITY" \
     DEVELOPMENT_TEAM="$TEAM"
@@ -341,6 +350,8 @@ build_appstore() {
     -destination "generic/platform=$platform" \
     MARKETING_VERSION="$VERSION" \
     CURRENT_PROJECT_VERSION="$BUILD" \
+    DJUKEBOX_COMMIT="$COMMIT" \
+    DJUKEBOX_COMMIT_DATE="$COMMIT_DATE" \
     CODE_SIGN_STYLE=Automatic \
     DEVELOPMENT_TEAM="$team" \
     "${auth[@]}"
@@ -617,6 +628,8 @@ build_ios() {
     -destination "generic/platform=iOS" \
     MARKETING_VERSION="$VERSION" \
     CURRENT_PROJECT_VERSION="$BUILD" \
+    DJUKEBOX_COMMIT="$COMMIT" \
+    DJUKEBOX_COMMIT_DATE="$COMMIT_DATE" \
     DEVELOPMENT_TEAM="$IOS_TEAM" \
     DJUKEBOX_APP_PROFILE="$IOS_APP_PROFILE" \
     DJUKEBOX_ACTIVITY_PROFILE="$IOS_ACTIVITY_PROFILE"

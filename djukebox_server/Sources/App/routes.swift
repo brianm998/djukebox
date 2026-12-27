@@ -33,6 +33,16 @@ func offload<T>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
 public struct VersionInfo: Content {
     public let name: String
     public let version: String
+    // from build-info.json; left out of the JSON when unknown
+    public let build: String?
+    public let commit: String?
+    public let date: String?
+}
+
+// read once, at first use (startup); nil when there is no readable file
+let serverBuildInfo: DJukeboxBuildInfo? = Bundle.main.executableURL.flatMap {
+    DJukeboxBuildInfo.load(from: $0.resolvingSymlinksInPath().deletingLastPathComponent()
+                             .appendingPathComponent(DJukeboxBuildInfo.fileName))
 }
 
 public struct HistoryEntry: Content {
@@ -724,9 +734,12 @@ func volumeRoutes(_ protected: any RoutesBuilder) throws {
 
 // Registered on the unauthenticated builder: a client may ask what it is talking
 // to before it has paired.
-func versionRoutes(_ open: any RoutesBuilder) throws {
+func versionRoutes(_ open: any RoutesBuilder,
+                   build: DJukeboxBuildInfo? = serverBuildInfo) throws
+{
     open.get("version") { _ -> VersionInfo in
-        VersionInfo(name: DJukeboxVersion.serverName, version: DJukeboxVersion.current)
+        VersionInfo(name: DJukeboxVersion.serverName, version: DJukeboxVersion.current,
+                    build: build?.build, commit: build?.commit, date: build?.date)
     }
 }
 

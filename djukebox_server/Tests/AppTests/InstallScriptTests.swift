@@ -76,17 +76,71 @@ final class InstallScriptTests: XCTestCase {
     }
 
     /// Installs a payload whose `Run` contains `version`.
-    private func install(_ version: String, _ options: [String] = [],
+    private func install(_ version: String, _ options: [String] = [], buildInfo: String? = nil,
                          environment: [String: String] = [:]) throws -> (status: Int32, output: String)
     {
         let payload = root.appendingPathComponent("payload-\(version)")
         try write("#!/bin/sh\n# \(version)\n", to: payload.appendingPathComponent("bin/Run"))
-        let script = URL(fileURLWithPath: #filePath)
-          .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-          .appendingPathComponent("scripts/install_launch_agent.sh")
+        if let buildInfo {
+            try write(buildInfo, to: payload.appendingPathComponent("bin/build-info.json"))
+        }
+        let script = serverDirectory.appendingPathComponent("scripts/install_launch_agent.sh")
         return try run("/bin/bash",
                        [script.path, "--prebuilt", payload.path, "--new-db"] + options,
                        environment: environment)
+    }
+
+    private var serverDirectory: URL {
+        URL(fileURLWithPath: #filePath)
+          .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+    }
+
+    private var installedBuildInfo: URL { installDir.appendingPathComponent("bin/build-info.json") }
+
+    func testInstallKeepsTheTarballsBuildInfo() throws {
+        let info = #"{"build":"7","commit":"abc1234","date":"2026-12-21T10:00:00Z"}"#
+        let first = try install("one", buildInfo: info)
+        XCTAssertEqual(first.status, 0, first.output)
+        XCTAssertEqual(try String(contentsOf: installedBuildInfo, encoding: .utf8), info)
+
+        // a payload without one must not inherit the previous version's
+        let second = try install("two")
+        XCTAssertEqual(second.status, 0, second.output)
+        XCTAssertFalse(fm.fileExists(atPath: installedBuildInfo.path))
+    }
+
+    func testSourceInstallRecordsTheCheckoutsCommit() throws {
+        // a checkout of its own, so the commit and its date are known
+        let checkout = root.appendingPathComponent("checkout")
+        try fm.createDirectory(at: checkout, withIntermediateDirectories: true)
+        for name in ["scripts", "launchd"] {
+            try fm.copyItem(at: serverDirectory.appendingPathComponent(name),
+                            to: checkout.appendingPathComponent(name))
+        }
+        try write("// stand-in\n", to: checkout.appendingPathComponent("Package.swift"))
+        let git = ["-C", checkout.path, "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                   "-c", "commit.gpgsign=false"]
+        let dates = ["GIT_AUTHOR_DATE": "2026-12-21T12:00:00+02:00",
+                     "GIT_COMMITTER_DATE": "2026-12-21T12:00:00+02:00"]
+        for arguments in [["init", "-q"], ["add", "Package.swift"], ["commit", "-q", "-m", "one"]] {
+            let result = try run("/usr/bin/git", git + arguments, environment: dates)
+            XCTAssertEqual(result.status, 0, result.output)
+        }
+        let commit = try run("/usr/bin/git", git + ["rev-parse", "--short", "HEAD"]).output
+          .trimmingCharacters(in: .whitespacesAndNewlines)
+        let products = root.appendingPathComponent("products")
+        try write("#!/bin/sh\n# built\n", to: products.appendingPathComponent("Run"))
+        try stub("swift", "case \"$*\" in *--show-bin-path*) echo \"\(products.path)\";; esac")
+        try stub("xcrun", "exit 0")
+
+        let result = try run("/bin/bash",
+                             [checkout.appendingPathComponent("scripts/install_launch_agent.sh").path,
+                              "--db", root.appendingPathComponent("db.sqlite").path, "--new-db"])
+
+        XCTAssertEqual(result.status, 0, result.output)
+        let object = try JSONSerialization.jsonObject(with: Data(contentsOf: installedBuildInfo))
+        XCTAssertEqual(object as? [String: String],
+                       ["commit": commit, "date": "2026-12-21T10:00:00Z"])
     }
 
     private func installedBinary() throws -> String {

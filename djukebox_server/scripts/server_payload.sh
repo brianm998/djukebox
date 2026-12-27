@@ -6,6 +6,35 @@
 SERVER_PAYLOAD_TEMPLATE=launchd/com.brianm998.djukebox.plist.template
 SERVER_PAYLOAD_SCRIPTS="scripts/install_launch_agent.sh scripts/uninstall_launch_agent.sh scripts/server_payload.sh"
 SERVER_PAYLOAD_DYLIB=libswiftCompatibilitySpan.dylib
+# beside Run; the server reads it to say which build it is
+SERVER_PAYLOAD_BUILD_INFO=build-info.json
+
+# server_payload_commit SRC, server_payload_commit_date SRC
+# The short commit and its date (UTC) of the checkout holding SRC/Package.swift.
+# Fail when SRC is not tracked by git (not some unrelated repository around it).
+server_payload_commit() {
+  git -C "$1" ls-files --error-unmatch Package.swift >/dev/null 2>&1 || return 1
+  git -C "$1" rev-parse --short HEAD 2>/dev/null
+}
+server_payload_commit_date() {
+  git -C "$1" ls-files --error-unmatch Package.swift >/dev/null 2>&1 || return 1
+  TZ=UTC git -C "$1" log -1 --date=format-local:%Y-%m-%dT%H:%M:%SZ --format=%cd 2>/dev/null
+}
+
+# server_payload_build_info SRC OUT_DIR [BUILD_NUMBER]
+# Writes OUT_DIR/build-info.json from SRC's checkout; writes nothing when there
+# is no git to ask (the server works without it).
+server_payload_build_info() {
+  local src="$1" out="$2" build="${3:-}" commit date
+  commit="$(server_payload_commit "$src")" || return 0
+  date="$(server_payload_commit_date "$src")" || return 0
+  case "$build" in *[!0-9A-Za-z._-]*) build="";; esac
+  {
+    printf '{'
+    [ -z "$build" ] || printf '"build":"%s",' "$build"
+    printf '"commit":"%s","date":"%s"}\n' "$commit" "$date"
+  } > "$out/$SERVER_PAYLOAD_BUILD_INFO" || { echo "error: cannot write $out/$SERVER_PAYLOAD_BUILD_INFO" >&2; return 1; }
+}
 
 # server_payload_copy SRC DEST_DIR
 # Replaces rather than overwrites: macOS kills a signed binary rewritten in place.
@@ -16,7 +45,8 @@ server_payload_copy() {
 
 # server_payload_stage BIN_DIR OUT_DIR [prebuilt]
 # Copies Run, its resource bundles and the Swift compatibility dylib from BIN_DIR
-# into OUT_DIR. With "prebuilt", BIN_DIR is already a complete payload and no
+# into OUT_DIR. With "prebuilt", BIN_DIR is already a complete payload (its
+# build-info file is kept) and no
 # developer tool is used (a Mac without Xcode can install it).
 server_payload_stage() {
   local src="$1" out="$2" prebuilt="${3:-}" b usr span
@@ -27,6 +57,9 @@ server_payload_stage() {
     [ -e "$b" ] || continue
     server_payload_copy "$b" "$out" || return 1
   done
+  if [ "$prebuilt" = prebuilt ] && [ -f "$src/$SERVER_PAYLOAD_BUILD_INFO" ]; then
+    server_payload_copy "$src/$SERVER_PAYLOAD_BUILD_INFO" "$out" || return 1
+  fi
   if [ -f "$src/$SERVER_PAYLOAD_DYLIB" ]; then
     server_payload_copy "$src/$SERVER_PAYLOAD_DYLIB" "$out" || return 1
   elif [ "$prebuilt" != prebuilt ] && xcrun otool -L "$src/Run" | grep "$SERVER_PAYLOAD_DYLIB" >/dev/null; then

@@ -213,6 +213,10 @@ trap 'exit 1' INT TERM HUP
 # 2. copy, beside the running version
 rm -rf "$NEW_BIN" "$NEW_PLIST" "$OLD_BIN" "$OLD_PLIST"
 server_payload_stage "$PRODUCTS" "$NEW_BIN" "$PAYLOAD_MODE" || die "copy to $NEW_BIN failed"
+# a prebuilt payload brought its own build-info file, if it has one
+if [ "$PAYLOAD_MODE" = source ]; then
+  server_payload_build_info "$SERVER_DIR" "$NEW_BIN" || die "cannot record the build"
+fi
 
 # 3. sign (a prebuilt payload keeps its signatures unless an identity was given)
 if [ -n "$IDENTITY" ]; then

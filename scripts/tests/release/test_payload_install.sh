@@ -25,6 +25,7 @@ mkdir -p "$root/scripts" "$root/launchd" "$products/stub.bundle" "$tmp/out"
 printf '#!/bin/sh\n' > "$products/Run"
 chmod +x "$products/Run"
 touch "$products/libswiftCompatibilitySpan.dylib"
+echo '{"commit":"abc1234","date":"2026-12-21T10:00:00Z"}' > "$products/build-info.json"
 (
     . "$payload"
     server_payload_stage "$products" "$root/bin" prebuilt
@@ -34,6 +35,7 @@ touch "$products/libswiftCompatibilitySpan.dylib"
 for f in bin/Run bin/stub.bundle bin/libswiftCompatibilitySpan.dylib; do
     [[ -e "$root/$f" ]] || fail "payload lacks $f"
 done
+cmp -s "$products/build-info.json" "$root/bin/build-info.json" || fail "payload lost its build-info.json"
 out=$("$root/scripts/install_launch_agent.sh" --new-db --dry-run "$tmp/out") || fail "tarball dry run failed"
 [[ "$out" == *"(no build)"* ]] || fail "tarball install would build: $out"
 [[ "$out" == *"keep the signatures"* ]] || fail "tarball install would re-sign: $out"
@@ -42,6 +44,25 @@ out=$("$root/scripts/install_launch_agent.sh" --new-db --sign-identity X --dry-r
 [[ "$out" == *"(identity: X)"* ]] || fail "--sign-identity ignored: $out"
 out=$("$installer" --new-db --dry-run "$tmp/out")
 [[ "$out" == *"swift build"* && "$out" == *"(identity: -)"* ]] || fail "source install changed: $out"
+
+# the release tarball carries a build-info file for this commit (stubbed build)
+mkdir "$tmp/ok" "$tmp/built"
+printf '#!/bin/sh\n' > "$tmp/built/Run"
+chmod +x "$tmp/built/Run"
+printf '#!/bin/sh\ncase "$*" in *--show-bin-path*) echo "%s";; esac\n' "$tmp/built" > "$tmp/ok/swift"
+printf '#!/bin/sh\nexit 0\n' > "$tmp/ok/xcrun"
+cp "$tmp/ok/xcrun" "$tmp/ok/codesign"
+chmod +x "$tmp/ok/swift" "$tmp/ok/xcrun" "$tmp/ok/codesign"
+PATH="$tmp/ok:$PATH" VERSION=9.8.7 BUILD_NUMBER=42 \
+    ./release_darwin.sh --server --unsigned --dist "$tmp/release" >/dev/null 2>&1 \
+    || fail "stubbed server release failed"
+if commit=$(git rev-parse --short HEAD 2>/dev/null); then
+    name=djukebox-server-macos-9.8.7
+    info=$(tar -xzOf "$tmp/release/$name.tar.gz" "$name/bin/build-info.json") \
+        || fail "tarball lacks build-info.json"
+    [[ "$info" == '{"build":"42","commit":"'"$commit"'","date":"'????-??-??T??:??:??Z'"}' ]] \
+        || fail "tarball build-info.json: $info"
+fi
 
 # a failed universal build fails the release, unless --allow-arm64-only
 mkdir "$tmp/stub"

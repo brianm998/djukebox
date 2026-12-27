@@ -157,7 +157,10 @@ func importLegacyHistoryIfNeeded(into database: JukeboxDatabase, from directory:
 
 // configures your application
 public func configure(_ app: Application) throws {
-    Log.i("\(DJukeboxVersion.serverName) server \(DJukeboxVersion.current) starting")
+    Log.i("\(DJukeboxVersion.serverName) server \(DJukeboxVersion.current) "
+          + "(build \(serverBuildInfo?.build ?? "none"), "
+          + "commit \(serverBuildInfo?.commit ?? "unknown"), "
+          + "dated \(serverBuildInfo?.date ?? "unknown")) starting")
 
     // under launchd, fail (and let launchd retry) rather than come up with an
     // empty catalog when the music volume isn't mounted yet. Checked before the

@@ -184,7 +184,11 @@ end
    "Store #{APP} &amp; co"].each { |text| check(run[:options].include?(text), "export options lack #{text}") }
   check(run[:installed].lines.size == 4 && run[:left].empty?, "profiles not installed and removed")
   check(run[:security].include?("delete-keychain"), "keychain not deleted")
-  check(run[:git].empty?, "the release script ran git: #{run[:git]}")
+  # signing uses no git; the only calls read which commit is being built
+  check(run[:git].lines.all? { |line| line.match?(%r{\A-C .*/djukebox_server (ls-files|rev-parse|log) }) },
+        "the release script ran git: #{run[:git]}")
+  check(%w[DJUKEBOX_COMMIT= DJUKEBOX_COMMIT_DATE=].all? { |key| run[:xcode].include?(key) },
+        "archive must stamp the commit and its date: #{run[:xcode]}")
 end
 
 run = release(keep: "uuid-#{APP}")

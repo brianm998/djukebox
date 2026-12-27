@@ -382,6 +382,47 @@ final class AppTests: XCTestCase {
         }
     }
 
+    // Each case registers /version with what that build-info file yields.
+    func testVersionReportsTheBuildInfoFile() async throws {
+        let dir = FileManager.default.temporaryDirectory
+          .appendingPathComponent("djukebox-build-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = dir.appendingPathComponent(DJukeboxBuildInfo.fileName)
+
+        let cases: [(String?, DJukeboxBuildInfo)] = [
+            (#"{"build":"42","commit":"abc1234","date":"2026-12-21T10:00:00Z"}"#,
+             .init(build: "42", commit: "abc1234", date: "2026-12-21T10:00:00Z")),
+            (#"{"commit":"abc1234","date":"2026-12-21T10:00:00Z"}"#,
+             .init(commit: "abc1234", date: "2026-12-21T10:00:00Z")),
+            ("not json", .init()),
+            (nil, .init()),
+        ]
+        for (contents, expected) in cases {
+            try? FileManager.default.removeItem(at: file)
+            try contents?.write(to: file, atomically: true, encoding: .utf8)
+            let app = try await makeTestApp()
+            try versionRoutes(app, build: DJukeboxBuildInfo.load(from: file))
+
+            try await app.testable().test(.GET, "version") { res async throws in
+                XCTAssertEqual(res.status, .ok)
+                let info = try res.content.decode(VersionInfo.self)
+                XCTAssertEqual(info.name, "DJukebox")
+                XCTAssertEqual(info.version, DJukeboxVersion.current)
+                XCTAssertEqual(info.build, expected.build, contents ?? "no file")
+                XCTAssertEqual(info.commit, expected.commit, contents ?? "no file")
+                XCTAssertEqual(info.date, expected.date, contents ?? "no file")
+            }
+        }
+    }
+
+    func testVersionInfoWithoutBuildFieldsStillDecodes() throws {
+        let old = #"{"name":"DJukebox","version":"0.1.0"}"#
+        let info = try JSONDecoder().decode(VersionInfo.self, from: Data(old.utf8))
+        XCTAssertEqual(info.version, "0.1.0")
+        XCTAssertNil(info.date)
+    }
+
     // In-memory testing has no remote address, so the request is not trusted as
     // loopback and carries no token: it only succeeds if /version needs no auth.
     func testVersionEndpoint() async throws {

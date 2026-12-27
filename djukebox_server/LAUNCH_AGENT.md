@@ -64,6 +64,23 @@ they are not remembered.
 If anything fails, the previous version is left (or put back) and reloaded,
 including when the new one does not listen on its port within 60 seconds.
 
+**Updating the app does not update the server.** Installing a new Mac or iOS app
+leaves the server that is already installed running, with its old bugs. Update
+the server on its own Mac as above (or install a newer release tarball).
+
+To check which build is running:
+
+```
+curl http://localhost:8080/version
+```
+
+`commit` and `date` (UTC) say which source it was built from, `build` is the
+release's build number (source installs have none), and the server logs the same
+on its startup line. They come from `bin/build-info.json`, written when the server
+is installed or packaged. An answer without them is from a server older than this
+feature or one run straight from a checkout; a 404 is a much older server. A
+released app also shows a notice beside its version when the server is older.
+
 ## Status, restart, logs
 
 ```
