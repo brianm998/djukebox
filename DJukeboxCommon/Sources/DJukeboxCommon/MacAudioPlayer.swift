@@ -208,10 +208,13 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
         engine.attach(eq)
         // The engine stops itself when the output hardware changes (headphones,
         // HDMI, AirPlay), and stays stopped until it is restarted.
+        // Callbacks from AVFAudio's own threads must never hold a strong
+        // reference to the player: see startPlayback's completion handler.
+        let queue = dispatchQueue
         configurationObserver = NotificationCenter.default.addObserver(
             forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil
         ) { [weak self] _ in
-            self?.dispatchQueue.async { [weak self] in self?.configurationChanged() }
+            queue.async { [weak self] in self?.configurationChanged() }
         }
     }
 
@@ -638,9 +641,12 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
         installMeterTapIfNeeded()
 
         let generation = playGeneration
+        // This runs on AVFAudio's completion queue. It must not hold a strong
+        // reference to the player, even briefly: if that were the last one,
+        // deinit would tear the engine down on that queue, which traps.
+        let queue = dispatchQueue
         let completion: @Sendable (AVAudioPlayerNodeCompletionCallbackType) -> Void = { [weak self] _ in
-            guard let self else { return }
-            self.dispatchQueue.async {
+            queue.async { [weak self] in
                 // .dataPlayedBack only fires on genuine end-of-track (pause
                 // suspends rendering, it does not "play back" the data), so
                 // the generation counter guards against a stale callback after
@@ -648,7 +654,7 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
                 // completion racing with a just-issued pause would otherwise be
                 // swallowed and stall the queue forever. A stopped engine means
                 // the output changed: configurationChanged() takes it from here.
-                guard generation == self.playGeneration, self.engine.isRunning else { return }
+                guard let self, generation == self.playGeneration, self.engine.isRunning else { return }
                 Log.d("scheduled file finished; advancing queue")
                 self.playingDone()
             }
@@ -811,8 +817,10 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
         let format = mixer.outputFormat(forBus: 0)
         guard format.channelCount > 0 else { return }   // retry on a later track
         didInstallMeterTap = true
-        mixer.installTap(onBus: 0, bufferSize: 1024, format: format) { [weak self] buffer, _ in
-            self?.measure(buffer)
+        // not self: the tap runs on AVFAudio's thread
+        let levels = meterLevels
+        mixer.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
+            Self.measure(buffer, into: levels)
         }
     }
 
@@ -822,7 +830,8 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
     // explicit reset (configurationChanged(), which removes the tap, has to zero
     // it). Runs on the realtime audio thread: no allocations, no locks
     // beyond the single guarded write.
-    private func measure(_ buffer: AVAudioPCMBuffer) {
+    private static func measure(_ buffer: AVAudioPCMBuffer,
+                                into meterLevels: OSAllocatedUnfairLock<(left: Float, right: Float)>) {
         guard let channels = buffer.floatChannelData else { return }
         let frames = Int(buffer.frameLength)
         guard frames > 0 else { return }
