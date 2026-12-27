@@ -188,7 +188,8 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
     // so the same meter feeds the AudioLevelMonitor driving the tubes.
     public let levelMeter: AudioLevelMeter
 
-    let player: AVQueuePlayer
+    // replaced by rebuildPlayer()
+    private(set) var player: AVQueuePlayer
 
     // Recovery from a pause the app didn't ask for. Main thread only.
     private var stallTask: Task<Void, Never>?
@@ -237,33 +238,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
 
         super.init()
 
-        player.automaticallyWaitsToMinimizeStalling = true
-        // left to itself the player drops a finished item, emptying itself before
-        // advance(after:) can put the next one behind it
-        player.actionAtItemEnd = AVPlayer.ActionAtItemEnd.none
-        playingObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
-            let status = player.timeControlStatus
-            let waiting = player.reasonForWaitingToPlay?.rawValue
-            playbackLog.record("status \(Self.name(of: status))"
-                               + (waiting.map { " reason=\($0)" } ?? ""))
-            Task { @MainActor in
-                if status == .playing {
-                    self?.closeAdvanceHoldIfPlaying()
-                    self?.applyPendingSeek()
-                } else if status == .paused {
-                    self?.watchForStall()
-                }
-            }
-        }
-        // logged on the posting thread: after a hop the rate may have changed again
-        rateLogObserver = NotificationCenter.default.addObserver(
-            forName: AVPlayer.rateDidChangeNotification, object: player, queue: nil
-        ) { note in
-            let rate = (note.object as? AVPlayer)?.rate ?? 0
-            // spelled out: the SDK ties AVPlayer.rateDidChangeReasonKey to the main actor
-            let reason = note.userInfo?["AVPlayerRateDidChangeReasonKey"] as? String
-            playbackLog.record("rate \(rate) reason=\(reason ?? "none")")
-        }
+        configurePlayer()
         // says why the rate changed, and doesn't depend on the status changing
         let rateChanges = NotificationCenter.default.notifications(named: AVPlayer.rateDidChangeNotification)
         self.rateChangeTask = Task { [weak self] in
@@ -305,6 +280,79 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
             }
         }
 */
+    }
+
+    // Everything that is tied to the one AVQueuePlayer, apart from its items.
+    private func configurePlayer() {
+        let playbackLog = self.playbackLog
+        player.automaticallyWaitsToMinimizeStalling = true
+        // left to itself the player drops a finished item, emptying itself before
+        // advance(after:) can put the next one behind it
+        player.actionAtItemEnd = AVPlayer.ActionAtItemEnd.none
+        playingObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
+            let status = player.timeControlStatus
+            let waiting = player.reasonForWaitingToPlay?.rawValue
+            playbackLog.record("status \(Self.name(of: status))"
+                               + (waiting.map { " reason=\($0)" } ?? ""))
+            Task { @MainActor in
+                if status == .playing {
+                    self?.closeAdvanceHoldIfPlaying()
+                    self?.applyPendingSeek()
+                } else if status == .paused {
+                    self?.watchForStall()
+                }
+            }
+        }
+        // logged on the posting thread: after a hop the rate may have changed again
+        rateLogObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayer.rateDidChangeNotification, object: player, queue: nil
+        ) { note in
+            let rate = (note.object as? AVPlayer)?.rate ?? 0
+            // spelled out: the SDK ties AVPlayer.rateDidChangeReasonKey to the main actor
+            let reason = note.userInfo?["AVPlayerRateDidChangeReasonKey"] as? String
+            playbackLog.record("rate \(rate) reason=\(reason ?? "none")")
+        }
+    }
+
+    // After the system restarts its media server the player and its items are
+    // dead. Start again with a new player and the current track at its position.
+    // trackQueue stays as it is. No history is written: nothing was played or
+    // skipped. A held queue has nothing loaded, so its retry carries on.
+    @MainActor
+    func rebuildPlayer() {
+        let current = player.items().first.flatMap { trackMap[$0] }
+        let position = playingTrackPosition
+        let play = !isPaused && !isInterrupted && !isOutputRouteLost
+        playbackLog.record("rebuilding the player")
+        cancelStallWatch()   // it was watching the old player
+
+        playingObservation?.invalidate()
+        if let rateLogObserver { NotificationCenter.default.removeObserver(rateLogObserver) }
+        player.pause()
+        player.removeAllItems()
+        trackMap = [:]
+        statusObservations = [:]
+        forgetAllGains()
+        levelMeter.reset()
+        seekingTime = nil
+        seekingItem = nil
+        startedItem = nil
+
+        player = AVQueuePlayer()
+        configurePlayer()
+
+        if let current {
+            if !play && !isPaused { isPaused = true }
+            seekTime = position.flatMap {
+                $0 > 0 ? CMTime(seconds: $0, preferredTimescale: 600) : nil
+            }
+            // starts it unless paused; a stream may have no URL right now
+            if !enqueue(sha1Hash: current, alwaysAdd: true) {
+                seekTime = nil
+                hold(current, problem: .serverUnreachable, at: position ?? 0)
+            }
+        }
+        if player.items().isEmpty { closeAdvanceHold() }
     }
 
     private static func name(of status: AVPlayer.TimeControlStatus) -> String {
@@ -631,9 +679,14 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         seekingItem = item
         seekingTime = time
         seeksIssued += 1
+        let seeking = ObjectIdentifier(player)
         player.seek(to: time) { [weak self] success in
             // called on whatever queue AVFoundation likes
-            DispatchQueue.main.async { self?.seekDidEnd(at: time, success: success) }
+            DispatchQueue.main.async {
+                // a replaced player's answer says nothing about the new one
+                guard let self, ObjectIdentifier(self.player) == seeking else { return }
+                self.seekDidEnd(at: time, success: success)
+            }
         }
     }
 
@@ -860,6 +913,8 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
     func itemDidFail(_ item: AVPlayerItem, error: Error? = nil) {
         guard let hash = trackMap[item] else { return }
         let error = item.error ?? error
+        // not the track's fault: rebuildPlayer() loads it again
+        if PlaybackFailure.isMediaServicesReset(error) { return }
         Log.w("couldn't play \(hash): \(String(describing: error))")
         playbackLog.record("track failed \(PlaybackLog.trackID(hash)): \(PlaybackLog.describe(error))")
 
