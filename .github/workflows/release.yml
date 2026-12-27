@@ -143,13 +143,16 @@ jobs:
       - name: Test DJukeboxClient
         run: scripts/ci/test-package.sh DJukeboxClient
 
+      - name: Test the server setup app
+        run: scripts/ci/test-package.sh server_setup
+
       - name: Build the iOS app (unsigned)
         run: scripts/ci/build-app.sh ios
 
       - name: Build the macOS app (unsigned)
         run: scripts/ci/build-app.sh mac
 
-  # ── Server tarball ───────────────────────────────────────────────────────
+  # ── Server tarball and setup app dmg ─────────────────────────────────────
   server:
     name: Server
     runs-on: xcode-27
@@ -173,7 +176,9 @@ jobs:
 
       - uses: actions/cache@v5
         with:
-          path: djukebox_server/.build
+          path: |
+            djukebox_server/.build
+            server_setup/.build
           key: release-server-universal-${{ steps.toolchain.outputs.id }}-${{ hashFiles('djukebox_server/Package.resolved') }}
           restore-keys: release-server-universal-${{ steps.toolchain.outputs.id }}-
 
@@ -213,7 +218,9 @@ jobs:
         if: needs.version.outputs.dry_run != 'true'
         with:
           name: server
-          path: dist/djukebox-server-macos-${{ needs.version.outputs.version }}.tar.gz
+          path: |
+            dist/djukebox-server-macos-${{ needs.version.outputs.version }}.tar.gz
+            dist/DJukebox-Server-${{ needs.version.outputs.version }}.dmg
           if-no-files-found: error
 
   # ── Signed, notarized macOS app in a dmg ─────────────────────────────────
@@ -444,6 +451,7 @@ jobs:
           # EXPECTED-ASSETS-BEGIN
           assets=(
             "release-artifacts/server/djukebox-server-macos-$VERSION.tar.gz"
+            "release-artifacts/server/DJukebox-Server-$VERSION.dmg"
             "release-artifacts/macos-app/DJukebox-$VERSION.dmg"
           )
           # EXPECTED-ASSETS-END

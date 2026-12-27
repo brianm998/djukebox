@@ -5,16 +5,19 @@
 # usage: ./release_darwin.sh [--server] [--mac] [--ios] [--mac-appstore] [--dist DIR] [--unsigned]
 #                            [--allow-arm64-only]
 #   With no target, --server, --mac and --ios are built. Output goes to DIR (default dist/):
-#     --server  djukebox-server-macos-<version>.tar.gz
+#     --server  djukebox-server-macos-<version>.tar.gz, and
+#               DJukebox-Server-<version>.dmg with the setup app holding the same
+#               server
 #     --mac     DJukebox-<version>.dmg
 #     --ios     DJukeboxiOS-<version>.xcarchive and .ipa; the signed .ipa is
 #               checked and then uploaded to TestFlight
 #     --mac-appstore  DJukeboxMac-AppStore-<version>.xcarchive and a .pkg in
 #               DJukeboxMac-AppStore-<version>/; the signed app is checked and
 #               then uploaded to TestFlight
-#   --unsigned    server only: ad hoc signature, no notarization (not releasable)
-#   --allow-arm64-only  server only: if the universal (arm64 + x86_64) build fails,
-#       build for Apple silicon alone instead of failing
+#   --unsigned    server only: ad hoc signatures, no notarization (not releasable)
+#   --allow-arm64-only  server only: if a universal (arm64 + x86_64) build of the
+#       server or its setup app fails, build for Apple silicon alone instead of
+#       failing
 #
 # Environment:
 #   APPLE_API_KEY_ID, APPLE_API_ISSUER_ID and either APPLE_API_KEY_PATH (a .p8
@@ -208,10 +211,39 @@ notarize() {
   fi
 }
 
+# ── Disk images ───────────────────────────────────────────────────────────────
+create_dmg() { # app dmg volume_name
+  local kb
+  step "Creating $(basename "$2")"
+  # hdiutil's own estimate can be too small ("No space left on device"), so give
+  # the image room; UDZO compresses the unused part away
+  kb="$(du -sk "$1" | awk '{print $1}')"
+  hdiutil create -volname "$3" -srcfolder "$1" -size "$((kb * 3 / 2 + 20480))k" -ov -format UDZO "$2"
+}
+
+# notarized_dmg APP DMG VOLUME_NAME
+# Notarizes and staples the signed APP, then puts it in DMG, which is signed,
+# notarized and stapled too.
+notarized_dmg() {
+  local app="$1" dmg="$2" zip
+  zip="$WORK/$(basename "$app" .app).zip"
+  ditto -c -k --keepParent "$app" "$zip"
+  notarize "$zip"
+  xcrun stapler staple "$app"
+  spctl --assess --type execute --verbose=2 "$app"
+
+  create_dmg "$app" "$dmg" "$3"
+  codesign --force --sign "$IDENTITY" --timestamp "$dmg"
+  notarize "$dmg"
+  xcrun stapler staple "$dmg"
+  spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg"
+}
+
 # ── Server ────────────────────────────────────────────────────────────────────
 build_server() {
   local server="$ROOT/djukebox_server" name="djukebox-server-macos-$VERSION"
   local stage="$DIST/$name" products f
+  local dmg="$DIST/DJukebox-Server-$VERSION.dmg"
   local arch_flags=(--arch arm64 --arch x86_64)
 
   step "Building the server $VERSION (arm64 + x86_64)"
@@ -226,7 +258,7 @@ build_server() {
   products="$(swift build -c release --package-path "$server" "${arch_flags[@]}" --show-bin-path)"
 
   step "Packaging $name"
-  rm -rf "$stage" "$stage.tar.gz"
+  rm -rf "$stage" "$stage.tar.gz" "$dmg"
   mkdir -p "$stage/scripts" "$stage/launchd"
   server_payload_stage "$products" "$stage/bin"
   # a build number only when CI (or the caller) gave one
@@ -251,6 +283,33 @@ build_server() {
 
   COPYFILE_DISABLE=1 tar -czf "$stage.tar.gz" -C "$DIST" "$name"
   echo "wrote $stage.tar.gz"
+
+  build_server_setup_dmg "$stage" "$dmg"
+}
+
+# The setup app around the server payload in $1, which is already signed: the app
+# signature seals those files and leaves their own signatures alone.
+build_server_setup_dmg() { # payload dmg
+  local out="$WORK/server-setup" app volume="DJukebox Server"
+  local app_flags=()
+  [ "$ALLOW_ARM64_ONLY" -eq 0 ] || app_flags=(--allow-arm64-only)
+
+  step "Building the server setup app $VERSION ($BUILD)"
+  "$ROOT/scripts/build_server_setup_app.sh" --payload "$1" --version "$VERSION" --build "$BUILD" \
+    --out "$out" ${app_flags[@]+"${app_flags[@]}"}
+  app="$out/DJukebox Server Setup.app"
+
+  if [ "$UNSIGNED" -eq 1 ]; then
+    echo "WARNING: --unsigned: $(basename "$2") is ad hoc signed, not notarized. Not for release." >&2
+    codesign --verify --deep --strict --verbose=2 "$app"
+    create_dmg "$app" "$2" "$volume"
+    codesign --force --sign - "$2"
+  else
+    codesign --force --sign "$IDENTITY" --options runtime --timestamp "$app"
+    codesign --verify --deep --strict --verbose=2 "$app"
+    notarized_dmg "$app" "$2" "$volume"
+  fi
+  echo "wrote $2"
 }
 
 # ── Mac app ───────────────────────────────────────────────────────────────────
@@ -296,17 +355,7 @@ EOF
   app="$(find "$export_dir" -maxdepth 1 -name '*.app' | head -1)"
   [ -n "$app" ] || die "no .app was exported"
 
-  ditto -c -k --keepParent "$app" "$WORK/DJukebox-app.zip"
-  notarize "$WORK/DJukebox-app.zip"
-  xcrun stapler staple "$app"
-  spctl --assess --type execute --verbose=2 "$app"
-
-  step "Creating $(basename "$dmg")"
-  hdiutil create -volname DJukebox -srcfolder "$app" -ov -format UDZO "$dmg"
-  codesign --force --sign "$IDENTITY" --timestamp "$dmg"
-  notarize "$dmg"
-  xcrun stapler staple "$dmg"
-  spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg"
+  notarized_dmg "$app" "$dmg" DJukebox
   echo "wrote $dmg"
 }
 
