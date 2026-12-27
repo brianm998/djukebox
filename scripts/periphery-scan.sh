@@ -2,7 +2,7 @@
 #
 # Dead-code scan of the whole project with Periphery (https://github.com/peripheryapp/periphery).
 #
-# Builds DJukeboxCommon, DJukeboxClient, djukebox_server and both app schemes
+# Builds DJukeboxCommon, DJukeboxClient, djukebox_server, server_setup and both app schemes
 # (DJukeboxiOS, DJukebox), then runs ONE Periphery scan over all of their index
 # stores. Scanning them together matters: a public declaration in a package
 # counts as used if any app or the server uses it, and code behind
@@ -37,7 +37,7 @@ for debug in "$WORK"/*/*-apple-macosx/debug; do
     [ -d "$debug" ] || continue
     rm -rf "$debug/index"
     for module in App Run AppTests DJukeboxClient DJukeboxClientTests DJukeboxCommon \
-                  DJukeboxCommonTests; do
+                  DJukeboxCommonTests ServerSetupCore DJukeboxServerSetup ServerSetupTests; do
         rm -rf "$debug/$module.build"
     done
 done
@@ -97,6 +97,7 @@ build_scheme() {
 build_package DJukeboxCommon
 build_package DJukeboxClient
 build_package djukebox_server
+build_package server_setup
 build_scheme ios_client/DJukeboxiOS/DJukeboxiOS.xcodeproj DJukeboxiOS \
     'generic/platform=iOS Simulator'
 build_scheme mac_client/DJukeboxMac/DJukeboxMac.xcodeproj DJukebox \
@@ -129,7 +130,7 @@ CONFIG="$WORK/project.json"
 cat >"$CONFIG" <<EOF
 {
   "indexstores": $(json_array "${INDEX_STORES[@]}"),
-  "test_targets": ["DJukeboxCommonTests", "DJukeboxClientTests", "AppTests"],
+  "test_targets": ["DJukeboxCommonTests", "DJukeboxClientTests", "AppTests", "ServerSetupTests"],
   "plists": $(json_array "${PLISTS[@]}"),
   "xibs": $(json_array "${XIBS[@]}"),
   "xcdatamodels": [],

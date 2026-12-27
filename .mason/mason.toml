@@ -20,7 +20,7 @@ next = "test"
 [step.test]
 type = "test"
 category = "testing"
-suites = ["swift-common", "swift-server", "swift-client", "swift-app-mac", "swift-app-ios", "release-scripts"]
+suites = ["swift-common", "swift-server", "swift-client", "swift-server-setup", "swift-app-mac", "swift-app-ios", "release-scripts"]
 max_rounds = 3
 on_red = "develop"
 next = "land"
@@ -53,17 +53,19 @@ when = ["development", "test_step"]
 "DJukeboxCommon/Sources/DJukeboxCommon/Version.swift" = ["release-scripts"]
 "DJukeboxClient/**" = ["swift-client", "swift-app-mac", "swift-app-ios"]
 "djukebox_server/**" = ["swift-server"]
+"server_setup/**" = ["swift-server-setup"]
 "mac_client/**" = ["swift-app-mac", "release-scripts"]
 "ios_client/**" = ["swift-app-ios", "release-scripts"]
 # What release-scripts reads and no Swift suite looks at.
 "release_darwin.sh" = ["release-scripts"]
 "scripts/**" = ["release-scripts"]
 ".github/**" = ["release-scripts"]
-"djukebox_server/scripts/**" = ["release-scripts"]
-"djukebox_server/launchd/**" = ["release-scripts"]
+# Server Setup runs the installer, so its tests do too.
+"djukebox_server/scripts/**" = ["release-scripts", "swift-server-setup"]
+"djukebox_server/launchd/**" = ["release-scripts", "swift-server-setup"]
 # What the Swift suites themselves run.
-"scripts/ci/**" = ["swift-common", "swift-server", "swift-client", "swift-app-mac", "swift-app-ios"]
-"scripts/check-warnings.sh" = ["swift-common", "swift-server", "swift-client", "swift-app-mac", "swift-app-ios"]
+"scripts/ci/**" = ["swift-common", "swift-server", "swift-client", "swift-server-setup", "swift-app-mac", "swift-app-ios"]
+"scripts/check-warnings.sh" = ["swift-common", "swift-server", "swift-client", "swift-server-setup", "swift-app-mac", "swift-app-ios"]
 "scripts/preflight-ios-simulator.sh" = ["swift-app-ios"]
 "docs/**" = []
 "**/*.md" = []
@@ -96,6 +98,16 @@ command = "bash scripts/ci/test-package.sh --test DJukeboxClient 2>&1"
 # and the second run of a failed test. `--filter` takes one pattern each, and a name is cut at its
 # first `(` (Swift Testing reports `name(argument:)`).
 rerun = '''set --; for t in {tests}; do set -- "$@" --filter "${t%%(*}"; done; swift test --package-path DJukeboxClient "$@" 2>&1'''
+parser = "swift-testing"
+min_tests = 1
+
+# "DJukebox Server Setup": its logic, the real installer in a dry run, and its
+# screens rendered offscreen.
+[suite.swift-server-setup]
+level = "fast"
+build = "bash scripts/ci/test-package.sh --build server_setup 2>&1"
+command = "bash scripts/ci/test-package.sh --test server_setup 2>&1"
+rerun = '''set --; for t in {tests}; do set -- "$@" --filter "${t%%(*}"; done; swift test --package-path server_setup "$@" 2>&1'''
 parser = "swift-testing"
 min_tests = 1
 

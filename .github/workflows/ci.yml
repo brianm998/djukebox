@@ -111,6 +111,19 @@ jobs:
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
         run: scripts/ci/test-package.sh --build RealData
 
+      # ── Server Setup: build + test
+      - name: "Server Setup: cache"
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        uses: actions/cache@v5
+        with:
+          path: server_setup/.build
+          key: ci-setup-${{ steps.toolchain.outputs.id }}-${{ hashFiles('server_setup/Package.swift') }}
+          restore-keys: ci-setup-${{ steps.toolchain.outputs.id }}-
+
+      - name: "Server Setup: build and test"
+        if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
+        run: scripts/ci/test-package.sh server_setup
+
       # ── The apps: unsigned builds (iOS for the simulator)
       - name: "iOS App: build"
         if: ${{ !cancelled() && steps.toolchain.outcome == 'success' }}
