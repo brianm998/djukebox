@@ -7,14 +7,45 @@ struct QueueRow: Identifiable {
     let position: Int
     let track: AudioTrack
 
-    var id: String { "\(position)-\(track.SHA1)" }
+    struct ID: Hashable {
+        let hash: String
+        let occurrence: Int
+    }
+
+    let id: ID
 
     static func rows(for tracks: [AudioTrack]) -> [QueueRow] {
-        tracks.enumerated().map { QueueRow(position: $0.offset, track: $0.element) }
+        var copies: [String: Int] = [:]
+        return tracks.enumerated().map { position, track in
+            let id = ID(hash: track.SHA1, occurrence: copies[track.SHA1, default: 0])
+            copies[track.SHA1, default: 0] += 1
+            return QueueRow(position: position, track: track, id: id)
+        }
+    }
+}
+
+// Remember the order actually shown in this window, even if several queue
+// frames arrived between draws.
+struct QueueMotion: Equatable {
+    let source: UUID?
+    let ids: [QueueRow.ID]
+
+    func movedCount(since previous: Self?) -> Int? {
+        guard let source, let previous, previous.source == source,
+              ids != previous.ids else { return nil }
+
+        // An append still fades in, even though zero existing rows moved.
+        let positions = Dictionary(uniqueKeysWithValues: zip(previous.ids, previous.ids.indices))
+        return ids.enumerated().count { index, id in
+            guard let oldIndex = positions[id] else { return false }
+            return index != oldIndex
+        }
     }
 }
 
 public struct PlayingQueueView: View {
+    @Environment(\.motion) private var motion
+    @State private var previous: QueueMotion?
     var trackFetcher: TrackFetcher
 
     public init(trackFetcher: TrackFetcher) {
@@ -22,17 +53,23 @@ public struct PlayingQueueView: View {
     }
     
     public var body: some View {
+        let rows = QueueRow.rows(for: trackFetcher.pendingTracks)
+        let queue = QueueMotion(source: trackFetcher.queueSource, ids: rows.map(\.id))
+        let animation = queue.movedCount(since: previous).flatMap { motion.move(count: $0) }
         VStack(spacing: 0) {
             DownloadStatusView(trackFetcher: trackFetcher)
             List {
-                ForEach(QueueRow.rows(for: trackFetcher.pendingTracks)) { row in
+                ForEach(rows) { row in
                     TrackDetail(track: row.track,
                                 trackFetcher: self.trackFetcher,
                                 playOnTap: false)
+                        .transition(.opacity)
                 }
                   .onDelete(perform: delete)
                   .onMove(perform: move)
             }
+            .animation(animation, value: queue.ids)
+            .onChange(of: queue, initial: true) { previous = queue }
             .djListChrome()
         }
     }
