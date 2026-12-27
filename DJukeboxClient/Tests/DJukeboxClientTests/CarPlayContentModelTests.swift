@@ -485,6 +485,75 @@ struct CarPlayContentModelTests {
         refresher.detach()
     }
 
+    @Test func aPlaybackProblemReplacesTheCurrentSongsStateAndClears() {
+        let (model, fetcher, _) = rig(cached: [])
+        let songs = [track("b1", artist: "Beck", album: "Odelay"),
+                     track("c1", artist: "Cher", album: "Believe")]
+        fetcher.update(playingQueue: playingQueue(paused: true, songs))
+        fetcher.playbackProblem = .serverUnreachable
+        let rows = model.queueScreen().sections.flatMap(\.rows)
+        #expect(rows.map(\.title) == ["Play", "Tb1", "Tc1"])
+        #expect(rows.map(\.action) == [.play, .none, .none])
+        #expect(rows.map(\.subtitle) == [nil, "Server unreachable · Beck", "Cher"])
+
+        fetcher.playbackProblem = nil
+        #expect(model.queueScreen().sections.flatMap(\.rows).map(\.subtitle) == [nil, "Paused · Beck", "Cher"])
+    }
+
+    @Test func aProblemAlertsOnceUntilItClearsOrChanges() async {
+        let (model, fetcher, _) = rig(cached: ["a1"])
+        var alerts: [String] = []
+        var queue: CarPlayScreen?
+        let refresher = CarPlayRefresher(model: model, delay: .zero, alert: { alerts.append($0) }) { list, screen in
+            if list == .queue { queue = screen }
+        }
+        // already there when the client is attached, with nothing queued
+        fetcher.playbackProblem = .serverUnreachable
+        refresher.attach(trackFetcher: fetcher)
+        #expect(alerts == ["Server unreachable"])
+
+        refresher.refresh()
+        fetcher.pendingTracks = [track("a1", artist: "Abba", album: "Arrival")]
+        await refresher.pending?.value
+        refresher.limitsChanged()
+        #expect(alerts == ["Server unreachable"])
+
+        fetcher.playbackProblem = nil
+        await refresher.pending?.value
+        fetcher.playbackProblem = .serverUnreachable
+        await refresher.pending?.value
+        #expect(alerts == ["Server unreachable", "Server unreachable"])
+
+        fetcher.playbackProblem = .repeatedFailures
+        await refresher.pending?.value
+        #expect(alerts.count == 3)
+        #expect(alerts.last == "Several tracks couldn't be played")
+        #expect(queue != nil)
+        refresher.detach()
+    }
+
+    @Test func noProblemIsReportedAfterDetachingOrFromAReplacedClient() async {
+        let (model, first, _) = rig(cached: ["a1"])
+        let second = makeFetcher()
+        var alerts: [String] = []
+        let refresher = CarPlayRefresher(model: model, delay: .zero, alert: { alerts.append($0) }) { _, _ in }
+        refresher.attach(trackFetcher: first)
+        refresher.attach(trackFetcher: second)
+        first.playbackProblem = .serverUnreachable
+        #expect(refresher.pending == nil)
+        #expect(alerts.isEmpty)
+
+        // detached with the refresh already scheduled
+        second.playbackProblem = .serverUnreachable
+        let scheduled = refresher.pending
+        refresher.detach()
+        await scheduled?.value
+        second.playbackProblem = nil
+        second.playbackProblem = .repeatedFailures
+        #expect(refresher.pending == nil)
+        #expect(alerts.isEmpty)
+    }
+
     @Test func lettersScreenIsFastForALargeLibrary() {
         let tracks = (0..<10_000).map { track("s\($0)", artist: "Artist \($0 % 1_000)", album: "Album") }
         let fetcher = makeFetcher(tracks: tracks)

@@ -190,7 +190,8 @@ public final class CarPlayContentModel {
         let paused = fetcher.isPaused
         let playPause = CarPlayRow(title: paused ? "Play" : "Pause", subtitle: nil,
                                    action: paused ? .play : .pause)
-        let state = paused ? "Paused" : "Now playing"
+        // why the music stopped, if it did by itself
+        let state = fetcher.playbackProblem?.message ?? (paused ? "Paused" : "Now playing")
         // the Play/Pause row counts towards the car's limit
         let rows = [playPause] + tracks.prefix(maxItems - 1).enumerated().map { index, track in
             CarPlayRow(title: track.Title,
@@ -416,7 +417,8 @@ public enum CarPlayList: Hashable, Sendable {
     case queue, upNext, library, actions
 }
 
-// Decides when a CarPlay list needs updating. What the screens read from the track
+// Decides when a CarPlay list needs updating, and when to alert that playback
+// has stopped on a problem. What the screens read from the track
 // fetcher can change several times at once, so changes are coalesced, a list is only
 // updated when its screen differs from the one shown, and the library is only
 // rebuilt when the catalog or the downloads change.
@@ -425,6 +427,9 @@ public final class CarPlayRefresher {
     private let model: CarPlayContentModel
     private let delay: Duration
     private let apply: @MainActor (CarPlayList, CarPlayScreen) -> Void
+    private let alert: @MainActor (String) -> Void
+    // the problem last alerted, until it clears
+    private var alerted: PlaybackProblem?
     private var shown: [CarPlayList: CarPlayScreen] = [:]
     // bumped by attach and detach, so an earlier fetcher's changes are ignored
     private var generation = 0
@@ -434,22 +439,26 @@ public final class CarPlayRefresher {
     private(set) var pending: Task<Void, Never>?
 
     public init(model: CarPlayContentModel, delay: Duration = .milliseconds(500),
+                alert: @escaping @MainActor (String) -> Void = { _ in },
                 apply: @escaping @MainActor (CarPlayList, CarPlayScreen) -> Void) {
         self.model = model
         self.delay = delay
         self.apply = apply
+        self.alert = alert
     }
 
     public func attach(trackFetcher: TrackFetcher?) {
         stopObserving()
         model.trackFetcher = trackFetcher
         libraryStale = true
+        alerted = nil
         refresh()
     }
 
     public func detach() {
         stopObserving()
         model.trackFetcher = nil
+        alerted = nil
     }
 
     // The car allows more or fewer rows now.
@@ -467,15 +476,21 @@ public final class CarPlayRefresher {
     // reads, and so observes, again.
     public func refresh() {
         let generation = self.generation
-        withObservationTracking {
+        let problem = withObservationTracking {
             show(model.screen(for: .actions), on: .actions)
             let queue = model.queueScreen()
             show(queue, on: .queue)
             show(queue, on: .upNext)
+            // the queue screen does not read it while the queue is empty
+            return model.trackFetcher?.playbackProblem
         } onChange: { [weak self] in
             // the fetcher is @MainActor, so its changes are made there. This runs
             // before the value changes, so only take note here.
             MainActor.assumeIsolated { self?.changed(since: generation, library: false) }
+        }
+        if alerted != problem {
+            alerted = problem
+            if let problem { alert(problem.message) }
         }
         if libraryStale {
             libraryStale = false
