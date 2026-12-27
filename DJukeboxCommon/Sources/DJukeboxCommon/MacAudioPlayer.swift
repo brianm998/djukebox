@@ -388,6 +388,144 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
         }
     }
 
+    // MARK: - handoff
+
+    // Must not be called on dispatchQueue. Writes no history.
+    public func takeQueue(ifHead: String?) throws -> QueueHandoff {
+        try dispatchQueue.sync {
+            if let current = playingTrack?.SHA1 {
+                guard ifHead == nil || ifHead == current else { throw QueueHandoffError.queueChanged }
+                // read the position before the node is stopped
+                holdPosition()
+            }
+            // one locked step: other threads edit the pending queue
+            let taken = stateLock.withLock { state -> QueueHandoff? in
+                let current = state.playingTrack?.SHA1
+                let tracks = (current.map { [$0] } ?? []) + state.trackQueue
+                guard ifHead == nil || ifHead == tracks.first else { return nil }
+                state.trackQueue = []
+                return QueueHandoff(tracks: tracks,
+                                    position: current == nil ? 0 : state.anchorPosition,
+                                    isPaused: state.isPaused)
+            }
+            guard let taken else { throw QueueHandoffError.queueChanged }
+            // invalidate any in-flight completion callback before stopping the node
+            playGeneration &+= 1
+            playerNode.stop()
+            clearPlayingTrack()
+            isPaused = false
+            return taken
+        }
+    }
+
+    // Must not be called on dispatchQueue. Writes no history.
+    public func replaceQueue(with handoff: QueueHandoff, expecting: [String]) throws {
+        try dispatchQueue.sync {
+            _ = try pendingQueue(expecting: expecting)
+
+            // everything that can fail comes before anything is changed
+            var tracks = handoff.tracks
+            var position = handoff.position.isFinite ? max(0, handoff.position) : 0
+            var next: (hash: String, file: AVAudioFile, duration: TimeInterval)?
+            while let hash = tracks.first {
+                guard let (_, url) = trackFinder.track(forHash: hash),
+                      let file = try? AVAudioFile(forReading: url)
+                else { throw QueueHandoffError.unreadableTrack(hash) }
+                tracks.removeFirst()
+                let sampleRate = file.processingFormat.sampleRate
+                let duration = Double(file.length) / sampleRate
+                // compared as seconds first: a huge position won't fit in a frame count
+                if position < duration, AVAudioFramePosition(position * sampleRate) < file.length {
+                    next = (hash, file, duration)
+                    break
+                }
+                position = 0
+            }
+            if let next, !handoff.isPaused { try startEngine(for: next.file) }
+
+            let track = next.flatMap { trackFinder.audioTrack(forHash: $0.hash) }
+            // play() and the queue edits don't come through dispatchQueue, so
+            // swap the queue only if it is still the one that was checked
+            let rest = tracks
+            let start = position
+            let duration = next?.duration
+            let hasTrack = next != nil
+            let paused = hasTrack && handoff.isPaused
+            var swapped = false
+            while !swapped {
+                let pending = try pendingQueue(expecting: expecting)
+                swapped = stateLock.withLock {
+                    guard $0.trackQueue == pending else { return false }
+                    $0.trackQueue = rest
+                    $0.playingTrack = track
+                    $0.playingTrackDuration = duration
+                    $0.isPlaying = hasTrack
+                    $0.isPaused = paused
+                    $0.segmentStart = start
+                    $0.anchorPosition = start
+                    $0.anchorInstant = nil
+                    return true
+                }
+            }
+
+            cancelRetry()
+            stopCheckingEngine()
+            unstartedTrack = nil
+            playGeneration &+= 1
+            playerNode.stop()
+            audioFile = next?.file
+            // a paused handoff is left here for resume() to schedule
+            needsReschedule = next != nil
+            guard let next else { return }
+            applyGain(forHash: next.hash)
+            if !handoff.isPaused { restartPlayingTrack() }
+        }
+    }
+
+    // must be called on dispatchQueue. The pending queue, if what the player
+    // holds is `expecting` or a suffix of it, counting only tracks that have
+    // metadata (clients never see the others).
+    private func pendingQueue(expecting: [String]) throws -> [String] {
+        let (current, pending) = stateLock.withLock { ($0.playingTrack?.SHA1, $0.trackQueue) }
+        let known = { (hash: String) in self.trackFinder.audioTrack(forHash: hash) != nil }
+        let present = ((current.map { [$0] } ?? []) + pending).filter(known)
+        let expected = expecting.filter(known)
+        guard expected.suffix(present.count).elementsEqual(present) else {
+            throw QueueHandoffError.queueChanged
+        }
+        return pending
+    }
+
+    // must be called on dispatchQueue
+    private func applyGain(forHash hash: String) {
+        // resolve and apply this track's gain (track > album > artist).
+        // globalGain is in dB and clamped by AVAudioUnitEQ to -96...24.
+        let gainDB = volumeSource?.gainDecibels(forHash: hash) ?? 0
+        eq.globalGain = Float(max(-96, min(24, gainDB)))
+        if gainDB != 0 { Log.d("applying \(gainDB) dB gain to \(hash)") }
+    }
+
+    // must be called on dispatchQueue. Starts a stopped engine, wired for `file`
+    // (an engine with nothing connected raises when started).
+    private func startEngine(for file: AVAudioFile) throws {
+        guard !engine.isRunning else { return }
+        connectOutput()
+        connectPlayer(format: file.processingFormat)
+        engine.prepare()
+        do {
+            try startEngine(engine)
+        } catch {
+            Log.e("couldn't start the audio engine for a handoff: \(error)")
+            throw QueueHandoffError.outputUnavailable
+        }
+    }
+
+    // must be called on dispatchQueue
+    private func connectPlayer(format: AVAudioFormat) {
+        engine.connect(playerNode, to: eq, format: format)
+        engine.connect(eq, to: engine.mainMixerNode, format: format)
+    }
+
     // must be called on dispatchQueue (see play()/skip()/the completion callback)
     fileprivate func serviceQueue() {
         guard let nextTrackHash = stateLock.withLock({ state -> String? in
@@ -418,11 +556,7 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
             return
         }
 
-        // resolve and apply this track's gain (track > album > artist).
-        // globalGain is in dB and clamped by AVAudioUnitEQ to -96...24.
-        let gainDB = volumeSource?.gainDecibels(forHash: nextTrackHash) ?? 0
-        eq.globalGain = Float(max(-96, min(24, gainDB)))
-        if gainDB != 0 { Log.d("applying \(gainDB) dB gain to \(nextTrackHash)") }
+        applyGain(forHash: nextTrackHash)
 
         self.audioFile = file
         let duration = Double(file.length) / file.processingFormat.sampleRate
@@ -443,8 +577,7 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
         // starts at 0 for this segment.
         playerNode.stop()
         let format = file.processingFormat
-        engine.connect(playerNode, to: eq, format: format)
-        engine.connect(eq, to: engine.mainMixerNode, format: format)
+        connectPlayer(format: format)
         if !engine.isRunning {
             engine.prepare()
             try startEngine(engine)
