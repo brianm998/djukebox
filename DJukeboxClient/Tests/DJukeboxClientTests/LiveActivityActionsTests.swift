@@ -213,6 +213,15 @@ struct LiveActivityActionsTests {
         #expect(rig.browser.playbackMode == .server)
     }
 
+    // the lock screen says local while this device's queue is shown online
+    @Test func toggleToServerFromTheOwnQueueShownOnlineShowsTheServers() async {
+        let rig = makeRig(mode: .server)
+        rig.fetcher.queues[.remote] = RecordingPlayer()
+        await rig.actions.setMode(local: false)
+        #expect(rig.player.calls == ["pause"])
+        #expect(rig.fetcher.queueType == .remote)
+    }
+
     @Test func toggleToServerWithNoServerStaysLocal() async {
         let rig = makeRig(mode: .local, serverAnswers: false)
         await rig.actions.setMode(local: false)
