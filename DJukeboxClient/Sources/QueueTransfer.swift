@@ -3,7 +3,13 @@ import Network
 import Observation
 import DJukeboxCommon
 
-// Moves the server's playing queue to this device, keeping the song and the
+extension PairingClient: Equatable {
+    public nonisolated static func == (lhs: PairingClient, rhs: PairingClient) -> Bool {
+        lhs === rhs
+    }
+}
+
+// Moves the playing queue between this device and the server, keeping the song and the
 // position. The server plays on while the song is made ready here; only then is
 // its queue taken. Neither a play nor a skip: no history is written.
 //
@@ -15,10 +21,11 @@ public final class QueueTransfer {
     public enum State: Equatable, Sendable {
         case idle
         case preparing
-        // this device has a queue of its own, which the move would replace:
+        case needsPairing(PairingClient)
+        // the destination already has a queue:
         // each side's top song, nil if nothing is known about it
         case needsConfirmation(server: AudioTrack?, phone: AudioTrack?)
-        case moving   // the server has been asked for its queue
+        case moving   // a take or replace is in flight
         case failed(String)
     }
 
@@ -66,7 +73,7 @@ public final class QueueTransfer {
     }
 
     @ObservationIgnored private weak var fetcher: TrackFetcher?
-    // nil is the fetcher's own (tests replace it)
+    // Tests can stand in for the current or newly located server.
     @ObservationIgnored var server: (any QueueTransferServing)?
     @ObservationIgnored private(set) var task: Task<Void, Never>?
     @ObservationIgnored private var isRetired = false
@@ -79,23 +86,38 @@ public final class QueueTransfer {
     // Does nothing while a move is under way or waiting to be confirmed.
     public func moveToPhone() {
         switch state {
-        case .idle, .failed: begin(confirmed: false)
-        case .preparing, .needsConfirmation, .moving: return
+        case .idle, .failed:
+            destinationBrowser = nil
+            droppedSongs = nil
+            begin(confirmed: false)
+        case .preparing, .needsPairing, .needsConfirmation, .moving: return
         }
     }
 
-    // Go ahead and replace this device's queue.
+    // Go ahead and replace the destination queue.
     public func confirm() {
         guard case .needsConfirmation = state else { return }
-        begin(confirmed: true)
+        if let pending {
+            self.pending = nil
+            guard let destinationBrowser else { state = .idle; return }
+            beginMoveToServer(destinationBrowser, confirmed: pending)
+        } else {
+            begin(confirmed: true)
+        }
     }
 
-    // Leaves both queues as they are. Too late once the server has been asked.
+    // Leaves both queues as they are. Too late once a take or replace is sent.
     public func cancel() {
         switch state {
-        case .preparing, .needsConfirmation:
+        case .preparing, .needsPairing, .needsConfirmation:
             task?.cancel()
-            localPlayer?.cancelHandoff()
+            pending = nil
+            if let destinationBrowser {
+                if case .needsPairing = state { destinationBrowser.cancelLocate() }
+            } else {
+                localPlayer?.cancelHandoff()
+            }
+            destinationBrowser = nil
             state = .idle
         case .failed:
             state = .idle
@@ -109,6 +131,144 @@ public final class QueueTransfer {
         isRetired = true
         cancel()
         forgetMovedQueue()
+    }
+
+    // Keep the notice on the client that will be on screen after connecting.
+    public private(set) var droppedSongs: String?
+
+    private struct Destination {
+        let endpoint: ServerEndpoint
+        let server: any QueueTransferServing
+        let expected: [String]
+        let latency: TimeInterval
+    }
+    @ObservationIgnored private weak var destinationBrowser: ServerBrowser?
+    @ObservationIgnored private var pending: Destination?
+
+    public func moveToServer(using browser: ServerBrowser) {
+        switch state {
+        case .idle, .failed:
+            guard !isRetired else { return }
+            droppedSongs = nil
+            beginMoveToServer(browser, confirmed: nil)
+        default: return
+        }
+    }
+
+    private func beginMoveToServer(_ browser: ServerBrowser, confirmed: Destination?) {
+        destinationBrowser = browser
+        state = .preparing
+        task = Task {
+            guard !Task.isCancelled else { return }
+            do {
+                try await sendToServer(browser, confirmed: confirmed)
+            } catch {
+                guard !Task.isCancelled else { return }
+                state = .failed((error as? Failed)?.message ?? Self.message(for: error))
+            }
+        }
+    }
+
+    private func sendToServer(_ browser: ServerBrowser, confirmed: Destination?) async throws {
+        let empty = Failed(message: "The phone's queue is empty.")
+        guard let fetcher, let local = localPlayer, !local.queuedHashes.isEmpty else { throw empty }
+        guard !fetcher.isAwaitingSavedState else {
+            throw Failed(message: "The saved queue is still loading. Try again in a moment.")
+        }
+
+        let endpoint: ServerEndpoint
+        let service: any QueueTransferServing
+        if let confirmed {
+            endpoint = confirmed.endpoint
+            service = confirmed.server
+        } else {
+            var result = await browser.locateServer()
+            try Task.checkCancellation()
+            if case .needsPairing(let pairing) = result {
+                state = .needsPairing(pairing)
+                result = await browser.pairedEndpoint(for: pairing)
+                try Task.checkCancellation()
+                state = .preparing
+            }
+            switch result {
+            case .found(let found): endpoint = found
+            case .notFound(let reason): throw Failed(message: reason)
+            case .cancelled, .needsPairing:
+                state = .idle
+                return
+            }
+            service = server ?? browser.transferServer(at: endpoint)
+        }
+
+        var destination = confirmed
+        var changed = false
+        while true {
+            if destination == nil {
+                let start = now()
+                let queue = try await service.transferQueueState()
+                try Task.checkCancellation()
+                let seconds = start.duration(to: now()) / Duration.seconds(1)
+                destination = Destination(endpoint: endpoint, server: service,
+                                          expected: queue.tracks.map { $0.SHA1 }, latency: seconds / 2)
+                if changed || !queue.tracks.isEmpty {
+                    guard let top = local.queuedHashes.first else { throw empty }
+                    pending = destination
+                    state = .needsConfirmation(server: queue.tracks.first,
+                                               phone: fetcher.catalog.audioTrack(forHash: top) as? AudioTrack)
+                    return
+                }
+            }
+
+            guard let target = destination, var snapshot = local.takeHandoff() else { throw empty }
+            if !snapshot.isPaused { snapshot.position += target.latency }
+            state = .moving
+            do {
+                let reply = try await replace(snapshot, at: target)
+                guard !isRetired else { return }
+                let notice = droppedMessage(reply.dropped, fetcher: fetcher)
+                unanswered = nil
+                fetcher.finishMoveToServer()
+                browser.connect(to: endpoint, showing: .remote)
+                let online = browser.currentClient?.trackFetcher
+                online?.update(playingQueue: reply.queue)
+                online?.queueTransfer.droppedSongs = notice
+                state = .idle
+                return
+            } catch QueueTransferError.queueChanged {
+                state = .preparing
+                changed = true
+                destination = nil
+            }
+        }
+    }
+
+    private func replace(_ snapshot: QueueHandoff, at target: Destination) async throws -> ReplacedQueue {
+        let id = UUID().uuidString
+        var attempt = 1
+        while true {
+            do {
+                return try await target.server.replaceQueue(transferId: id, with: snapshot,
+                                                            expecting: target.expected)
+            } catch let error as QueueTransferError {
+                throw error
+            } catch let error as ServerConnectionError where attempt == 1 {
+                throw error
+            } catch {
+                guard attempt < Self.takeAttempts else {
+                    throw Failed(message: "The server didn't reply. It may be playing too.")
+                }
+                attempt += 1
+                try await Task.sleep(for: retryDelay)
+            }
+        }
+    }
+
+    private func droppedMessage(_ hashes: [String], fetcher: TrackFetcher) -> String? {
+        guard !hashes.isEmpty else { return nil }
+        let names = hashes.prefix(3).map { fetcher.catalog.audioTrack(forHash: $0)?.Title ?? $0 }
+        let more = hashes.count - names.count
+        return "The server left out " + names.joined(separator: ", ")
+            + (more > 0 ? " and \(more) more." : ".")
     }
 
     // nil when there is no moved queue shown, or all of it is downloaded
