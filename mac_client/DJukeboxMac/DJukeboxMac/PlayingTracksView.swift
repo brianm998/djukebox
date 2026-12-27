@@ -75,6 +75,7 @@ public struct BigButtonView: View {
     @State private var showingPlayUntil = false
     @State private var showingPlayFor = false
     @State private var confirmingClearCache = false
+    @Environment(\.motion) private var motion
 
     public init(trackFetcher: TrackFetcher,
                 onScan: @escaping () -> Void,
@@ -107,13 +108,11 @@ public struct BigButtonView: View {
 
                 SkipCurrentTrackButton(trackFetcher: self.trackFetcher)
 
-                if(self.trackFetcher.showsPlayButton) {
-                    PlayButton(trackFetcher: self.trackFetcher)
-                } else {
-                    PauseButton(trackFetcher: self.trackFetcher)
-                }
+                PlayPauseButton(trackFetcher: self.trackFetcher)
 
                 VerticalPlayingTimeRemainingView(trackFetcher: trackFetcher)
+                    // going offline animates this bar, but not a change of queue
+                    .animation(nil, value: trackFetcher.queueSource)
 
                 // per-track volume boost stays out of the menu (kept on the bar)
                 TrackVolumeButton(trackFetcher: trackFetcher)
@@ -145,6 +144,9 @@ public struct BigButtonView: View {
 
                 Spacer()
             }
+            // fades Play Local and lets its neighbours slide
+            .animation(motion.normal, value: trackFetcher.useLocalContentOnly)
+            .timeRemainingMotion(trackFetcher)
             .confirmationDialog("Delete all downloaded tracks from this Mac?",
                                 isPresented: $confirmingClearCache) {
                 Button("Delete Downloads", role: .destructive) { self.trackFetcher.clearCache() }

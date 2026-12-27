@@ -1,39 +1,82 @@
-# Running the server as a launch agent
+# Installing the DJukebox server
 
-The server can run as a per-user launch agent (`com.brianm998.djukebox`) that
-starts when you log in, instead of running `run_wifi_server.sh` by hand.
+The server holds your music library and plays it. It runs on a Mac (macOS 13 or
+later) as a per-user launch agent (`com.brianm998.djukebox`), so it starts each
+time you log in. The disk image below is the normal way to install it; no
+Terminal, Xcode or checkout is needed. For command-line use see
+[release tarball](#install-from-a-release-tarball) and
+[checkout](#install-from-a-checkout).
 
-The installer builds the server once (release), copies the binary to
-`~/Library/Application Support/DJukebox/bin`, signs it, writes
-`~/Library/LaunchAgents/com.brianm998.djukebox.plist` and loads it. A branch
-switch or `swift build` in a checkout does not change what the agent runs.
+## Install from the disk image
 
-## Install
+1. Download `DJukebox-Server-<version>.dmg` from the release page and open it.
+2. Open **DJukebox Server Setup**. You may want to drag it to Applications
+   first: you use it again to update, change settings or uninstall.
+3. **Where is your music?** Press **Choose Folder…** and pick the folder that
+   holds it. The app counts the songs it finds. Press **Continue**.
+4. **Who can connect?**
+   - **Only this Mac**: nothing else on your network can reach the server.
+   - **Other devices on my network**: phones, tablets and other computers can
+     use it, each one paired first.
+5. Check the summary and press **Install**. macOS may ask for permission to
+   reach your music folder or your network; choose **Allow**. The app waits for
+   the server for up to five minutes, so there is time to answer.
+6. **Your server is running** means it is done. If it says something else, it
+   also says what to do, and **Copy Output** copies the details.
 
-1. **Stop the hand-started server first.** While the agent is installed,
-   `run_wifi_server.sh` cannot also use port 8080. The installer refuses to
-   continue (and does not kill anything) if something listens on the port.
-2. **Run the installer from the main checkout**, the one holding the real
-   `djukebox_server/db.sqlite`:
+To play music, open the DJukebox app (`DJukebox-<version>.dmg`, from the same
+release) on this Mac. It connects without pairing.
 
-   ```
-   djukebox_server/scripts/install_launch_agent.sh
-   ```
+## Pair a phone or another computer
 
-   The database stays where it is (it is not copied), so that checkout must
-   not be moved or deleted. A missing database is an error unless you pass
-   `--new-db`.
+This needs **Other devices on my network**, and a device on the same network.
 
-### With the Server Setup app
+1. Keep the DJukebox app open on the server's Mac.
+2. Open DJukebox on the new device. It finds the server and asks to pair.
+3. On the Mac, "… wants to pair" appears. Press **Allow**.
+4. Type the 6-digit code the Mac shows into the new device and press **Pair**.
 
-"DJukebox Server Setup" (`server_setup/`, in each release's
-`DJukebox-Server-<version>.dmg`; `./release_darwin.sh --server` builds it) asks for the music folder and who may
-connect, then runs the installer below from its own copy of the server. Open it
-again to update an installed server, change those two settings or uninstall it.
+A request lasts five minutes. A device that is already paired can approve new
+ones too. **Devices**, beside the version number in the app, lists paired
+devices and removes them.
 
-### From a release tarball
+## Your music
 
-No Xcode or checkout is needed:
+Point the server at a folder of audio files. No `.json` files are needed. It
+reads `.mp3`, `.m4a`, `.aac`, `.flac`, `.wav`, `.aif` and `.aiff` files, in
+subfolders too. Hidden files and copy-protected files are skipped.
+
+Titles, artists and albums come from each file's tags. Where a tag is missing,
+they are taken from the file name (`Artist=Album=Track=Title` or
+`Artist=Title`) or from `Artist/Album/` folders.
+
+The first scan reads every file, so a large library takes a while, especially on
+a slow disk. The server runs during the scan and songs appear in batches: choose
+**Refresh Tracks** in the app to see the latest. The folder is scanned when the
+server starts, so after adding music, log out and in (or press **Update** in
+Server Setup).
+
+## Update, change settings, uninstall
+
+Open DJukebox Server Setup again. With a server installed, its first page shows
+the music folder, who can connect, the installed version and whether the server
+is running.
+
+- **Update**: download the newer `DJukebox-Server-<version>.dmg`, open the app in
+  it, press **Update**, check the summary and press **Update** again. Play
+  history and paired devices are kept. It asks before installing an older server
+  over a newer one. **Updating the Mac or iOS app does not update the server.**
+- **Change Settings…**: choose the music folder and who can connect again, then
+  press **Update**. This also installs the server inside the app you opened.
+- **Uninstall…**: removes the server so that it no longer starts at login. The
+  database (play history and paired devices), the logs and your music are kept.
+
+The database is `~/Library/Application Support/DJukebox/db.sqlite` on a Mac
+first installed this way.
+
+## Install from a release tarball
+
+For command-line use. No Xcode or checkout is needed:
 
 ```
 tar -xzf djukebox-server-macos-<version>.tar.gz
@@ -51,6 +94,29 @@ exists, and pass `--db` to use a database from a checkout. To try the
 server without installing it, run
 `djukebox-server-macos-<version>/bin/Run serve -H 0.0.0.0 -p 8080` with
 `DJUKEBOX_MUSIC_DIR` and `DJUKEBOX_DB_PATH` set.
+
+## Install from a checkout
+
+The installer builds the server once (release), copies the binary to
+`~/Library/Application Support/DJukebox/bin`, signs it, writes
+`~/Library/LaunchAgents/com.brianm998.djukebox.plist` and loads it. A branch
+switch or `swift build` in a checkout does not change what the agent runs.
+
+1. **Stop the hand-started server first.** While the agent is installed,
+   `run_wifi_server.sh` cannot also use port 8080. The installer refuses to
+   continue (and does not kill anything) if something listens on the port.
+2. **Run the installer from the main checkout**, the one holding the real
+   `djukebox_server/db.sqlite`:
+
+   ```
+   djukebox_server/scripts/install_launch_agent.sh
+   ```
+
+   The database stays where it is (it is not copied), so that checkout must
+   not be moved or deleted. A missing database is an error unless you pass
+   `--new-db`.
+
+## Installer options
 
 Options: `--db`, `--music-dir` (a first source install defaults to `/qp/mp3/`),
 `--history-dir` (a first source install defaults to `/qp/mp3/playing_history`;
@@ -88,9 +154,14 @@ later start is still imported.
 
 ## Upgrade
 
-Pull/update the checkout and run the installer again. It is safe to repeat; it
-rebuilds, copies and signs the new version beside the old one, then unloads the
-old agent, swaps the files and loads it again.
+This and the sections on restarting and uninstalling below are the command-line
+way; with the disk image, see
+[Update, change settings, uninstall](#update-change-settings-uninstall).
+
+Pull/update the checkout (or extract a newer tarball) and run the installer
+again. It is safe to repeat; it prepares the new version beside the old one (from
+a checkout it first rebuilds and signs it), then unloads the old agent, swaps the
+files and loads it again.
 
 The music folder, history folder, database, port and network choice are taken
 from the installed plist, as are the `DJUKEBOX_APNS_*` values and
@@ -137,8 +208,8 @@ djukebox_server/scripts/uninstall_launch_agent.sh
 
 This boots out the agent and removes the plist and the installed `bin`
 directory. The database and logs are kept, and the script prints where the
-database is. Afterwards `run_wifi_server.sh` works as before. The Server Setup
-app does the same from its first page.
+database is. Afterwards `run_wifi_server.sh` works as before. From a tarball,
+run its `scripts/uninstall_launch_agent.sh`.
 
 ## Live Activity push (APNs)
 

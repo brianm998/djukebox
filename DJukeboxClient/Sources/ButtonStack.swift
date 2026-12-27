@@ -3,53 +3,108 @@ import DJukeboxCommon
 
 fileprivate let ios_button_size: CGFloat = 60
 
-public struct PlayButton: View {
-    var trackFetcher: TrackFetcher
-    
-    public init(trackFetcher: TrackFetcher) {
-        self.trackFetcher = trackFetcher
+// What the play/pause button shows, and the command a tap on it sends.
+enum PlayPauseState: Equatable {
+    case play, pause
+
+    init(showsPlayButton: Bool) {
+        self = showsPlayButton ? .play : .pause
     }
-    
-    public var body: some View {
-        Button(action: {
-            Task {
-                await self.trackFetcher.perform("Couldn't resume playing") { _ = try await $0.resumePlaying() }
-            }
-        }) {
-            #if os(iOS)
-            Image(systemName: "play.fill")
-              .resizable()
-              .frame(width: ios_button_size, height: ios_button_size)
-            #else
-            Text("\u{25B6}").font(.largeTitle)
-            #endif
-        }.buttonStyle(.plain)
-        .foregroundStyle(DJTheme.neonCyan)
+
+    var label: String { self == .play ? "Play" : "Pause" }
+    var symbol: String { self == .play ? "play.fill" : "pause.fill" }
+    var glyph: String { self == .play ? "\u{25B6}" : "\u{23F8}" }
+
+    @MainActor
+    func send(with trackFetcher: TrackFetcher) async {
+        switch self {
+        case .play:
+            await trackFetcher.perform("Couldn't resume playing") { _ = try await $0.resumePlaying() }
+        case .pause:
+            await trackFetcher.perform("Couldn't pause") { _ = try await $0.pausePlaying() }
+        }
     }
 }
 
-public struct PauseButton: View {
+public struct PlayPauseButton: View {
     var trackFetcher: TrackFetcher
-    
+    @Environment(\.motion) private var motion
+
     public init(trackFetcher: TrackFetcher) {
         self.trackFetcher = trackFetcher
     }
-    
+
     public var body: some View {
+        // the tap sends what is shown, even part way through the change
+        let state = PlayPauseState(showsPlayButton: trackFetcher.showsPlayButton)
         Button(action: {
-            Task {
-                await self.trackFetcher.perform("Couldn't pause") { _ = try await $0.pausePlaying() }
-            }
+            Task { await state.send(with: trackFetcher) }
         }) {
-            #if os(iOS)
-            Image(systemName: "pause.fill")
-              .resizable()
-              .frame(width: ios_button_size, height: ios_button_size)
-            #else
-            Text("\u{23F8}").font(.largeTitle)
-            #endif
-        }.buttonStyle(.plain)
+            icon(state)
+                .animation(motion.fast, value: state)
+                // a new queue's first state is shown at once
+                .id(trackFetcher.queueSource)
+                .animation(nil, value: trackFetcher.queueSource)
+        }
+        .buttonStyle(.plain)
         .foregroundStyle(DJTheme.neonCyan)
+        .accessibilityLabel(state.label)
+    }
+
+    private func icon(_ state: PlayPauseState) -> some View {
+        #if os(iOS)
+        Image(systemName: state.symbol)
+            .resizable()
+            .contentTransition(.symbolEffect(.replace))
+            .frame(width: ios_button_size, height: ios_button_size)
+        #else
+        ZStack {
+            Text(state.glyph).font(.largeTitle)
+                .id(state)
+                .transition(.opacity)
+        }
+        #endif
+    }
+}
+
+// Which form the time remaining takes, and for which queue. It fades only when
+// the form changes within one queue: not on the first value, nor on the first
+// after a reconnect or a switch of queues, and never as the time counts down.
+struct TimeRemainingMotion: Equatable {
+    enum Form: Equatable { case hidden, times, forever }
+
+    let source: UUID?
+    let form: Form
+
+    init(source: UUID?, playForever: Bool?, totalDuration: TimeInterval) {
+        self.source = source
+        self.form = playForever == true ? .forever : totalDuration > 0 ? .times : .hidden
+    }
+
+    func fades(since previous: Self?) -> Bool {
+        source != nil && previous?.source == source && previous?.form != form
+    }
+}
+
+public extension View {
+    // For the row holding the time remaining.
+    func timeRemainingMotion(_ trackFetcher: TrackFetcher) -> some View {
+        modifier(TimeRemainingRow(trackFetcher: trackFetcher))
+    }
+}
+
+private struct TimeRemainingRow: ViewModifier {
+    let trackFetcher: TrackFetcher
+    @Environment(\.motion) private var motion
+    @State private var previous: TimeRemainingMotion?
+
+    func body(content: Content) -> some View {
+        let shown = TimeRemainingMotion(source: trackFetcher.queueSource,
+                                        playForever: trackFetcher.playForever,
+                                        totalDuration: trackFetcher.progress.totalDuration)
+        content
+            .animation(shown.fades(since: previous) ? motion.normal : nil, value: shown)
+            .onChange(of: shown, initial: true) { previous = shown }
     }
 }
 
