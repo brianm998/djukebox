@@ -31,38 +31,65 @@ No Xcode or checkout is needed:
 ```
 tar -xzf djukebox-server-macos-<version>.tar.gz
 djukebox-server-macos-<version>/scripts/install_launch_agent.sh \
-    --music-dir /path/to/music --history-dir /path/to/music/playing_history --new-db
+    --music-dir /path/to/music --new-db
 ```
 
+A first install from a tarball needs `--music-dir`, and has no old play history
+unless `--history-dir` names one.
+
 The installer sees `bin/Run` beside `scripts/`, skips the build and keeps the
-release signatures. The default database is
+release signatures. A first install's default database is
 `~/Library/Application Support/DJukebox/db.sqlite`; leave `--new-db` off once it
-exists, and pass `--db` to keep using a database from a checkout. To try the
+exists, and pass `--db` to use a database from a checkout. To try the
 server without installing it, run
 `djukebox-server-macos-<version>/bin/Run serve -H 0.0.0.0 -p 8080` with
 `DJUKEBOX_MUSIC_DIR` and `DJUKEBOX_DB_PATH` set.
 
-Options: `--db`, `--music-dir` (default `/qp/mp3/`), `--history-dir`
-(default `/qp/mp3/playing_history`), `--port` (8080), `--sign-identity`
+Options: `--db`, `--music-dir` (a first source install defaults to `/qp/mp3/`),
+`--history-dir` (a first source install defaults to `/qp/mp3/playing_history`;
+`""` means none), `--port` (8080), `--network lan|local` (`lan`, the default,
+binds `0.0.0.0`; `local` binds `127.0.0.1`, this Mac only), `--start-timeout`
+(seconds to wait for the server to listen, default 60), `--sign-identity`
 (default for a source install `-`, ad hoc; a tarball install does not re-sign
 unless this is given), `--prebuilt DIR` (install `DIR/bin` without building),
 `--new-db`, `--dry-run DIR` (only writes the plist into
-`DIR`; no build, no launchctl).
+`DIR`; no build, no launchctl). The defaults apply to a first install; after
+that see [Upgrade](#upgrade).
+
+Exit status: 0 installed, 3 the port is in use, 4 the database is missing, 5 the
+server did not start listening in time, 1 any other failure.
 
 The agent sets `DJUKEBOX_REQUIRE_MUSIC_DIR=1`: if the music directory is
 missing or empty (for example the USB volume is not mounted yet at login) the
 server logs the path and exits non-zero, and launchd retries every 10 seconds.
 
+## Bonjour and legacy history
+
+A server bound to this Mac only (`serve -H 127.0.0.1`, or `::1`) does not
+advertise itself over Bonjour, since no other machine could reach it. The agent
+(unless installed with `--network local`) and `run_wifi_server.sh` bind
+`0.0.0.0` and are advertised.
+
+`DJUKEBOX_HISTORY_DIR` names the old `.txt` play history, imported once
+(default `/qp/mp3/playing_history`). For a server started by hand, set it to an
+empty string (`DJUKEBOX_HISTORY_DIR=`) if there is none. A folder named at a
+later start is still imported.
+
 ## Upgrade
 
 Pull/update the checkout and run the installer again. It is safe to repeat; it
 rebuilds, copies and signs the new version beside the old one, then unloads the
-old agent, swaps the files and loads it again. The `DJUKEBOX_APNS_*` values in
-the installed plist are kept. Pass `--port`, `--db` and the other options again:
-they are not remembered.
+old agent, swaps the files and loads it again.
+
+The music folder, history folder, database, port and network choice are taken
+from the installed plist, as are the `DJUKEBOX_APNS_*` values and
+`DJUKEBOX_ALLOWED_HOSTS`. Pass an option only to change that setting. If the
+installed database is missing (say its disk is not mounted) the installer stops,
+even with `--new-db`; pass `--db` to choose another.
 
 If anything fails, the previous version is left (or put back) and reloaded,
-including when the new one does not listen on its port within 60 seconds.
+including when the new one does not listen on its port within 60 seconds (or
+`--start-timeout`; answering a macOS permission prompt can use up that time).
 
 **Updating the app does not update the server.** Installing a new Mac or iOS app
 leaves the server that is already installed running, with its old bugs. Update

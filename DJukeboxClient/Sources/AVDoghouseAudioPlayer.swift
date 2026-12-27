@@ -21,6 +21,25 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
 
     public var trackQueue: [String] = []
 
+    // Play Forever: the hash of a song to play now that the queue has nothing to
+    // load, or nil (always, while it is off). It is given the tracks that failed
+    // as bad, which must not be picked again, and told when only a download will
+    // do. A pick is loaded straight into the player, never into trackQueue.
+    // Called on the main thread.
+    var pickSong: (@MainActor (_ bad: Set<String>, _ downloadsOnly: Bool) -> String?)?
+    var isPlayForeverOn: (@MainActor () -> Bool)?
+    private var badTracks: Set<String> = []
+
+    // Play Forever: set while playback goes on without a server that couldn't be
+    // streamed from. Queued streams are passed over (and stay queued) and only
+    // downloads are picked. Main thread only, like the two below.
+    private(set) var isServerUnreachable = false
+    private var serverPollTask: Task<Void, Never>?
+    // times the server answered since a stream last played to its end
+    private var streamRetries = 0
+
+    var hasNothingLoaded: Bool { player.items().isEmpty }
+
     public var playingTrack: AudioTrackType? {
         var items = player.items()
         if items.count > 0 {
@@ -188,7 +207,8 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
     // so the same meter feeds the AudioLevelMonitor driving the tubes.
     public let levelMeter: AudioLevelMeter
 
-    let player: AVQueuePlayer
+    // replaced by rebuildPlayer()
+    private(set) var player: AVQueuePlayer
 
     // Recovery from a pause the app didn't ask for. Main thread only.
     private var stallTask: Task<Void, Never>?
@@ -237,33 +257,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
 
         super.init()
 
-        player.automaticallyWaitsToMinimizeStalling = true
-        // left to itself the player drops a finished item, emptying itself before
-        // advance(after:) can put the next one behind it
-        player.actionAtItemEnd = AVPlayer.ActionAtItemEnd.none
-        playingObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
-            let status = player.timeControlStatus
-            let waiting = player.reasonForWaitingToPlay?.rawValue
-            playbackLog.record("status \(Self.name(of: status))"
-                               + (waiting.map { " reason=\($0)" } ?? ""))
-            Task { @MainActor in
-                if status == .playing {
-                    self?.closeAdvanceHoldIfPlaying()
-                    self?.applyPendingSeek()
-                } else if status == .paused {
-                    self?.watchForStall()
-                }
-            }
-        }
-        // logged on the posting thread: after a hop the rate may have changed again
-        rateLogObserver = NotificationCenter.default.addObserver(
-            forName: AVPlayer.rateDidChangeNotification, object: player, queue: nil
-        ) { note in
-            let rate = (note.object as? AVPlayer)?.rate ?? 0
-            // spelled out: the SDK ties AVPlayer.rateDidChangeReasonKey to the main actor
-            let reason = note.userInfo?["AVPlayerRateDidChangeReasonKey"] as? String
-            playbackLog.record("rate \(rate) reason=\(reason ?? "none")")
-        }
+        configurePlayer()
         // says why the rate changed, and doesn't depend on the status changing
         let rateChanges = NotificationCenter.default.notifications(named: AVPlayer.rateDidChangeNotification)
         self.rateChangeTask = Task { [weak self] in
@@ -307,6 +301,79 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
 */
     }
 
+    // Everything that is tied to the one AVQueuePlayer, apart from its items.
+    private func configurePlayer() {
+        let playbackLog = self.playbackLog
+        player.automaticallyWaitsToMinimizeStalling = true
+        // left to itself the player drops a finished item, emptying itself before
+        // advance(after:) can put the next one behind it
+        player.actionAtItemEnd = AVPlayer.ActionAtItemEnd.none
+        playingObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
+            let status = player.timeControlStatus
+            let waiting = player.reasonForWaitingToPlay?.rawValue
+            playbackLog.record("status \(Self.name(of: status))"
+                               + (waiting.map { " reason=\($0)" } ?? ""))
+            Task { @MainActor in
+                if status == .playing {
+                    self?.closeAdvanceHoldIfPlaying()
+                    self?.applyPendingSeek()
+                } else if status == .paused {
+                    self?.watchForStall()
+                }
+            }
+        }
+        // logged on the posting thread: after a hop the rate may have changed again
+        rateLogObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayer.rateDidChangeNotification, object: player, queue: nil
+        ) { note in
+            let rate = (note.object as? AVPlayer)?.rate ?? 0
+            // spelled out: the SDK ties AVPlayer.rateDidChangeReasonKey to the main actor
+            let reason = note.userInfo?["AVPlayerRateDidChangeReasonKey"] as? String
+            playbackLog.record("rate \(rate) reason=\(reason ?? "none")")
+        }
+    }
+
+    // After the system restarts its media server the player and its items are
+    // dead. Start again with a new player and the current track at its position.
+    // trackQueue stays as it is. No history is written: nothing was played or
+    // skipped. A held queue has nothing loaded, so its retry carries on.
+    @MainActor
+    func rebuildPlayer() {
+        let current = player.items().first.flatMap { trackMap[$0] }
+        let position = playingTrackPosition
+        let play = !isPaused && !isInterrupted && !isOutputRouteLost
+        playbackLog.record("rebuilding the player")
+        cancelStallWatch()   // it was watching the old player
+
+        playingObservation?.invalidate()
+        if let rateLogObserver { NotificationCenter.default.removeObserver(rateLogObserver) }
+        player.pause()
+        player.removeAllItems()
+        trackMap = [:]
+        statusObservations = [:]
+        forgetAllGains()
+        levelMeter.reset()
+        seekingTime = nil
+        seekingItem = nil
+        startedItem = nil
+
+        player = AVQueuePlayer()
+        configurePlayer()
+
+        if let current {
+            if !play && !isPaused { isPaused = true }
+            seekTime = position.flatMap {
+                $0 > 0 ? CMTime(seconds: $0, preferredTimescale: 600) : nil
+            }
+            // starts it unless paused; a stream may have no URL right now
+            if !enqueue(sha1Hash: current, alwaysAdd: true) {
+                seekTime = nil
+                holdOrPlayWithoutServer(current, at: position ?? 0)
+            }
+        }
+        if player.items().isEmpty { closeAdvanceHold() }
+    }
+
     private static func name(of status: AVPlayer.TimeControlStatus) -> String {
         switch status {
         case .paused: return "paused"
@@ -321,6 +388,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         endOfItemTask?.cancel()
         failedItemTask?.cancel()
         retryTask?.cancel()
+        serverPollTask?.cancel()
         rateChangeTask?.cancel()
         stallTask?.cancel()
     }
@@ -418,6 +486,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         forgetAllGains()
         levelMeter.reset()
         releaseHold()
+        forgetUnreachableServer()
         failuresInARow = 0
         automaticRetries = 0
         closeAdvanceHold()
@@ -469,7 +538,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
                 dropped = true
             }
             seekTime = nil
-            serviceQueue()   // starts the new item unless paused
+            serviceQueueOrPick()   // starts the new item unless paused
             if player.items().isEmpty { closeAdvanceHold() }
             return dropped
         }
@@ -613,8 +682,9 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         }
         let skipped = player.items().first
         seekTime = nil   // it was meant for the skipped track
-        serviceQueue()
-        player.advanceToNextItem()
+        let picked = serviceQueueOrPick()
+        // with nothing to skip, this would drop the pick itself
+        if skipped != nil || !picked { player.advanceToNextItem() }
         if let skipped { forget(skipped) }
         if player.items().isEmpty { closeAdvanceHold() }
     }
@@ -631,9 +701,14 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         seekingItem = item
         seekingTime = time
         seeksIssued += 1
+        let seeking = ObjectIdentifier(player)
         player.seek(to: time) { [weak self] success in
             // called on whatever queue AVFoundation likes
-            DispatchQueue.main.async { self?.seekDidEnd(at: time, success: success) }
+            DispatchQueue.main.async {
+                // a replaced player's answer says nothing about the new one
+                guard let self, ObjectIdentifier(self.player) == seeking else { return }
+                self.seekDidEnd(at: time, success: success)
+            }
         }
     }
 
@@ -690,6 +765,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         if isPaused {
             allowPlayback()
             forgetFailures()
+            forgetUnreachableServer()
             loadStrandedQueue()
             isPaused = false
             self.startPlayer()
@@ -707,6 +783,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         playbackLog.record("resume requested")
         allowPlayback()
         forgetFailures()
+        forgetUnreachableServer()
         loadStrandedQueue()
         if isPaused {
             isPaused = false
@@ -718,12 +795,13 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
     }
 
     // With nothing loaded but tracks still queued (an advance that found nothing
-    // playable at the time), load the next playable one so Play recovers. The
-    // item starts here if not paused; otherwise un-pausing starts it.
+    // playable at the time), load the next playable one so Play recovers; failing
+    // that, a Play Forever pick. The item starts here if not paused; otherwise
+    // un-pausing starts it.
     private func loadStrandedQueue() {
-        if player.items().isEmpty && !trackQueue.isEmpty {
-            loadHead()
-        }
+        guard player.items().isEmpty else { return }
+        if !trackQueue.isEmpty { loadHead() }
+        if player.items().isEmpty { loadPick() }
     }
 
     // The user asked to play: try the queue again with a clean slate.
@@ -750,18 +828,49 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
     }
 
     // Hand the player the next queued track that resolves to a URL. Those that
-    // don't (streams while offline) are passed over and stay queued.
-    fileprivate func serviceQueue() {
+    // don't (streams while offline), and streams while the server is unreachable,
+    // are passed over and stay queued. False if nothing was loaded.
+    @discardableResult
+    fileprivate func serviceQueue() -> Bool {
         releaseHold()
         for index in trackQueue.indices {
             let nextTrack = trackQueue[index]
+            if isServerUnreachable, isStream(nextTrack) { continue }
             if enqueue(sha1Hash: nextTrack, alwaysAdd: true) {
                 // enqueue(alwaysAdd:) never touches trackQueue, so index holds
                 trackQueue.remove(at: index)
-                return
+                return true
             }
             Log.i("passing over queued track \(nextTrack): no playable URL for it now")
         }
+        return false
+    }
+
+    // The next queued track, or else a pick. True if it was a pick.
+    @discardableResult
+    private func serviceQueueOrPick() -> Bool {
+        if serviceQueue() { return false }
+        if loadPick() { return true }
+        // nothing left that plays without the server: wait for it after all
+        if isServerUnreachable, !trackQueue.isEmpty {
+            stopWaitingForServer()
+            hold(trackQueue.removeFirst(), problem: .serverUnreachable, at: 0)
+        }
+        return false
+    }
+
+    // Load a Play Forever pick, if there is one. It may go in behind a finished or
+    // skipped item that is about to be removed. True if it was loaded.
+    @discardableResult
+    private func loadPick() -> Bool {
+        guard let pickSong else { return false }
+        let bad = badTracks
+        let downloadsOnly = isServerUnreachable
+        guard let hash = MainActor.assumeIsolated({ pickSong(bad, downloadsOnly) })
+        else { return false }
+        playbackLog.record("play forever picked \(PlaybackLog.trackID(hash))")
+        seekTime = nil   // a pick starts at the beginning
+        return enqueue(sha1Hash: hash, alwaysAdd: true)
     }
     
     // AVFoundation posts this on its own thread, but everything the handler
@@ -790,6 +899,8 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         playbackLog.record("track end \(PlaybackLog.trackID(hash))")
         advanceHold.open()
         self.forgetFailures()
+        // the server can stream after all
+        if (finished.asset as? AVURLAsset)?.url.isFileURL == false { streamRetries = 0 }
         do {
             try self.historyWriter.writePlay(of: hash, at: Date())
         } catch {
@@ -804,7 +915,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         var loaded = false
         if player.items().allSatisfy({ $0 === finished }) {
             seekTime = nil   // it was meant for the track that just ended
-            serviceQueue()
+            serviceQueueOrPick()
             loaded = player.items().contains { $0 !== finished }
         }
 
@@ -860,6 +971,8 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
     func itemDidFail(_ item: AVPlayerItem, error: Error? = nil) {
         guard let hash = trackMap[item] else { return }
         let error = item.error ?? error
+        // not the track's fault: rebuildPlayer() loads it again
+        if PlaybackFailure.isMediaServicesReset(error) { return }
         Log.w("couldn't play \(hash): \(String(describing: error))")
         playbackLog.record("track failed \(PlaybackLog.trackID(hash)): \(PlaybackLog.describe(error))")
 
@@ -877,19 +990,107 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         seekTime = nil   // any pending seek was meant for the failed track
 
         if keep {
-            hold(hash, problem: .serverUnreachable, at: position)
+            holdOrPlayWithoutServer(hash, at: position)
             return
         }
+        badTracks.insert(hash)
         failuresInARow += 1
         if failuresInARow >= Self.maxFailuresInARow {
             hold(hash, problem: .repeatedFailures, at: position)
             return
         }
-        serviceQueue()
+        serviceQueueOrPick()
         if player.items().isEmpty {
             closeAdvanceHold()
         } else if !isPaused {
             startPlayer()
+        }
+    }
+
+    @MainActor
+    private func holdOrPlayWithoutServer(_ hash: String, at position: TimeInterval) {
+        trackQueue.insert(hash, at: 0)
+        if playWithoutServer() { return }
+        trackQueue.removeFirst()
+        hold(hash, problem: .serverUnreachable, at: position)
+    }
+
+    // Play Forever: load what needs no server, a queued download first and else a
+    // picked one, leaving play/pause alone. False, with nothing changed, if Play
+    // Forever is off or there is no such thing.
+    @MainActor
+    private func playWithoutServer() -> Bool {
+        guard isPlayForeverOn?() == true else { return false }
+        let wasUnreachable = isServerUnreachable
+        isServerUnreachable = true
+        if trackQueue.contains(where: isDownload) {
+            seekTime = nil
+            serviceQueue()
+        } else if !loadPick() {
+            isServerUnreachable = wasUnreachable
+            return false
+        }
+        waitForServer()
+        if player.items().isEmpty { closeAdvanceHold() }
+        return true
+    }
+
+    // Poll with a growing delay until the server answers, then only forget that
+    // it was unreachable: the streams are tried when their turn comes. Stops
+    // asking, staying on downloads, once it has answered a few times and still
+    // no stream played.
+    private func waitForServer() {
+        serverPollTask?.cancel()
+        guard let serverIsReachable, streamRetries < Self.maxAutomaticRetries else { return }
+        let firstDelay = retryDelay * (1 << streamRetries)
+        let maxDelay = retryDelay * 30
+        serverPollTask = Task { @MainActor [weak self] in
+            var delay = firstDelay
+            while !Task.isCancelled {
+                try? await Task.sleep(for: delay)
+                delay = min(delay * 2, maxDelay)
+                guard !Task.isCancelled, await serverIsReachable() else { continue }
+                guard !Task.isCancelled, let self else { return }
+                self.streamRetries += 1
+                self.playbackLog.record("server answers again: queued streams can play")
+                self.isServerUnreachable = false
+                return
+            }
+        }
+    }
+
+    private func stopWaitingForServer() {
+        serverPollTask?.cancel()
+        serverPollTask = nil
+        isServerUnreachable = false
+    }
+
+    // A clean slate: on Play, Clear Queue and switching Play Forever off.
+    private func forgetUnreachableServer() {
+        stopWaitingForServer()
+        streamRetries = 0
+    }
+
+    private func isStream(_ hash: String) -> Bool {
+        trackFinder.track(forHash: hash)?.1.isFileURL == false
+    }
+
+    private func isDownload(_ hash: String) -> Bool {
+        trackFinder.track(forHash: hash)?.1.isFileURL == true
+    }
+
+    // Switching on with a track held for the server goes on without it, paused
+    // only if something other than the hold paused it. Otherwise it starts a
+    // song if nothing is loaded.
+    @MainActor
+    func playForeverChanged(isOn: Bool) {
+        if !isOn {
+            forgetUnreachableServer()
+        } else if playbackProblem == .serverUnreachable {
+            let shouldPlay = resumeWhenReachable
+            if playWithoutServer(), shouldPlay { isPaused = false }
+        } else if hasNothingLoaded {
+            resume()
         }
     }
 

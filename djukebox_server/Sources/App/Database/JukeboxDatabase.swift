@@ -35,6 +35,32 @@ private struct EscapingFilename: Error, CustomStringConvertible {
     var description: String { "Filename leaves the sidecar's directory: \(filename)" }
 }
 
+/// Which file a path leads to, however it is spelled (letter case, Unicode
+/// normalisation, symlinks).
+private struct FileIdentity: Hashable {
+    let device: dev_t
+    let inode: ino_t
+}
+
+/// Nil, with `errno` set, when there is nothing that can be looked at.
+private func fileStatus(_ path: String)
+  -> (identity: FileIdentity, mtime: Double, isRegular: Bool)?
+{
+    var info = stat()
+    guard stat(path, &info) == 0 else { return nil }
+    return (FileIdentity(device: info.st_dev, inode: info.st_ino),
+            Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1e9,
+            info.st_mode & S_IFMT == S_IFREG)
+}
+
+/// The names of the folders between `root` and the file.
+private func folders(of file: URL, below root: URL) -> [String] {
+    guard let parent = resolvedPath(file.deletingLastPathComponent().path),
+          let top = resolvedPath(root.path),
+          parent.hasPrefix(top + "/") else { return [] }
+    return parent.dropFirst(top.count + 1).split(separator: "/").map(String.init)
+}
+
 /// Whether a sidecar's `Filename` names something below the sidecar's own
 /// directory. Any ".." is refused: after a symlink it need not lead back.
 private func staysInDirectory(_ filename: String) -> Bool {
@@ -71,10 +97,17 @@ public final class JukeboxDatabase: @unchecked Sendable {
     /// Reusable model for a row that needs (re)writing during reconciliation.
     private struct ScannedFile {
         let track: AudioTrack
+        // the sidecar, or the audio file itself when it was read directly
         let jsonPath: String
         let jsonMtime: Double
         let audioPath: String
+        var isDirect: Bool { jsonPath == audioPath }
     }
+
+    // how many directly read files are saved and published at a time
+    var directBatchSize = 50
+    // called after each such batch; only so tests can look in mid-scan
+    var afterDirectBatch: (() -> Void)?
 
     public init(path: String) throws {
         try queue.sync {
@@ -426,8 +459,10 @@ public final class JukeboxDatabase: @unchecked Sendable {
 
     /// Walks `musicDir`, reconciles what is on disk against the DB (incremental:
     /// JSON is only re-parsed when a sidecar is new or its modification time
-    /// changed, or once after a parser upgrade), and rebuilds `trackFinder.tracks` to reflect what is currently
-    /// available on disk. Tracks/files no longer present are flagged
+    /// changed, or once after a parser upgrade; an audio file with no sidecar is
+    /// only read and hashed when it is new or changed, and those are saved and
+    /// published in batches), and rebuilds `trackFinder.tracks` to reflect what
+    /// is currently available on disk. Tracks/files no longer present are flagged
     /// `available = 0` rather than deleted, so history keeps resolving them.
     /// After a disk error nothing is flagged: what was not seen may still be there.
     public func reconcile(musicDir: String, into trackFinder: TrackFinder) {
@@ -436,7 +471,7 @@ public final class JukeboxDatabase: @unchecked Sendable {
         let musicURL = URL(fileURLWithPath: musicDir, isDirectory: true)
 
         // 1. existing state from the DB
-        let existingFiles = (try? loadTrackFiles()) ?? [:]      // json_path -> row
+        var existingFiles = (try? loadTrackFiles()) ?? [:]      // json_path -> row
         let existingMeta = (try? loadTrackMetadata()) ?? [:]    // sha1 -> AudioTrack
 
         let parsedBy = (try? metaValue(forKey: Self.sidecarParserVersionKey)).flatMap { Int($0) } ?? 0
@@ -444,16 +479,18 @@ public final class JukeboxDatabase: @unchecked Sendable {
 
         // 2. walk the tree (filesystem only — no DB I/O here)
         var seen = Set<String>()                                 // json_paths found this scan
+        var audioFiles = [URL]()
+        var claimed = Set<FileIdentity>()                        // audio a sidecar speaks for
         var reactivate = [String]()                              // were available=0, now present
         var changed = [ScannedFile]()                            // need upsert
         var resultMeta: [String: AudioTrack] = [:]
         var resultPaths: [String: [URL]] = [:]
         var diskErrors = 0
 
-        let walked = forEachSidecar(in: musicURL, onError: { url, error in
+        let walked = walk(musicURL, onError: { url, error in
             Log.e("could not scan \(url.path): \(error)")
             diskErrors += 1
-        }) { url, mtime in
+        }, audio: { audioFiles.append($0) }, sidecar: { url, mtime in
             let jsonPath = url.path
             if let row = existingFiles[jsonPath],
                abs(row.mtime - mtime) < 0.001,
@@ -465,6 +502,7 @@ public final class JukeboxDatabase: @unchecked Sendable {
                 // unchanged sidecar with a reachable audio file: reuse stored
                 // metadata, skip the (expensive) JSON parse.
                 seen.insert(jsonPath)
+                if let status = fileStatus(row.audioPath) { claimed.insert(status.identity) }
                 if !row.available { reactivate.append(jsonPath) }
                 resultMeta[row.sha1] = track
                 resultPaths[row.sha1, default: []].append(URL(fileURLWithPath: row.audioPath))
@@ -475,6 +513,7 @@ public final class JukeboxDatabase: @unchecked Sendable {
             do {
                 let file = try scanSidecar(url, mtime: mtime)
                 seen.insert(jsonPath)
+                if let status = fileStatus(file.audioPath) { claimed.insert(status.identity) }
                 changed.append(file)
                 resultMeta[file.track.SHA1] = file.track
                 resultPaths[file.track.SHA1, default: []].append(URL(fileURLWithPath: file.audioPath))
@@ -489,22 +528,95 @@ public final class JukeboxDatabase: @unchecked Sendable {
             } catch {
                 Log.e("could not read track json \(jsonPath): \(error)")
                 diskErrors += 1
+                // what it said before still stands
+                if let row = existingFiles[jsonPath], let status = fileStatus(row.audioPath) {
+                    claimed.insert(status.identity)
+                }
             }
-        }
+        })
         guard walked else {
             Log.e("could not enumerate music dir \(musicDir)")
             return
         }
 
-        // 3. persist the diff in one transaction
+        // audio that no sidecar speaks for is read directly
+        var unread = [(url: URL, mtime: Double)]()
+        for url in audioFiles.sorted(by: { $0.path < $1.path }) {
+            guard let status = fileStatus(url.path) else {
+                if errno != ENOENT {
+                    Log.e("could not look at \(url.path): \(String(cString: strerror(errno)))")
+                    diskErrors += 1
+                }
+                continue
+            }
+            guard status.isRegular, !claimed.contains(status.identity) else { continue }
+            let path = url.path
+            if let row = existingFiles[path],
+               abs(row.mtime - status.mtime) < 0.001,
+               let track = existingMeta[row.sha1]
+            {
+                seen.insert(path)
+                if !row.available { reactivate.append(path) }
+                if resultMeta[row.sha1] == nil { resultMeta[row.sha1] = track }
+                resultPaths[row.sha1, default: []].append(URL(fileURLWithPath: path))
+            } else {
+                unread.append((url, status.mtime))
+            }
+        }
+
+        // a sidecar that has appeared replaces what was read from its file
+        let superseded = directRows(in: existingFiles, claimedBy: claimed)
+        for path in superseded.keys { existingFiles[path] = nil }
+
+        // 3. persist what the sidecars changed, in one transaction
+        do {
+            try save(changed, reactivating: reactivate, removing: superseded,
+                     previous: existingFiles, into: trackFinder, now: scanStart)
+        } catch {
+            Log.e("reconcile transaction failed: \(error)")
+        }
+
+        // then the files without one, a batch at a time, after publishing what
+        // is already known
+        var readCount = 0
+        if !unread.isEmpty {
+            trackFinder.merge(resultMeta.flatMap { sha1, track in
+                (resultPaths[sha1] ?? []).map { (track: track as AudioTrackType, url: $0) }
+            })
+        }
+        for first in stride(from: 0, to: unread.count, by: max(1, directBatchSize)) {
+            var batch = [ScannedFile]()
+            for (url, mtime) in unread[first..<min(first + max(1, directBatchSize), unread.count)] {
+                do {
+                    batch.append(try scanAudioFile(url, mtime: mtime, musicURL: musicURL))
+                    seen.insert(url.path)
+                } catch let error as AudioFileTags.NotPlayable {
+                    Log.w("skipping \(url.path): \(error)")
+                } catch CocoaError.fileReadNoSuchFile {
+                    Log.d("audio file is gone: \(url.path)")
+                } catch {
+                    Log.e("could not read \(url.path): \(error)")
+                    diskErrors += 1
+                }
+            }
+            var listed = batch.map { (track: $0.track, url: URL(fileURLWithPath: $0.audioPath)) }
+            do {
+                listed = try save(batch, previous: existingFiles, into: trackFinder, now: scanStart)
+            } catch {
+                Log.e("could not save scanned files: \(error)")
+            }
+            for (track, url) in listed {
+                resultMeta[track.SHA1] = track
+                resultPaths[track.SHA1, default: []].append(url)
+            }
+            trackFinder.merge(listed.map { (track: $0.track as AudioTrackType, url: $0.url) })
+            readCount += batch.count
+            afterDirectBatch?()
+        }
+
         queue.sync {
             do {
                 try execOnQueue("BEGIN IMMEDIATE;")
-                for file in changed { try upsertTrackOnQueue(file, now: scanStart) }
-                for path in reactivate {
-                    try execOnQueue("UPDATE track_files SET available=1 WHERE json_path=?;",
-                                    text: [path])
-                }
                 // guard: never mass-flip availability when the scan came up empty
                 // (e.g. an unmounted music volume) or could not see everything.
                 if diskErrors > 0 {
@@ -547,7 +659,7 @@ public final class JukeboxDatabase: @unchecked Sendable {
             tracks[sha1] = (track, sortedByPath(Array(urls)))
         }
         trackFinder.tracks = tracks
-        Log.i("reconcile: \(tracks.count) available tracks (\(changed.count) parsed, \(seen.count - changed.count) reused)")
+        Log.i("reconcile: \(tracks.count) available tracks (\(changed.count) parsed, \(readCount) read from audio files, \(seen.count - changed.count - readCount) reused)")
     }
 
     /// Ingests a single directory at runtime (the `/discover` route): upserts
@@ -563,34 +675,132 @@ public final class JukeboxDatabase: @unchecked Sendable {
 
         catalogLock.lock(); defer { catalogLock.unlock() }
         let now = Date().timeIntervalSince1970
+        let musicURL = URL(fileURLWithPath: musicDir, isDirectory: true)
+        let existingFiles = try loadTrackFiles()
+        let existingMeta = try loadTrackMetadata()
         var found = [ScannedFile]()
+        var audioFiles = [URL]()
         var failures = [String]()
-        let walked = forEachSidecar(in: dirURL, onError: { url, error in
+        let walked = walk(dirURL, onError: { url, error in
             failures.append("\(url.path): \(error.localizedDescription)")
-        }) { url, mtime in
+        }, audio: { audioFiles.append($0) }, sidecar: { url, mtime in
             do {
                 found.append(try scanSidecar(url, mtime: mtime))
             } catch {
                 failures.append("\(url.path): \(error)")
             }
-        }
+        })
         guard walked else { throw JukeboxDatabaseError.notADirectory(directory) }
 
-        try queue.sync {
+        // also what a stored sidecar outside this directory speaks for
+        var claimed = Set(found.compactMap { fileStatus($0.audioPath)?.identity })
+        let directoryPrefix = dirURL.path + "/"
+        for (jsonPath, row) in existingFiles
+          where jsonPath != row.audioPath && row.audioPath.hasPrefix(directoryPrefix)
+              && FileManager.default.fileExists(atPath: jsonPath)
+        {
+            if let status = fileStatus(row.audioPath) { claimed.insert(status.identity) }
+        }
+
+        var listed = try save(found, removing: directRows(in: existingFiles, claimedBy: claimed),
+                              previous: existingFiles, into: trackFinder, now: now)
+        trackFinder.merge(listed.map { (track: $0.track as AudioTrackType, url: $0.url) })
+        var ingested = listed.count
+
+        var batch = [ScannedFile]()
+        func saveBatch() throws {
+            listed = try save(batch, previous: existingFiles, into: trackFinder, now: now)
+            trackFinder.merge(listed.map { (track: $0.track as AudioTrackType, url: $0.url) })
+            ingested += listed.count
+            batch = []
+        }
+        for url in audioFiles.sorted(by: { $0.path < $1.path }) {
+            guard let status = fileStatus(url.path), status.isRegular,
+                  !claimed.contains(status.identity) else { continue }
+            do {
+                if let row = existingFiles[url.path],
+                   abs(row.mtime - status.mtime) < 0.001,
+                   let track = existingMeta[row.sha1]
+                {
+                    batch.append(ScannedFile(track: track, jsonPath: url.path,
+                                             jsonMtime: row.mtime, audioPath: url.path))
+                } else {
+                    batch.append(try scanAudioFile(url, mtime: status.mtime, musicURL: musicURL))
+                }
+            } catch {
+                failures.append("\(url.path): \(error)")
+            }
+            if batch.count >= directBatchSize { try saveBatch() }
+        }
+        try saveBatch()
+
+        for failure in failures { Log.e("ingest failed for \(failure)") }
+        Log.i("ingest: \(ingested) tracks from \(directory), \(failures.count) failures")
+        return IngestReport(ingested: ingested, failures: failures)
+    }
+
+    /// The stored rows read straight from an audio file that a sidecar now
+    /// speaks for, as path -> sha1.
+    private func directRows(in files: [String: FileRow],
+                            claimedBy claimed: Set<FileIdentity>) -> [String: String]
+    {
+        var rows: [String: String] = [:]
+        for (path, row) in files where path == row.audioPath {
+            if let status = fileStatus(path), claimed.contains(status.identity) {
+                rows[path] = row.sha1
+            }
+        }
+        return rows
+    }
+
+    /// Writes the files in one transaction, and takes out of `trackFinder` the
+    /// entries they replace: the `removing` rows, and a path whose content now
+    /// has another hash than in `previous`. Returns each file as the catalog
+    /// now lists it.
+    @discardableResult
+    private func save(_ files: [ScannedFile], reactivating: [String] = [],
+                      removing: [String: String] = [:], previous: [String: FileRow],
+                      into trackFinder: TrackFinder, now: Double) throws
+      -> [(track: AudioTrack, url: URL)]
+    {
+        var replaced = removing.map { (sha1: $0.value, path: $0.key) }
+        for file in files {
+            if let row = previous[file.jsonPath], row.sha1 != file.track.SHA1 {
+                replaced.append((row.sha1, row.audioPath))
+            }
+        }
+        let listed = try queue.sync {
             try execOnQueue("BEGIN IMMEDIATE;")
             do {
-                for file in found { try upsertTrackOnQueue(file, now: now) }
+                for path in removing.keys {
+                    try execOnQueue("DELETE FROM track_files WHERE json_path=?;", text: [path])
+                }
+                for file in files { try upsertTrackOnQueue(file, now: now) }
+                for path in reactivating {
+                    try execOnQueue("UPDATE track_files SET available=1 WHERE json_path=?;",
+                                    text: [path])
+                }
+                for (sha1, _) in replaced {
+                    try execOnQueue("""
+                      UPDATE tracks SET available=0 WHERE sha1=?1 AND NOT EXISTS
+                        (SELECT 1 FROM track_files WHERE sha1=?1 AND available=1);
+                      """, text: [sha1])
+                }
+                let listed = try files.map { file in
+                    (track: try trackOnQueue(file.track.SHA1) ?? file.track,
+                     url: URL(fileURLWithPath: file.audioPath))
+                }
                 try execOnQueue("COMMIT;")
+                return listed
             } catch {
                 try? execOnQueue("ROLLBACK;")
                 throw error
             }
         }
-
-        trackFinder.merge(found.map { ($0.track, URL(fileURLWithPath: $0.audioPath)) })
-        for failure in failures { Log.e("ingest failed for \(failure)") }
-        Log.i("ingest: \(found.count) tracks from \(directory), \(failures.count) failures")
-        return IngestReport(ingested: found.count, failures: failures)
+        for (sha1, path) in replaced {
+            trackFinder.remove(URL(fileURLWithPath: path), fromHash: sha1)
+        }
+        return listed
     }
 
     /// The URL to walk for `directory`, once it is known to be `musicDir` or
@@ -616,14 +826,16 @@ public final class JukeboxDatabase: @unchecked Sendable {
                                                isDirectory: true)
     }
 
-    // MARK: - sidecar files
+    // MARK: - files
 
-    /// Calls `body` with every *.json file under `directory` and its modification
-    /// time, and `onError` with whatever could not be walked. False when the walk
-    /// could not be started at all.
-    private func forEachSidecar(in directory: URL,
-                                onError: @escaping (URL, Error) -> Void,
-                                _ body: (URL, Double) -> Void) -> Bool
+    /// Calls `sidecar` with every *.json file under `directory` and its
+    /// modification time, `audio` with every file that may hold music, and
+    /// `onError` with whatever could not be walked. Hidden files are skipped.
+    /// False when the walk could not be started at all.
+    private func walk(_ directory: URL,
+                      onError: @escaping (URL, Error) -> Void,
+                      audio: (URL) -> Void,
+                      sidecar: (URL, Double) -> Void) -> Bool
     {
         let keys: [URLResourceKey] = [.contentModificationDateKey, .isRegularFileKey]
         guard let enumerator = FileManager.default.enumerator(
@@ -636,12 +848,21 @@ public final class JukeboxDatabase: @unchecked Sendable {
         else { return false }
 
         for case let url as URL in enumerator {
-            guard url.pathExtension == "json" else { continue }
-            let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?
-              .contentModificationDate?.timeIntervalSince1970 ?? 0
-            body(url, mtime)
+            if url.pathExtension == "json" {
+                let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?
+                  .contentModificationDate?.timeIntervalSince1970 ?? 0
+                sidecar(url, mtime)
+            } else if AudioFileTags.isAudioFile(url) {
+                audio(url)
+            }
         }
         return true
+    }
+
+    private func scanAudioFile(_ url: URL, mtime: Double, musicURL: URL) throws -> ScannedFile {
+        let track = try AudioFileTags.track(at: url, folders: folders(of: url, below: musicURL))
+        return ScannedFile(track: track, jsonPath: url.path,
+                           jsonMtime: mtime, audioPath: url.path)
     }
 
     private func scanSidecar(_ url: URL, mtime: Double) throws -> ScannedFile {
@@ -696,37 +917,69 @@ public final class JukeboxDatabase: @unchecked Sendable {
         }
     }
 
+    private static let selectTracks = """
+      SELECT sha1, credit, artist, album, conductor, title, filename, duration,
+             audio_bitrate, sample_rate, track_number, genre, year, original_date
+      FROM tracks
+      """
+
     private func loadTrackMetadata() throws -> [String: AudioTrack] {
         try queue.sync {
             var map: [String: AudioTrack] = [:]
-            let stmt = try prepareOnQueue("""
-              SELECT sha1, credit, artist, album, conductor, title, filename, duration,
-                     audio_bitrate, sample_rate, track_number, genre, year, original_date
-              FROM tracks;
-              """)
+            let stmt = try prepareOnQueue(Self.selectTracks + ";")
             defer { sqlite3_finalize(stmt) }
             while sqlite3_step(stmt) == SQLITE_ROW {
-                guard let sha1 = columnText(stmt, 0),
-                      let credit = columnText(stmt, 1),
-                      let artist = columnText(stmt, 2),
-                      let title = columnText(stmt, 5),
-                      let filename = columnText(stmt, 6) else { continue }
-                map[sha1] = AudioTrack(
-                  Credit: credit, Artist: artist, Album: columnText(stmt, 3),
-                  Conductor: columnText(stmt, 4), Title: title, Filename: filename,
-                  SHA1: sha1, Duration: columnText(stmt, 7),
-                  AudioBitrate: columnText(stmt, 8), SampleRate: columnText(stmt, 9),
-                  TrackNumber: columnText(stmt, 10), Genre: columnText(stmt, 11),
-                  Year: columnText(stmt, 12), OriginalDate: columnText(stmt, 13))
+                if let track = track(from: stmt) { map[track.SHA1] = track }
             }
             return map
         }
     }
 
+    private func trackOnQueue(_ sha1: String) throws -> AudioTrack? {
+        let stmt = try prepareOnQueue(Self.selectTracks + " WHERE sha1=?;")
+        defer { sqlite3_finalize(stmt) }
+        bind(stmt, 1, sha1)
+        return sqlite3_step(stmt) == SQLITE_ROW ? track(from: stmt) : nil
+    }
+
+    private func track(from stmt: OpaquePointer?) -> AudioTrack? {
+        guard let sha1 = columnText(stmt, 0),
+              let credit = columnText(stmt, 1),
+              let artist = columnText(stmt, 2),
+              let title = columnText(stmt, 5),
+              let filename = columnText(stmt, 6) else { return nil }
+        return AudioTrack(
+          Credit: credit, Artist: artist, Album: columnText(stmt, 3),
+          Conductor: columnText(stmt, 4), Title: title, Filename: filename,
+          SHA1: sha1, Duration: columnText(stmt, 7),
+          AudioBitrate: columnText(stmt, 8), SampleRate: columnText(stmt, 9),
+          TrackNumber: columnText(stmt, 10), Genre: columnText(stmt, 11),
+          Year: columnText(stmt, 12), OriginalDate: columnText(stmt, 13))
+    }
+
+    /// Whether another available file than the one at `jsonPath` has this hash.
+    private func hasOtherFileOnQueue(sha1: String, than jsonPath: String) throws -> Bool {
+        let stmt = try prepareOnQueue(
+          "SELECT 1 FROM track_files WHERE sha1=? AND json_path<>? AND available=1;")
+        defer { sqlite3_finalize(stmt) }
+        bind(stmt, 1, sha1)
+        bind(stmt, 2, jsonPath)
+        return sqlite3_step(stmt) == SQLITE_ROW
+    }
+
     // MARK: - catalog writes (assume already on queue)
 
     private func upsertTrackOnQueue(_ file: ScannedFile, now: Double) throws {
-        let t = file.track
+        // a file read directly never overrides what a sidecar, or an earlier
+        // copy of the same content, says about the track
+        if try !(file.isDirect && hasOtherFileOnQueue(sha1: file.track.SHA1,
+                                                      than: file.jsonPath)) {
+            try upsertMetadataOnQueue(file.track, now: now)
+        }
+        try upsertFileOnQueue(file, now: now)
+    }
+
+    private func upsertMetadataOnQueue(_ t: AudioTrack, now: Double) throws {
         let trackStmt = try prepareOnQueue("""
           INSERT INTO tracks
             (sha1, credit, artist, album, conductor, title, filename, duration,
@@ -762,6 +1015,9 @@ public final class JukeboxDatabase: @unchecked Sendable {
             throw JukeboxDatabaseError.step(String(cString: sqlite3_errmsg(db)))
         }
 
+    }
+
+    private func upsertFileOnQueue(_ file: ScannedFile, now: Double) throws {
         let fileStmt = try prepareOnQueue("""
           INSERT INTO track_files (sha1, json_path, json_mtime, audio_path, available, first_seen, last_seen)
           VALUES (?,?,?,?,1,?,?)
@@ -770,7 +1026,7 @@ public final class JukeboxDatabase: @unchecked Sendable {
             audio_path=excluded.audio_path, available=1, last_seen=excluded.last_seen;
           """)
         defer { sqlite3_finalize(fileStmt) }
-        bind(fileStmt, 1, t.SHA1)
+        bind(fileStmt, 1, file.track.SHA1)
         bind(fileStmt, 2, file.jsonPath)
         sqlite3_bind_double(fileStmt, 3, file.jsonMtime)
         bind(fileStmt, 4, file.audioPath)

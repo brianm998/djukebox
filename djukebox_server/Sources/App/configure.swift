@@ -71,7 +71,8 @@ func loadPlayForever() {
 // where the music (and its *.json sidecars) live
 let musicDir = ProcessInfo.processInfo.environment["DJUKEBOX_MUSIC_DIR"] ?? "/qp/mp3/"
 
-// legacy play-history text files, imported into the database once on first run
+// legacy play-history text files, imported into the database once on first run.
+// Set but empty means there are none.
 let historyDir = ProcessInfo.processInfo.environment["DJUKEBOX_HISTORY_DIR"] ?? "/qp/mp3/playing_history"
 
 // the sqlite database file. Defaults to db.sqlite in the working directory
@@ -173,8 +174,10 @@ public func checkMusicDirectory(_ path: String) throws {
 /// The one-time import of the legacy .txt history. Unless all of it can be read,
 /// nothing is marked imported and the next start tries again. That includes a
 /// missing folder, which may only be on a volume that is not mounted yet.
+/// An empty `directory` means there is no legacy history: nothing is read or
+/// marked, so naming a folder later still imports it.
 func importLegacyHistoryIfNeeded(into database: JukeboxDatabase, from directory: String) {
-    guard !database.isLegacyHistoryImported() else { return }
+    guard !directory.isEmpty, !database.isLegacyHistoryImported() else { return }
     do {
         try database.importLegacyHistory(History.legacyEvents(inDirectory: directory))
     } catch {
@@ -202,8 +205,8 @@ public func configure(_ app: Application) throws {
     }
 
     // serve the stored catalog at once, then reconcile it with the disk in the
-    // background (incremental: only re-parses *.json sidecars that are new or
-    // whose modification time changed).
+    // background (incremental: only reads the *.json sidecars, and the audio
+    // files without one, that are new or whose modification time changed).
     do {
         try jukeboxDatabase.loadStoredCatalog(into: trackFinder)
     } catch {
