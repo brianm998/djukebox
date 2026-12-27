@@ -30,9 +30,7 @@ struct InstallTests {
         await model.waitForScan()
         model.network = .lan
         await model.install()
-        #expect(try box.recordedArguments() == [
-            "--music-dir", box.music.path, "--network", "lan", "--start-timeout", "300",
-        ])
+        #expect(try box.recordedArguments() == ["--network", "lan", "--start-timeout", "300"])
     }
 
     @Test func existingInstallIsFilledIn() async throws {
@@ -90,7 +88,7 @@ struct InstallTests {
         try box.file("a.mp3")
         let release = box.root.appendingPathComponent("release")
         let model = box.model(installer: try box.installer(
-            status: 1, then: #"while [ ! -f "$(dirname "$0")/release" ]; do sleep 0.05; done"#))
+            status: 1, then: #"while [ ! -f "$(dirname "$0")/../../release" ]; do sleep 0.05; done"#))
         model.choose(folder: box.music.path)
         await model.waitForScan()
         model.network = .lan

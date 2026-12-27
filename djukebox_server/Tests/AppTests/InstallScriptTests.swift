@@ -356,6 +356,69 @@ final class InstallScriptTests: XCTestCase {
                          .split(separator: "\n").count, 7, result.output)
     }
 
+    private func uninstall() throws -> (status: Int32, output: String) {
+        try run("/bin/bash", [serverDirectory
+                                .appendingPathComponent("scripts/uninstall_launch_agent.sh").path])
+    }
+
+    private var installedDB: URL { installDir.appendingPathComponent("db.sqlite") }
+    private var log: URL { home.appendingPathComponent("Library/Logs/djukebox/server.log") }
+
+    private func assertUninstalled(_ result: (status: Int32, output: String)) {
+        XCTAssertEqual(result.status, 0, result.output)
+        XCTAssertFalse(fm.fileExists(atPath: plist.path))
+        XCTAssertFalse(fm.fileExists(atPath: installDir.appendingPathComponent("bin").path))
+        XCTAssertFalse(fm.fileExists(atPath: loaded.path))
+    }
+
+    func testUninstallPrintsTheCheckoutsDatabaseAndKeepsIt() throws {
+        let chosen = try installWithOwnSettings()
+        let song = URL(fileURLWithPath: chosen["music"]!).appendingPathComponent("a.mp3")
+        try write("song", to: song)
+        try write("logged", to: log)
+
+        let result = try uninstall()
+
+        assertUninstalled(result)
+        XCTAssertTrue(result.output.contains("kept: the database \(chosen["db"]!)\n"), result.output)
+        XCTAssertTrue(fm.fileExists(atPath: chosen["db"]!))
+        XCTAssertTrue(fm.fileExists(atPath: song.path))
+        XCTAssertTrue(fm.fileExists(atPath: log.path))
+    }
+
+    func testUninstallOfAStoppedAgentResolvesARelativeDatabase() throws {
+        XCTAssertEqual(try install("one").status, 0)
+        try run("/usr/bin/plutil", ["-replace", "EnvironmentVariables.DJUKEBOX_DB_PATH",
+                                    "-string", "db.sqlite", plist.path])
+        try fm.removeItem(at: loaded)
+
+        let result = try uninstall()
+
+        assertUninstalled(result)
+        XCTAssertTrue(result.output.contains("kept: the database \(installedDB.path)\n"),
+                      result.output)
+    }
+
+    func testUninstallWithoutAnAgentNamesNoDatabase() throws {
+        let result = try uninstall()
+
+        XCTAssertEqual(result.status, 0, result.output)
+        XCTAssertTrue(result.output.contains("no installed settings"), result.output)
+    }
+
+    func testInstallingAgainUsesTheKeptDatabase() throws {
+        XCTAssertEqual(try install("one").status, 0)
+        try write("library", to: installedDB)
+        assertUninstalled(try uninstall())
+
+        // as Server Setup installs when there is no agent
+        let again = try install("two")
+
+        XCTAssertEqual(again.status, 0, again.output)
+        XCTAssertEqual(try environmentVariables()["DJUKEBOX_DB_PATH"], installedDB.path)
+        XCTAssertEqual(try String(contentsOf: installedDB, encoding: .utf8), "library")
+    }
+
     func testDryRunShowsTheNetworkChoice() throws {
         for (options, shown) in [([], "network: lan"), (["--network", "local"], "network: local")] {
             let result = try install("one", options + ["--dry-run", root.path])

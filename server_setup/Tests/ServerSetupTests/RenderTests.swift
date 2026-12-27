@@ -46,11 +46,22 @@ struct RenderTests {
     private func model(_ step: SetupStep, failed: Bool = false) throws -> SetupModel {
         let model = SetupModel(
             locations: InstallLocations(home: URL(fileURLWithPath: "/nonexistent")),
-            installer: Installer(script: URL(fileURLWithPath: "/nonexistent")))
+            installer: Installer(script: URL(fileURLWithPath: "/nonexistent")),
+            runningVersion: { _ in nil })
         model.step = step
         model.musicDirectory = "/Users/someone/Music/My Records"
         model.folder = .counted(step == .music ? 0 : 1234)
         if step != .network { model.network = .lan }
+        if step == .home {
+            model.installed = InstalledAgent(musicDirectory: model.musicDirectory, network: .lan)
+        }
+        if step == .uninstalled {
+            model.keptDatabase = "/Users/someone/Library/Application Support/DJukebox/db.sqlite"
+        }
+        if step == .confirmUninstall && failed {
+            model.uninstallProblem = "The uninstaller stopped with an error (status 1)."
+            model.output = "error: agent did not unload"
+        }
         if step == .result {
             model.outcome = failed ? .portInUse(port: 8080, program: "Run") : .running
             if failed {
@@ -65,7 +76,9 @@ struct RenderTests {
         let screens: [(String, SetupStep, Bool)] = [
             ("1-music", .music, false), ("2-network", .network, false),
             ("3-install", .install, false), ("4-running", .result, false),
-            ("4-failed", .result, true),
+            ("4-failed", .result, true), ("0-home", .home, false),
+            ("5-uninstall", .confirmUninstall, false), ("5-not-removed", .confirmUninstall, true),
+            ("6-uninstalled", .uninstalled, false),
         ]
         for (name, step, failed) in screens {
             let bitmap = try render(model(step, failed: failed), dark: dark)

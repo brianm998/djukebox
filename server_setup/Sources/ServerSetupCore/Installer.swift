@@ -14,6 +14,19 @@ public struct Installer: Sendable {
         self.environment = environment
     }
 
+    /// The uninstaller that came with the installer.
+    var uninstaller: Installer {
+        Installer(script: script.deletingLastPathComponent()
+                    .appendingPathComponent("uninstall_launch_agent.sh"),
+                  environment: environment)
+    }
+
+    /// The build of the server this installer would install.
+    var buildInfo: BuildInfo? {
+        BuildInfo.load(script.deletingLastPathComponent().deletingLastPathComponent()
+                         .appendingPathComponent("bin/\(BuildInfo.fileName)"))
+    }
+
     /// The installer in the app's Contents/Resources/server.
     public static func bundled(in bundle: Bundle = .main) -> Installer {
         let resources = bundle.resourceURL ?? bundle.bundleURL
@@ -21,13 +34,15 @@ public struct Installer: Sendable {
                            .appendingPathComponent("server/scripts/install_launch_agent.sh"))
     }
 
-    /// No database, history or port: the script keeps what is installed.
-    static func arguments(musicDirectory: String, network: NetworkChoice,
+    /// No database, history or port: the script keeps what is installed. For an
+    /// installed server, nil leaves the music folder or network as it is too.
+    static func arguments(musicDirectory: String?, network: NetworkChoice?,
                           isInstalled: Bool) -> [String]
     {
-        var arguments = ["--music-dir", musicDirectory,
-                         "--network", network.rawValue,
-                         "--start-timeout", String(startTimeout)]
+        var arguments: [String] = []
+        if let musicDirectory { arguments += ["--music-dir", musicDirectory] }
+        if let network { arguments += ["--network", network.rawValue] }
+        arguments += ["--start-timeout", String(startTimeout)]
         if !isInstalled { arguments.append("--new-db") }
         return arguments
     }

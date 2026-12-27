@@ -8,7 +8,12 @@ public enum ServerCheck {
     }
 
     static func answers(port: Int, attempts: Int) async -> Bool {
-        guard let url = URL(string: "http://127.0.0.1:\(port)/version") else { return false }
+        await version(port: port, attempts: attempts) != nil
+    }
+
+    /// What a DJukebox server on this Mac says it is; nil when none answers.
+    static func version(port: Int, attempts: Int) async -> ServerVersion? {
+        guard let url = URL(string: "http://127.0.0.1:\(port)/version") else { return nil }
         let configuration = URLSessionConfiguration.ephemeral
         configuration.connectionProxyDictionary = [:]   // never through a proxy
         configuration.timeoutIntervalForRequest = 5
@@ -17,18 +22,22 @@ public enum ServerCheck {
         for attempt in 1...max(1, attempts) {
             if let (data, response) = try? await session.data(from: url),
                (response as? HTTPURLResponse)?.statusCode == 200,
-               isDJukebox(data)
+               let version = djukeboxVersion(data)
             {
-                return true
+                return version
             }
             if attempt < attempts { try? await Task.sleep(nanoseconds: 1_000_000_000) }
         }
-        return false
+        return nil
+    }
+
+    static func djukeboxVersion(_ data: Data) -> ServerVersion? {
+        let version = try? JSONDecoder().decode(ServerVersion.self, from: data)
+        return version?.name == "DJukebox" ? version : nil
     }
 
     static func isDJukebox(_ data: Data) -> Bool {
-        struct Version: Decodable { let name: String }
-        return (try? JSONDecoder().decode(Version.self, from: data))?.name == "DJukebox"
+        djukeboxVersion(data) != nil
     }
 
     /// The name of the program a process runs, if it is still there.

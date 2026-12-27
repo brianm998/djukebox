@@ -4,9 +4,15 @@ set -u
 LABEL=com.brianm998.djukebox
 SVC="gui/$(id -u)/$LABEL"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
-BIN_DIR="$HOME/Library/Application Support/DJukebox/bin"
+INSTALL_DIR="$HOME/Library/Application Support/DJukebox"
+BIN_DIR="$INSTALL_DIR/bin"
 
 [ "$(id -u)" -ne 0 ] || { echo "error: do not run as root" >&2; exit 1; }
+
+# read before the plist goes; a relative path is relative to the agent's
+# working directory
+DB="$(plutil -extract EnvironmentVariables.DJUKEBOX_DB_PATH raw -o - "$PLIST" 2>/dev/null)" || DB=""
+case "$DB" in ''|/*) ;; *) DB="$INSTALL_DIR/$DB";; esac
 
 if launchctl print "$SVC" >/dev/null 2>&1; then
   launchctl bootout "$SVC" || true
@@ -17,7 +23,10 @@ fi
 rm -f "$PLIST"
 rm -rf "$BIN_DIR"
 echo "djukebox launch agent removed."
-echo "kept: the database (wherever --db pointed; by default djukebox_server/db.sqlite in your checkout,"
-echo "      or $HOME/Library/Application Support/DJukebox/db.sqlite for a release tarball install)"
+if [ -n "$DB" ]; then
+  echo "kept: the database $DB"
+else
+  echo "kept: the database (no installed settings to say where it is)"
+fi
 echo "kept: logs in $HOME/Library/Logs/djukebox"
 exit 0

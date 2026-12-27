@@ -46,23 +46,23 @@ final class ServerSetupApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    // MARK: - closing during an install
+    // MARK: - closing while a script runs
 
-    // The installer is never interrupted: quitting waits for it to finish or to
+    // A script is never interrupted: quitting waits for it to finish or to
     // put the previous version back.
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        guard model.isInstalling else { return true }
+        guard model.isBusy else { return true }
         askToCloseWhenFinished()
         return false
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        !model.isInstalling
+        !model.isBusy
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard model.isInstalling else { return .terminateNow }
+        guard model.isBusy else { return .terminateNow }
         if !closingWhenFinished { askToCloseWhenFinished() }
         return .terminateCancel
     }
@@ -70,14 +70,19 @@ final class ServerSetupApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func askToCloseWhenFinished() {
         guard let window, window.attachedSheet == nil else { return }
         let alert = NSAlert()
-        alert.messageText = "The server is still being installed"
-        alert.informativeText = "Stopping halfway could leave it broken. Setup can close by itself once the installation has finished, or has put the previous version back."
+        if model.isUninstalling {
+            alert.messageText = "The server is still being uninstalled"
+            alert.informativeText = "Setup can close by itself once it has finished."
+        } else {
+            alert.messageText = "The server is still being installed"
+            alert.informativeText = "Stopping halfway could leave it broken. Setup can close by itself once the installation has finished, or has put the previous version back."
+        }
         alert.addButton(withTitle: "Keep Open")
         alert.addButton(withTitle: "Close When Finished")
         alert.beginSheetModal(for: window) { [weak self] response in
             guard let self, response == .alertSecondButtonReturn else { return }
             // it may have ended while the question was up
-            guard model.isInstalling else {
+            guard model.isBusy else {
                 installEndedWhileClosing()
                 return
             }
@@ -89,7 +94,10 @@ final class ServerSetupApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     private func installEndedWhileClosing() {
         closingWhenFinished = false
-        if model.outcome?.isSuccess == true {
+        // after an uninstall, stay open: where the database is must be seen
+        if model.step != .uninstalled && model.step != .confirmUninstall
+             && model.outcome?.isSuccess == true
+        {
             NSApplication.shared.terminate(nil)
         } else {
             // a failure must not vanish unseen
