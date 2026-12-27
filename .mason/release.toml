@@ -64,7 +64,7 @@ build = "build"
 dry_run = "dry_run"
 
 [train.assets]
-patterns = ["djukebox-server-macos-{version}.tar.gz", "DJukebox-{version}.dmg"]
+patterns = ["djukebox-server-macos-{version}.tar.gz", "DJukebox-Server-{version}.dmg", "DJukebox-{version}.dmg"]
 
 [train.notes]
 style = "changelog"

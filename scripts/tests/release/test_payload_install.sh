@@ -1,6 +1,7 @@
 #!/bin/bash
-# The server payload installs from an extracted tarball without building, and a
-# failed universal build fails the release. Dry runs: nothing is built or signed.
+# The server payload installs from an extracted tarball without building, the
+# release's dmg holds the same server, and a failed universal build fails the
+# release. Dry runs: nothing is built or signed (a dmg of stubs is made).
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 
@@ -18,7 +19,7 @@ plutil -lint "$server/launchd/com.brianm998.djukebox.plist.template" >/dev/null 
 
 # an extracted tarball installs without building (stub binary, dry run only)
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+trap 'hdiutil detach "$tmp/mnt" -force >/dev/null 2>&1 || true; rm -rf "$tmp"' EXIT
 root="$tmp/payload"
 products="$tmp/products"
 mkdir -p "$root/scripts" "$root/launchd" "$products/stub.bundle" "$tmp/out"
@@ -57,8 +58,11 @@ mkdir "$tmp/ok" "$tmp/built"
 printf '#!/bin/sh\n' > "$tmp/built/Run"
 chmod +x "$tmp/built/Run"
 printf '#!/bin/sh\ncase "$*" in *--show-bin-path*) echo "%s";; esac\n' "$tmp/built" > "$tmp/ok/swift"
-printf '#!/bin/sh\nexit 0\n' > "$tmp/ok/xcrun"
-cp "$tmp/ok/xcrun" "$tmp/ok/codesign"
+echo app > "$tmp/built/DJukeboxServerSetup"
+chmod +x "$tmp/built/DJukeboxServerSetup"
+# lipo -archs is the one xcrun answer the release scripts read
+printf '#!/bin/sh\necho x86_64 arm64\n' > "$tmp/ok/xcrun"
+printf '#!/bin/sh\nexit 0\n' > "$tmp/ok/codesign"
 chmod +x "$tmp/ok/swift" "$tmp/ok/xcrun" "$tmp/ok/codesign"
 PATH="$tmp/ok:$PATH" VERSION=9.8.7 BUILD_NUMBER=42 \
     ./release_darwin.sh --server --unsigned --dist "$tmp/release" >/dev/null 2>&1 \
@@ -70,6 +74,18 @@ if commit=$(git rev-parse --short HEAD 2>/dev/null); then
     [[ "$info" == '{"build":"42","commit":"'"$commit"'","date":"'????-??-??T??:??:??Z'"}' ]] \
         || fail "tarball build-info.json: $info"
 fi
+
+# the dmg holds the setup app, with the very server the tarball has
+dmg="$tmp/release/DJukebox-Server-9.8.7.dmg"
+[[ -f "$dmg" ]] || fail "no server dmg"
+mkdir "$tmp/mnt" "$tmp/untar"
+hdiutil attach "$dmg" -nobrowse -readonly -mountpoint "$tmp/mnt" >/dev/null || fail "the dmg does not mount"
+app="$tmp/mnt/DJukebox Server Setup.app"
+[[ -x "$app/Contents/MacOS/DJukeboxServerSetup" ]] || fail "the dmg lacks the setup app"
+tar -xzf "$tmp/release/djukebox-server-macos-9.8.7.tar.gz" -C "$tmp/untar"
+diff -r "$tmp/untar/djukebox-server-macos-9.8.7" "$app/Contents/Resources/server" \
+    || fail "the app's server differs from the tarball's"
+hdiutil detach "$tmp/mnt" >/dev/null || fail "cannot detach the dmg"
 
 # a failed universal build fails the release, unless --allow-arm64-only
 mkdir "$tmp/stub"

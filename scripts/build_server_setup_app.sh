@@ -4,7 +4,9 @@
 # The bundle is ad hoc signed; packaging signs it for release.
 #
 # usage: scripts/build_server_setup_app.sh --payload DIR --version X.Y.Z --build N [--out DIR]
+#                                          [--allow-arm64-only]
 #   The app is written to DIR/DJukebox Server Setup.app (default dist/).
+#   --allow-arm64-only: if the universal build fails, build for Apple silicon alone.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd -P)"
@@ -13,18 +15,20 @@ PRODUCT=DJukeboxServerSetup
 BUNDLE_ID=com.brianm998.djukebox.server-setup
 
 die() { echo "error: $*" >&2; exit 1; }
-usage() { echo "usage: $0 --payload DIR --version X.Y.Z --build N [--out DIR]"; }
+usage() { echo "usage: $0 --payload DIR --version X.Y.Z --build N [--out DIR] [--allow-arm64-only]"; }
 
 PAYLOAD=""
 VERSION=""
 BUILD=""
 OUT="$ROOT/dist"
+ALLOW_ARM64_ONLY=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --payload) [ $# -ge 2 ] || die "--payload needs a directory"; PAYLOAD="$2"; shift 2;;
     --version) [ $# -ge 2 ] || die "--version needs a value"; VERSION="$2"; shift 2;;
     --build) [ $# -ge 2 ] || die "--build needs a value"; BUILD="$2"; shift 2;;
     --out) [ $# -ge 2 ] || die "--out needs a directory"; OUT="$2"; shift 2;;
+    --allow-arm64-only) ALLOW_ARM64_ONLY=1; shift;;
     -h|--help) usage; exit 0;;
     *) usage >&2; die "unknown option: $1";;
   esac
@@ -46,12 +50,21 @@ APP="$WORK/$NAME.app"
 RESOURCES="$APP/Contents/Resources"
 mkdir -p "$APP/Contents/MacOS" "$RESOURCES/server/scripts" "$RESOURCES/server/launchd"
 
-flags=(-c release --package-path "$ROOT/server_setup" --arch arm64 --arch x86_64 --product "$PRODUCT")
-swift build "${flags[@]}"
+flags=(-c release --package-path "$ROOT/server_setup" --product "$PRODUCT")
+arches="arm64 x86_64"
+if ! swift build "${flags[@]}" --arch arm64 --arch x86_64; then
+  [ "$ALLOW_ARM64_ONLY" -eq 1 ] \
+    || die "the universal setup app build failed (--allow-arm64-only builds for Apple silicon alone)"
+  echo "WARNING: the universal build failed; BUILDING ARM64 ONLY." >&2
+  echo "WARNING: this setup app will not run on an Intel Mac." >&2
+  arches=arm64
+  swift build "${flags[@]}" --arch arm64
+fi
+for arch in $arches; do flags+=(--arch "$arch"); done
 products="$(swift build "${flags[@]}" --show-bin-path)"
 cp "$products/$PRODUCT" "$APP/Contents/MacOS/$PRODUCT"
 archs="$(xcrun lipo -archs "$APP/Contents/MacOS/$PRODUCT")"
-for arch in arm64 x86_64; do
+for arch in $arches; do
   case " $archs " in *" $arch "*) ;; *) die "the app was not built for $arch (got: $archs)";; esac
 done
 
