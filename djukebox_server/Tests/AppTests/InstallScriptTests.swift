@@ -16,6 +16,9 @@ final class InstallScriptTests: XCTestCase {
     }
     private var loaded: URL { root.appendingPathComponent("loaded") }
     private var calls: URL { root.appendingPathComponent("calls") }
+    private var sleeps: URL { root.appendingPathComponent("sleeps") }
+    private var portTaken: URL { root.appendingPathComponent("port-taken") }
+    private var music: URL { root.appendingPathComponent("music") }
 
     override func setUpWithError() throws {
         root = URL(fileURLWithPath: NSTemporaryDirectory())
@@ -26,18 +29,22 @@ final class InstallScriptTests: XCTestCase {
         try stub("launchctl", """
             case "$1" in
               print) [ -f "\(loaded.path)" ];;
-              bootstrap) echo bootstrap >> "\(calls.path)"; touch "\(loaded.path)";;
+              bootstrap) echo bootstrap >> "\(calls.path)"; touch "\(loaded.path)"
+                # as the server does, create the database it was given
+                db="$(plutil -extract EnvironmentVariables.DJUKEBOX_DB_PATH raw -o - "$3")"
+                [ -f "$db" ] || touch "$db";;
               bootout) echo bootout >> "\(calls.path)"; rm -f "\(loaded.path)";;
             esac
             """)
         // the port is open while a loaded agent runs a binary that isn't "broken"
         try stub("lsof", """
+            [ -f "\(portTaken.path)" ] && { echo p123; exit 0; }
             [ -f "\(loaded.path)" ] || exit 1
             grep -q broken "\(installDir.path)/bin/Run" && exit 1
             echo p123
             """)
         try stub("codesign", "[ -z \"$FAIL_CODESIGN\" ]")
-        try stub("sleep", "exit 0")
+        try stub("sleep", "echo sleep >> \"\(sleeps.path)\"")
     }
 
     override func tearDownWithError() throws {
@@ -75,10 +82,16 @@ final class InstallScriptTests: XCTestCase {
         return (process.terminationStatus, String(decoding: data, as: UTF8.self))
     }
 
-    /// Installs a payload whose `Run` contains `version`.
+    /// Installs a payload whose `Run` contains `version`. A first install is
+    /// given a music folder, which it requires.
     private func install(_ version: String, _ options: [String] = [], buildInfo: String? = nil,
+                         newDB: Bool = true, addMusicDir: Bool = true,
                          environment: [String: String] = [:]) throws -> (status: Int32, output: String)
     {
+        var options = options
+        if addMusicDir, !fm.fileExists(atPath: plist.path), !options.contains("--music-dir") {
+            options += ["--music-dir", music.path]
+        }
         let payload = root.appendingPathComponent("payload-\(version)")
         try write("#!/bin/sh\n# \(version)\n", to: payload.appendingPathComponent("bin/Run"))
         if let buildInfo {
@@ -86,7 +99,7 @@ final class InstallScriptTests: XCTestCase {
         }
         let script = serverDirectory.appendingPathComponent("scripts/install_launch_agent.sh")
         return try run("/bin/bash",
-                       [script.path, "--prebuilt", payload.path, "--new-db"] + options,
+                       [script.path, "--prebuilt", payload.path] + (newDB ? ["--new-db"] : []) + options,
                        environment: environment)
     }
 
@@ -206,11 +219,149 @@ final class InstallScriptTests: XCTestCase {
 
         let result = try install("broken", ["--port", "9000"])
 
-        XCTAssertNotEqual(result.status, 0, result.output)
+        XCTAssertEqual(result.status, 5, result.output)
         XCTAssertTrue(fm.fileExists(atPath: loaded.path), result.output)
         XCTAssertTrue(try installedBinary().contains("one"), result.output)
         XCTAssertEqual(try Data(contentsOf: plist), before)
         try assertNoLeftovers()
+    }
+
+    private func programArguments() throws -> [String] {
+        let object = try PropertyListSerialization.propertyList(from: Data(contentsOf: plist),
+                                                                format: nil)
+        let dictionary = try XCTUnwrap(object as? [String: Any])
+        return try XCTUnwrap(dictionary["ProgramArguments"] as? [String])
+    }
+
+    /// The settings an install chooses, by name.
+    private func settings() throws -> [String: String] {
+        let environment = try environmentVariables()
+        let arguments = try programArguments()
+        XCTAssertEqual(arguments.count, 6)
+        return ["music": environment["DJUKEBOX_MUSIC_DIR"] ?? "missing",
+                "history": environment["DJUKEBOX_HISTORY_DIR"] ?? "missing",
+                "db": environment["DJUKEBOX_DB_PATH"] ?? "missing",
+                "host": arguments[3],
+                "port": arguments[5]]
+    }
+
+    /// A first install with every setting away from its default.
+    private func installWithOwnSettings() throws -> [String: String] {
+        let chosen = ["music": root.appendingPathComponent("My \"Best\" Music & more").path,
+                      "history": root.appendingPathComponent("old history").path,
+                      "db": root.appendingPathComponent("a checkout/djukebox server/db.sqlite").path,
+                      "host": "127.0.0.1",
+                      "port": "9000"]
+        try write("", to: URL(fileURLWithPath: try XCTUnwrap(chosen["db"])))
+        let result = try install("one", ["--music-dir", chosen["music"]!,
+                                         "--history-dir", chosen["history"]!,
+                                         "--db", chosen["db"]!,
+                                         "--network", "local", "--port", "9000"], newDB: false)
+        XCTAssertEqual(result.status, 0, result.output)
+        XCTAssertEqual(try settings(), chosen)
+        return chosen
+    }
+
+    func testReinstallWithoutOptionsKeepsEverySetting() throws {
+        let chosen = try installWithOwnSettings()
+
+        let result = try install("two", newDB: false)
+
+        XCTAssertEqual(result.status, 0, result.output)
+        XCTAssertTrue(try installedBinary().contains("two"))
+        XCTAssertEqual(try settings(), chosen)
+    }
+
+    func testAnOptionChangesOnlyItsOwnSetting() throws {
+        var expected = try installWithOwnSettings()
+        let otherDB = root.appendingPathComponent("other.sqlite").path
+        let music = root.appendingPathComponent("new music").path
+        let history = root.appendingPathComponent("new history").path
+        let changes = [("--music-dir", music, "music", music),
+                       ("--history-dir", history, "history", history),
+                       ("--history-dir", "", "history", ""),
+                       ("--db", otherDB, "db", otherDB),
+                       ("--port", "9100", "port", "9100"),
+                       ("--network", "lan", "host", "0.0.0.0"),
+                       ("--network", "local", "host", "127.0.0.1")]
+        for (index, (option, value, setting, written)) in changes.enumerated() {
+            let result = try install("v\(index)", [option, value])
+            XCTAssertEqual(result.status, 0, result.output)
+            expected[setting] = written
+            XCTAssertEqual(try settings(), expected, "\(option) \(value)")
+        }
+    }
+
+    func testFirstPrebuiltInstallDefaultsToLANAndNoHistory() throws {
+        let result = try install("one")
+
+        XCTAssertEqual(result.status, 0, result.output)
+        XCTAssertEqual(try settings(),
+                       ["music": music.path, "history": "",
+                        "db": installDir.appendingPathComponent("db.sqlite").path,
+                        "host": "0.0.0.0", "port": "8080"])
+    }
+
+    func testFirstPrebuiltInstallNeedsAMusicDirectory() throws {
+        let result = try install("one", addMusicDir: false)
+
+        XCTAssertEqual(result.status, 1, result.output)
+        XCTAssertTrue(result.output.contains("needs --music-dir"), result.output)
+        XCTAssertFalse(fm.fileExists(atPath: plist.path))
+        XCTAssertFalse(fm.fileExists(atPath: calls.path))
+    }
+
+    func testMissingRememberedDatabaseLeavesTheOldAgentRunning() throws {
+        let chosen = try installWithOwnSettings()
+        let before = try Data(contentsOf: plist)
+        try fm.removeItem(atPath: chosen["db"]!)
+        try fm.removeItem(at: calls)
+
+        for newDB in [false, true] {
+            let result = try install("two", newDB: newDB)
+
+            XCTAssertEqual(result.status, 4, result.output)
+            XCTAssertTrue(fm.fileExists(atPath: loaded.path), result.output)
+            XCTAssertFalse(fm.fileExists(atPath: calls.path), "the old agent was stopped")
+            XCTAssertTrue(try installedBinary().contains("one"))
+            XCTAssertEqual(try Data(contentsOf: plist), before)
+            XCTAssertFalse(fm.fileExists(atPath: chosen["db"]!))
+        }
+    }
+
+    func testMissingDatabaseWithoutNewDBHasItsOwnStatus() throws {
+        let result = try install("one", newDB: false)
+
+        XCTAssertEqual(result.status, 4, result.output)
+        XCTAssertFalse(fm.fileExists(atPath: plist.path))
+    }
+
+    func testPortInUseHasItsOwnStatusAndReloadsTheOldAgent() throws {
+        XCTAssertEqual(try install("one").status, 0)
+        try write("", to: portTaken)
+
+        let result = try install("two")
+
+        XCTAssertEqual(result.status, 3, result.output)
+        XCTAssertTrue(fm.fileExists(atPath: loaded.path), result.output)
+        XCTAssertTrue(try installedBinary().contains("one"), result.output)
+        try assertNoLeftovers()
+    }
+
+    func testStartTimeoutSetsHowLongTheInstallerWaits() throws {
+        let result = try install("broken", ["--start-timeout", "7"])
+
+        XCTAssertEqual(result.status, 5, result.output)
+        XCTAssertEqual(try String(contentsOf: sleeps, encoding: .utf8)
+                         .split(separator: "\n").count, 7, result.output)
+    }
+
+    func testDryRunShowsTheNetworkChoice() throws {
+        for (options, shown) in [([], "network: lan"), (["--network", "local"], "network: local")] {
+            let result = try install("one", options + ["--dry-run", root.path])
+            XCTAssertEqual(result.status, 0, result.output)
+            XCTAssertTrue(result.output.contains(shown), result.output)
+        }
     }
 }
 #endif
