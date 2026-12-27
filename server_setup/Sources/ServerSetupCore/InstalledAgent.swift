@@ -37,6 +37,10 @@ public struct InstallLocations: Sendable {
     var installDirectory: URL {
         home.appendingPathComponent("Library/Application Support/DJukebox", isDirectory: true)
     }
+
+    var installedBuildInfo: URL {
+        installDirectory.appendingPathComponent("bin/\(BuildInfo.fileName)")
+    }
 }
 
 /// The settings of the launch agent that is already there.
