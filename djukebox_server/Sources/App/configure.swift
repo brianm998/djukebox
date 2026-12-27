@@ -178,8 +178,8 @@ public func configure(_ app: Application) throws {
     }
 
     // serve the stored catalog at once, then reconcile it with the disk in the
-    // background (incremental: only re-parses *.json sidecars that are new or
-    // whose modification time changed).
+    // background (incremental: only reads the *.json sidecars, and the audio
+    // files without one, that are new or whose modification time changed).
     do {
         try jukeboxDatabase.loadStoredCatalog(into: trackFinder)
     } catch {
