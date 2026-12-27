@@ -113,14 +113,15 @@ public final class CarPlayContentModel {
 
     // nil until the client connects
     public var trackFetcher: TrackFetcher?
-    // CPListTemplate.maximumItemCount / maximumSectionCount
-    public let maxItems: Int
-    public let maxSections: Int
+    // CPListTemplate.maximumItemCount, across all sections. Read each time a
+    // list is built: the car can change it with its limits.
+    public var maxItems: Int { max(1, itemLimit()) }
+    private let itemLimit: @MainActor () -> Int
 
-    public init(trackFetcher: TrackFetcher?, maxItems: Int = 100, maxSections: Int = 20) {
+    public init(trackFetcher: TrackFetcher?,
+                maxItems: @autoclosure @escaping @MainActor () -> Int = 100) {
         self.trackFetcher = trackFetcher
-        self.maxItems = max(1, maxItems)
-        self.maxSections = max(1, maxSections)
+        self.itemLimit = maxItems
     }
 
     // MARK: - Screens
@@ -296,17 +297,11 @@ public final class CarPlayContentModel {
         return screen(title: title, rows: rows, emptyMessage: nil)
     }
 
-    // Split rows into sections of at most maxItems, at most maxSections sections.
+    // One section of the rows the car allows.
     private func screen(title: String, rows: [CarPlayRow], emptyMessage: String?) -> CarPlayScreen {
         guard !rows.isEmpty else { return placeholder(title, emptyMessage ?? Self.noDownloadsMessage) }
-        var sections: [CarPlaySection] = []
-        var index = 0
-        while index < rows.count && sections.count < maxSections {
-            let chunk = Array(rows[index..<min(index + maxItems, rows.count)])
-            sections.append(CarPlaySection(header: nil, rows: chunk))
-            index += chunk.count
-        }
-        return CarPlayScreen(title: title, sections: sections, emptyMessage: nil)
+        let section = CarPlaySection(header: nil, rows: Array(rows.prefix(maxItems)))
+        return CarPlayScreen(title: title, sections: [section], emptyMessage: nil)
     }
 
     // MARK: - Actions
@@ -457,6 +452,12 @@ public final class CarPlayRefresher {
         model.trackFetcher = nil
     }
 
+    // The car allows more or fewer rows now.
+    public func limitsChanged() {
+        libraryStale = true
+        refresh()
+    }
+
     // The list was replaced by an empty one, so its next screen must be applied.
     public func forget(_ list: CarPlayList) {
         shown[list] = nil
@@ -516,5 +517,85 @@ public final class CarPlayRefresher {
         guard shown[list] != screen else { return }
         shown[list] = screen
         apply(list, screen)
+    }
+}
+
+// Which screen to show while the car limits lists. With nothing playing the tabs
+// and their Play row stay; Now Playing opens once the phone's queue plays. It
+// acts on changes only, so the user's own navigation is left alone.
+@MainActor
+public final class CarPlayDriving {
+    // shows Now Playing; false if it was on screen already
+    private let openNowPlaying: @MainActor () -> Bool
+    private let returnToTabs: @MainActor () -> Void
+    private var trackFetcher: TrackFetcher?
+    public private(set) var mode: CarPlayMode = .parked
+    // Now Playing has had its turn since the lists were limited
+    private var shown = false
+    // and it was this that opened it
+    private var opened = false
+    // bumped to ignore changes from an earlier observation
+    private var generation = 0
+    // the scheduled look at the player, if any
+    private(set) var pending: Task<Void, Never>?
+
+    public init(openNowPlaying: @escaping @MainActor () -> Bool,
+                returnToTabs: @escaping @MainActor () -> Void) {
+        self.openNowPlaying = openNowPlaying
+        self.returnToTabs = returnToTabs
+    }
+
+    public func setListsLimited(_ listsLimited: Bool) {
+        guard let next = mode.transition(listsLimited: listsLimited) else { return }
+        mode = next
+        if next == .parked {
+            if opened { returnToTabs() }
+            shown = false
+            opened = false
+        }
+        observe()
+    }
+
+    public func attach(trackFetcher: TrackFetcher?) {
+        self.trackFetcher = trackFetcher
+        observe()
+    }
+
+    public func detach() {
+        attach(trackFetcher: nil)
+    }
+
+    private func observe() {
+        generation += 1
+        pending?.cancel()
+        pending = nil
+        guard mode == .driving, !shown else { return }
+        let generation = self.generation
+        let playing = withObservationTracking {
+            isPlaying
+        } onChange: { [weak self] in
+            // runs on the main actor, before the value changes
+            MainActor.assumeIsolated { self?.changed(since: generation) }
+        }
+        guard playing else { return }
+        shown = true
+        opened = openNowPlaying()
+    }
+
+    private var isPlaying: Bool {
+        guard let fetcher = trackFetcher else { return false }
+        // until the phone's own queue has been read, what the fetcher holds can
+        // still be the server's
+        return fetcher.queueType == .local && fetcher.queueSource != nil
+            && !fetcher.isPaused && fetcher.currentTrack != nil
+    }
+
+    private func changed(since generation: Int) {
+        guard generation == self.generation, pending == nil else { return }
+        pending = Task { [weak self] in
+            guard !Task.isCancelled, let self else { return }
+            self.pending = nil
+            self.observe()
+        }
     }
 }

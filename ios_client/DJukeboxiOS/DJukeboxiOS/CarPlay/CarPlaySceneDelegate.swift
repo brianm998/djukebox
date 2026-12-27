@@ -19,7 +19,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     private(set) var client: Client?
     private var templates: CarPlayTemplates?
     private var configuration: CPSessionConfiguration?
-    private var mode: CarPlayMode = .parked
+    private var driving: CarPlayDriving?
 
     func templateApplicationScene(_ templateApplicationScene: CPTemplateApplicationScene,
                                   didConnect interfaceController: CPInterfaceController) {
@@ -29,19 +29,27 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         AppPlayback.shared.ensureStarted()
         let templates = CarPlayTemplates(interfaceController: interfaceController)
         self.templates = templates
+        driving = CarPlayDriving(openNowPlaying: { [weak interfaceController] in
+            guard let interfaceController else { return false }
+            let wasShown = interfaceController.topTemplate === CPNowPlayingTemplate.shared
+            interfaceController.showNowPlaying(animated: false)
+            return !wasShown
+        }, returnToTabs: { [weak interfaceController] in
+            interfaceController?.popToRootTemplate(animated: false, completion: nil)
+        })
         interfaceController.setRootTemplate(templates.root, animated: false) { [weak self, weak interfaceController] success, _ in
             guard success, let self, let interfaceController,
                   self.interfaceController === interfaceController else { return }
             CPNowPlayingTemplate.shared.add(self)
             let configuration = CPSessionConfiguration(delegate: self)
             self.configuration = configuration
-            self.mode = .parked // The tab bar is now visible.
             self.applyLimits(configuration.limitedUserInterfaces)
         }
         AppPlayback.shared.carPlayConnected { [weak self] client in
             guard let self else { return }
             self.client = client
             self.templates?.attach(trackFetcher: client.trackFetcher)
+            self.driving?.attach(trackFetcher: client.trackFetcher)
         }
     }
 
@@ -53,12 +61,14 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         client = nil
         templates?.detach()
         templates = nil
+        driving?.detach()
+        driving = nil
         self.interfaceController = nil
     }
 
     nonisolated func nowPlayingTemplateUpNextButtonTapped(_ nowPlayingTemplate: CPNowPlayingTemplate) {
         Task { @MainActor [weak self] in
-            guard let self, self.mode == .parked else { return }
+            guard let self, self.driving?.mode == .parked else { return }
             self.templates?.pushQueue()
         }
     }
@@ -73,14 +83,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         // Some vehicles always limit lists. Staying in the simple mode is fine.
         let listsLimited = limits.contains(.lists)
         CPNowPlayingTemplate.shared.isUpNextButtonEnabled = !listsLimited
-        guard let interfaceController,
-              let next = mode.transition(listsLimited: listsLimited) else { return }
-        mode = next
-        switch next {
-        case .driving:
-            interfaceController.showNowPlaying(animated: false)
-        case .parked:
-            interfaceController.popToRootTemplate(animated: false, completion: nil)
-        }
+        templates?.limitsChanged()
+        driving?.setListsLimited(listsLimited)
     }
 }
