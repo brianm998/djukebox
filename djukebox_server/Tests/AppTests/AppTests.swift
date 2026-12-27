@@ -413,6 +413,7 @@ final class AppTests: XCTestCase {
                 XCTAssertEqual(info.commit, expected.commit, contents ?? "no file")
                 XCTAssertEqual(info.date, expected.date, contents ?? "no file")
             }
+            try await app.asyncShutdown()
         }
     }
 
