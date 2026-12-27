@@ -154,7 +154,7 @@ public final class LiveActivityCoordinator: LiveActivityObserver {
 
     private func currentState() -> DJukeboxActivityContentState {
         let fetcher = attachedFetcher
-        let mode: PlaybackMode = browser?.playbackMode ?? .local
+        let mode = currentMode
         let paused: Bool
         if let fetcher {
             switch fetcher.queueType {
@@ -178,6 +178,11 @@ public final class LiveActivityCoordinator: LiveActivityObserver {
             now: Date())
     }
 
+    private var currentMode: PlaybackMode {
+        LiveActivityMapping.mode(browser: browser?.playbackMode ?? .local,
+                                 shownQueue: attachedFetcher?.queueType)
+    }
+
     private func staleDate(for state: DJukeboxActivityContentState) -> Date? {
         state.staleDate
     }
@@ -188,7 +193,7 @@ public final class LiveActivityCoordinator: LiveActivityObserver {
     private func refresh() {
         // Local mode takes the push tokens off the server (and Server mode puts
         // them back); the relay ignores repeats.
-        let local = browser?.playbackMode == .local
+        let local = currentMode == .local
         Task { await relay.modeChanged(local: local) }
         if activity == nil { adoptExistingActivity() }
         guard let activity else { return }

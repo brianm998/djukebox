@@ -1,7 +1,7 @@
 import SwiftUI
 
-// Says how far the downloads have got, and which failed, with a retry. Takes no
-// space otherwise.
+// Says how many of a moved queue's songs are here, how far the downloads have
+// got, and which failed, with a retry. Takes no space otherwise.
 public struct DownloadStatusView: View {
     private let trackFetcher: TrackFetcher
     @ObservedObject private var downloads: TrackDownloads
@@ -15,6 +15,11 @@ public struct DownloadStatusView: View {
     }
 
     public var body: some View {
+        if let songs = trackFetcher.queueTransfer.songsOnPhone {
+            Text("\(songs.here) of \(songs.total) songs on this phone")
+              .foregroundStyle(DJTheme.textSecondary)
+              .padding(.horizontal)
+        }
         if downloads.progress.isActive {
             VStack {
                 Text("Downloading \(downloads.progress.finished) of \(downloads.progress.total)")

@@ -165,7 +165,7 @@ public final class PanelWindowController: NSObject, NSWindowDelegate, Observable
         window.delegate = self
 
         let root = PanelWindowRoot(model: model, browser: browser, controller: self, makeView: makeView)
-        window.contentView = NSHostingView(rootView: root)
+        window.contentView = NSHostingView(rootView: root.motionEnabled())
 
         if frame.width < 120 || frame.height < 120 {
             window.setContentSize(NSSize(width: 900, height: 700))
