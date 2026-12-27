@@ -1227,10 +1227,10 @@ public class TrackFetcher {
 
     // The task ends with whether a track was queued.
     @discardableResult
-    public func playRandomTrack() -> Task<Bool, Never> {
+    public func playRandomTrack(fromDownloads: Bool = false) -> Task<Bool, Never> {
         Task {
             await self.perform("Couldn't play a random track") {
-                let track = try await $0.playRandomTrack()
+                let track = try await $0.playRandomTrack(fromDownloads: fromDownloads)
                 Log.d("random enqueued: \(track.Title)")
             }
         }
@@ -1238,10 +1238,10 @@ public class TrackFetcher {
 
     // The task ends with whether a track was queued.
     @discardableResult
-    public func playNewRandomTrack() -> Task<Bool, Never> {
+    public func playNewRandomTrack(fromDownloads: Bool = false) -> Task<Bool, Never> {
         Task {
             await self.perform("Couldn't play a new random track") {
-                let track = try await $0.playNewRandomTrack()
+                let track = try await $0.playNewRandomTrack(fromDownloads: fromDownloads)
                 Log.d("new random enqueued: \(track.Title)")
             }
         }
@@ -1252,7 +1252,7 @@ public class TrackFetcher {
     // lock screen's Play fills an empty queue through that.
     // The task ends with whether both steps worked.
     @discardableResult
-    public func playUntil(date: Date) -> Task<Bool, Never> {
+    public func playUntil(date: Date, fromDownloads: Bool = false) -> Task<Bool, Never> {
         Task {
             // one player for both, even if the other queue is shown meanwhile
             let player = self.audioPlayer.player
@@ -1261,7 +1261,9 @@ public class TrackFetcher {
             {
                 return false
             }
-            return await self.perform("Couldn't fill the queue") { _ = try await (player ?? $0).playUntil(date: date) }
+            return await self.perform("Couldn't fill the queue") {
+                _ = try await (player ?? $0).playUntil(date: date, fromDownloads: fromDownloads)
+            }
         }
     }
 

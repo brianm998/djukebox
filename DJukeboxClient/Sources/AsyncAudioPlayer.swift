@@ -196,15 +196,20 @@ public class AsyncAudioPlayer: AsyncAudioPlayerType {
     }
 
     public func playRandomTrack() async throws -> AudioTrack {
-        try playRandom(from: fetcher?.allTracks ?? [])
+        try await playRandomTrack(fromDownloads: false)
+    }
+
+    public func playRandomTrack(fromDownloads: Bool) async throws -> AudioTrack {
+        try playRandom(from: fetcher?.allTracks ?? [], usable: pickable(fromDownloads: fromDownloads))
     }
 
     public func playRandomTrack(forArtist artist: String) async throws -> AudioTrack {
-        try playRandom(from: fetcher?.tracks(forArtist: artist) ?? [])
+        try playRandom(from: fetcher?.tracks(forArtist: artist) ?? [], usable: isPlayable)
     }
 
-    private func playRandom(from tracks: [AudioTrack]) throws -> AudioTrack {
-        guard let track = tracks.shuffled().first(where: { isPlayable($0) }) else {
+    private func playRandom(from tracks: [AudioTrack],
+                            usable: (AudioTrack) -> Bool) throws -> AudioTrack {
+        guard let track = tracks.shuffled().first(where: usable) else {
             throw AudioPlayerError.noTrackAvailable
         }
         return queueAndStart(track)
@@ -218,15 +223,20 @@ public class AsyncAudioPlayer: AsyncAudioPlayerType {
     }
 
     public func playNewRandomTrack() async throws -> AudioTrack {
-        try playNewRandom(from: fetcher?.allTracks ?? [])
+        try await playNewRandomTrack(fromDownloads: false)
+    }
+
+    public func playNewRandomTrack(fromDownloads: Bool) async throws -> AudioTrack {
+        try playNewRandom(from: fetcher?.allTracks ?? [], usable: pickable(fromDownloads: fromDownloads))
     }
 
     // Same rule as the server's /newrand (see NewRandomPick)
-    private func playNewRandom(from tracks: [AudioTrack]) throws -> AudioTrack {
+    private func playNewRandom(from tracks: [AudioTrack],
+                               usable: (AudioTrack) -> Bool) throws -> AudioTrack {
         let lastHeard = history.lastHeard()
         guard let track = NewRandomPick.pick(from: tracks,
                                              lastHeard: { lastHeard[$0.SHA1] },
-                                             isUsable: { !isInQueue($0.SHA1) && isPlayable($0) })
+                                             isUsable: { !isInQueue($0.SHA1) && usable($0) })
         else {
             throw AudioPlayerError.noTrackAvailable
         }
@@ -248,6 +258,19 @@ public class AsyncAudioPlayer: AsyncAudioPlayerType {
         playableURL(track) != nil
     }
 
+    private func isDownloaded(_ track: AudioTrack) -> Bool {
+        playableURL(track)?.isFileURL == true
+    }
+
+    // What a pick may use. With `fromDownloads`, only downloads, even if none of
+    // them will do; with no downloads at all, anything playable.
+    private func pickable(fromDownloads: Bool) -> (AudioTrack) -> Bool {
+        if fromDownloads, fetcher?.allTracks.contains(where: isDownloaded) == true {
+            return isDownloaded
+        }
+        return isPlayable
+    }
+
     fileprivate func isInQueue(_ hash: String) -> Bool {
         if let playingTrack = player.playingTrack,
            playingTrack.SHA1 == hash
@@ -263,7 +286,7 @@ public class AsyncAudioPlayer: AsyncAudioPlayerType {
     }
 
     public func playNewRandomTrack(forArtist artist: String) async throws -> AudioTrack {
-        try playNewRandom(from: fetcher?.tracks(forArtist: artist) ?? [])
+        try playNewRandom(from: fetcher?.tracks(forArtist: artist) ?? [], usable: isPlayable)
     }
 
     public func clearPlayingQueue() async throws -> Bool {
@@ -322,12 +345,16 @@ public class AsyncAudioPlayer: AsyncAudioPlayerType {
     }
 
     public func playUntil(date: Date) async throws -> PlayingQueue {
+        try await playUntil(date: date, fromDownloads: false)
+    }
+
+    public func playUntil(date: Date, fromDownloads: Bool) async throws -> PlayingQueue {
         let now = Date()
         guard date > now else {
             return self.playingQueue
         }
 
-        fillQueue(seconds: date.timeIntervalSince(now))
+        fillQueue(seconds: date.timeIntervalSince(now), fromDownloads: fromDownloads)
         // an explicit play request, even if there was nothing to add
         if player.playingTrack != nil || !player.trackQueue.isEmpty {
             player.resume()
@@ -336,7 +363,7 @@ public class AsyncAudioPlayer: AsyncAudioPlayerType {
     }
 
     // Queues random tracks that fit in what the queue leaves of `seconds`.
-    private func fillQueue(seconds: TimeInterval) {
+    private func fillQueue(seconds: TimeInterval, fromDownloads: Bool) {
 
         var queuedDuration: TimeInterval = 0
         if let playingTrack = player.playingTrack {
@@ -353,6 +380,7 @@ public class AsyncAudioPlayer: AsyncAudioPlayerType {
         var timeToFill = seconds - queuedDuration
         guard timeToFill > 0 else { return }
 
+        let usable = pickable(fromDownloads: fromDownloads)
         let candidates = (fetcher?.allTracks ?? []).shuffled()
         for track in candidates {
             guard timeToFill > 0 else { break }
@@ -360,7 +388,7 @@ public class AsyncAudioPlayer: AsyncAudioPlayerType {
                duration > 0,
                duration <= timeToFill,
                !isInQueue(track.SHA1),
-               isPlayable(track)
+               usable(track)
             {
                 player.play(sha1Hash: track.SHA1)
                 timeToFill -= duration

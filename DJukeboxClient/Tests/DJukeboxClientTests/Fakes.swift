@@ -13,7 +13,7 @@ func makeTrack(_ hash: String, duration: String? = "0:01:00") -> AudioTrack {
 struct OfflineServer: ServerType {
     var authHeaderValue: String { "local" }
     var url = ""   // set for stream URLs that resolve
-    var hasServer: Bool { false }
+    var hasServer = false
 
     func listTracks() async throws -> [AudioTrack] { throw ServerConnectionError.notConnected }
     func listHistory() async throws -> PlayingHistory { throw ServerConnectionError.notConnected }

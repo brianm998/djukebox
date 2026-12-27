@@ -6,10 +6,10 @@ import Testing
 private final class RecordingFetcher: TrackFetcher {
     var calls: [String] = []
     var deadlines: [Date] = []
-    override func playRandomTrack() -> Task<Bool, Never> { calls.append("random"); return Task { true } }
-    override func playNewRandomTrack() -> Task<Bool, Never> { calls.append("new"); return Task { true } }
+    override func playRandomTrack(fromDownloads: Bool) -> Task<Bool, Never> { calls.append("random"); return Task { true } }
+    override func playNewRandomTrack(fromDownloads: Bool) -> Task<Bool, Never> { calls.append("new"); return Task { true } }
     override func shuffleQueue() { calls.append("shuffle") }
-    override func playUntil(date: Date) -> Task<Bool, Never> { deadlines.append(date); return Task { true } }
+    override func playUntil(date: Date, fromDownloads: Bool) -> Task<Bool, Never> { deadlines.append(date); return Task { true } }
     override func clearPlayingQueue() { calls.append("clear") }
 }
 
@@ -267,6 +267,86 @@ struct CarPlayContentModelTests {
         }
         #expect(!rig.queue.playForever)
         #expect(rig.playing == "a")
+    }
+
+    // A server in reach, so every track can be played; `downloaded` ones have
+    // files. The player is a fake, so nothing is loaded or heard.
+    private func onlineRig(downloaded: [String])
+        -> (model: CarPlayContentModel, fetcher: TrackFetcher, player: FakeAudioPlayer, queue: AsyncAudioPlayer)
+    {
+        let fetcher = TrackFetcher(withServer: OfflineServer(url: "http://jukebox.invalid", hasServer: true))
+        let tracks = ["a", "b", "c", "d"].map { makeTrack($0) }
+        fetcher.allTracks = tracks
+        fetcher.trackMap = Dictionary(uniqueKeysWithValues: tracks.map { ($0.SHA1, $0) })
+        fetcher.catalog.update(trackMap: fetcher.trackMap)
+        fetcher.catalog.setLocalTracks(FakeLocalTracks(Dictionary(uniqueKeysWithValues: downloaded.map {
+            ($0, URL(fileURLWithPath: "/tmp/\($0).mp3"))
+        })))
+        fetcher.cachedTrackSHA1s = Set(downloaded)
+        let player = FakeAudioPlayer()
+        player.retainedFetcher = fetcher
+        let history = HistoryFetcher(withServer: OfflineServer(), trackFetcher: fetcher)
+        let queue = AsyncAudioPlayer(player: player, fetcher: fetcher, history: history)
+        fetcher.add(queueType: .local, withPlayer: queue)
+        fetcher.queueType = .local
+        fetcher.audioPlayer.player = queue
+        return (CarPlayContentModel(trackFetcher: fetcher), fetcher, player, queue)
+    }
+
+    private var pickActions: [CarPlayAction] {
+        [.playRandom, .playNewRandom, .playFor(1800), .playUntil(Date(timeIntervalSinceNow: 1800))]
+    }
+
+    @Test func carPlayPicksOnlyDownloads() async {
+        for action in pickActions {
+            // random: repeat, so a stream can't be missed by luck
+            for _ in 0..<20 {
+                let rig = onlineRig(downloaded: ["b"])
+                #expect(await rig.model.perform(action), "\(action)")
+                #expect(rig.player.trackQueue == ["b"], "\(action)")
+            }
+        }
+    }
+
+    @Test func withNothingDownloadedCarPlayPicksStreams() async {
+        for action in pickActions {
+            let rig = onlineRig(downloaded: [])
+            #expect(await rig.model.perform(action), "\(action)")
+            #expect(!rig.player.trackQueue.isEmpty, "\(action)")
+        }
+    }
+
+    @Test func withEveryDownloadQueuedCarPlayQueuesNoStream() async {
+        let rig = onlineRig(downloaded: ["a", "b"])
+        rig.player.trackQueue = ["a", "b"]
+        for action in pickActions {
+            rig.fetcher.dismissError()
+            let picksOne = action == .playRandom || action == .playNewRandom
+            let succeeded = await rig.model.perform(action)
+            // a random pick may repeat a queued download, as before
+            if action != .playRandom {
+                #expect(succeeded == !picksOne, "\(action)")
+                #expect((rig.fetcher.userError != nil) == picksOne, "\(action)")
+            }
+            #expect(Set(rig.player.trackQueue) == ["a", "b"], "\(action)")
+        }
+    }
+
+    @Test func thePhonesPicksCanStillBeStreams() async {
+        let rig = onlineRig(downloaded: ["a", "b"])
+        rig.player.trackQueue = ["a", "b"]
+        #expect(await rig.fetcher.playNewRandomTrack().value)
+        #expect(rig.player.trackQueue.count == 3)
+        #expect(await rig.fetcher.playUntil(date: Date(timeIntervalSinceNow: 1800)).value)
+        #expect(Set(rig.player.trackQueue) == ["a", "b", "c", "d"])
+
+        var randomPicks = Set<String>()
+        for _ in 0..<100 {
+            rig.player.trackQueue = []
+            #expect(await rig.fetcher.playRandomTrack().value)
+            randomPicks.formUnion(rig.player.trackQueue)
+        }
+        #expect(!randomPicks.isDisjoint(with: ["c", "d"]))
     }
 
     @Test func emptyCacheShowsNoDownloads() {
