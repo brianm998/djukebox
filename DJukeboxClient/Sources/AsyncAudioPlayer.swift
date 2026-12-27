@@ -28,6 +28,46 @@ public class AsyncAudioPlayer: AsyncAudioPlayerType {
         self.player = player
         self.fetcher = fetcher
         self.history = history
+        (player as? AVDoghouseAudioPlayer)?.pickSong = { [weak self] bad in
+            self?.pickPlayForever(excluding: bad)
+        }
+    }
+
+    // Play Forever: when the on-device queue runs out, play another song.
+    private var isPlayForever = false
+    public var playForever: Bool {
+        get { isPlayForever }
+        set {
+            let wasOn = isPlayForever
+            isPlayForever = newValue
+            playForeverStore?.save(newValue)
+            if newValue, !wasOn, (player as? AVDoghouseAudioPlayer)?.hasNothingLoaded == true {
+                player.resume()
+            }
+        }
+    }
+
+    // Keeps the setting across launches. Reading it starts nothing.
+    var playForeverStore: PlayForeverStore? {
+        didSet {
+            if let playForeverStore { isPlayForever = playForeverStore.isOn }
+        }
+    }
+
+    // A downloaded track if there is one to pick; else, unless offline, a stream.
+    private func pickPlayForever(excluding bad: Set<String>) -> String? {
+        guard playForever, let fetcher else { return nil }
+        let lastHeard = history.lastHeard()
+        func pick(_ isUsableURL: (URL) -> Bool) -> String? {
+            NewRandomPick.pick(from: fetcher.allTracks,
+                               lastHeard: { lastHeard[$0.SHA1] },
+                               isUsable: {
+                                   !bad.contains($0.SHA1) && !isInQueue($0.SHA1)
+                                       && playableURL($0).map(isUsableURL) == true
+                               })?.SHA1
+        }
+        if let downloaded = pick({ $0.isFileURL }) { return downloaded }
+        return fetcher.useLocalContentOnly ? nil : pick({ _ in true })
     }
 
     public var isPaused: Bool { return player.isPaused }
@@ -176,15 +216,19 @@ public class AsyncAudioPlayer: AsyncAudioPlayerType {
         return track
     }
 
-    // Whether the catalog can resolve this track to a URL. Offline, a catalog row
-    // can outlive its file (reconcile drops evicted/junk downloads in the
-    // background), and queueing such a hash leaves nothing to play when it comes
-    // up. Checked per candidate, not over the whole library: a local lookup
+    // The URL the catalog can resolve this track to, if it can be played. Offline,
+    // a catalog row can outlive its file (reconcile drops evicted/junk downloads
+    // in the background), and queueing such a hash leaves nothing to play when it
+    // comes up. Checked per candidate, not over the whole library: a local lookup
     // sniffs the file's first bytes.
-    fileprivate func isPlayable(_ track: AudioTrack) -> Bool {
-        guard let fetcher, let (_, url) = fetcher.catalog.track(forHash: track.SHA1) else { return false }
+    private func playableURL(_ track: AudioTrack) -> URL? {
+        guard let fetcher, let (_, url) = fetcher.catalog.track(forHash: track.SHA1) else { return nil }
         // A paired client's catalog can fall back to a stream even in offline mode.
-        return !fetcher.useLocalContentOnly || url.isFileURL
+        return !fetcher.useLocalContentOnly || url.isFileURL ? url : nil
+    }
+
+    fileprivate func isPlayable(_ track: AudioTrack) -> Bool {
+        playableURL(track) != nil
     }
 
     fileprivate func isInQueue(_ hash: String) -> Bool {

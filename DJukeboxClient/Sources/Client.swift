@@ -248,10 +248,11 @@ public class Client {
                                            serverIsReachable: {
                                                (try? await server.serverVersion()) != nil
                                            })
-        trackFetcher.add(queueType: .local,
-                         withPlayer: AsyncAudioPlayer(player: player,
-                                                      fetcher: trackFetcher,
-                                                      history: historyFetcher))
+        let localQueue = AsyncAudioPlayer(player: player,
+                                          fetcher: trackFetcher,
+                                          history: historyFetcher)
+        localQueue.playForeverStore = PlayForeverStore(defaults: environment.defaults)
+        trackFetcher.add(queueType: .local, withPlayer: localQueue)
         /*
          an audio player that subclasses the ServerConnection to use apis to manage a server queue
          */
