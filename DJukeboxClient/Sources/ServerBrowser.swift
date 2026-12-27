@@ -393,6 +393,11 @@ public class ServerBrowser: ObservableObject {
         return .cancelled
     }
 
+    // Talk to the located server without replacing the playing client.
+    func transferServer(at endpoint: ServerEndpoint) -> ServerConnection {
+        ServerConnection(toUrl: endpoint.url, withToken: endpoint.token, session: serverSession)
+    }
+
     // Use a server locateServer() found, showing `queue` whatever the Play Local
     // choice was before. A client already on that server is kept.
     public func connect(to endpoint: ServerEndpoint, showing queue: PlayingQueueType) {
