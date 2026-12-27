@@ -44,6 +44,98 @@ struct AsyncAudioPlayerTests {
         withExtendedLifetime(fetcher) {}
     }
 
+    @Test func randomAndTimedPlaybackStartAPausedPlayer() async throws {
+        let requests: [@MainActor (AsyncAudioPlayer, String) async throws -> Void] = [
+            { player, _ in _ = try await player.playRandomTrack() },
+            { player, artist in _ = try await player.playRandomTrack(forArtist: artist) },
+            { player, _ in _ = try await player.playNewRandomTrack() },
+            { player, artist in _ = try await player.playNewRandomTrack(forArtist: artist) },
+            { player, _ in
+                let queue = try await player.playUntil(date: Date(timeIntervalSinceNow: 1000))
+                #expect(!queue.isPaused)
+            },
+        ]
+        for request in requests {
+            let track = makeTrack("a")
+            let (player, fake, fetcher) = makePlayer(tracks: [track])
+            fake.isPaused = true
+
+            try await request(player, track.Artist)
+
+            #expect(fake.trackQueue == ["a"])
+            #expect(!fake.isPaused)
+            withExtendedLifetime(fetcher) {}
+        }
+    }
+
+    // "a" is playing and "b" queued, a minute each
+    @Test(arguments: [30.0, 125.0])   // long enough already; nothing fits the gap
+    func playUntilWithNothingToAddStillStartsTheQueue(seconds: TimeInterval) async throws {
+        let tracks = ["a", "b", "c"].map { makeTrack($0) }
+        let (player, fake, fetcher) = makePlayer(tracks: tracks)
+        fake.playingTrack = tracks[0]
+        fake.trackQueue = ["b"]
+        fake.isPaused = true
+
+        let queue = try await player.playUntil(date: Date(timeIntervalSinceNow: seconds))
+
+        #expect(fake.trackQueue == ["b"])
+        #expect(!fake.isPaused)
+        #expect(!queue.isPaused)
+        withExtendedLifetime(fetcher) {}
+    }
+
+    @Test func playUntilThePastLeavesAPausedPlayerPaused() async throws {
+        let (player, fake, fetcher) = makePlayer(tracks: [makeTrack("a")])
+        fake.trackQueue = ["a"]
+        fake.isPaused = true
+
+        let queue = try await player.playUntil(date: Date(timeIntervalSinceNow: -60))
+
+        #expect(fake.trackQueue == ["a"])
+        #expect(fake.isPaused)
+        #expect(queue.isPaused)
+        withExtendedLifetime(fetcher) {}
+    }
+
+    @Test func nothingToPickLeavesAPausedPlayerPaused() async throws {
+        let track = makeTrack("a")
+        let (player, fake, fetcher) = makePlayer(tracks: [track], unplayable: ["a"])
+        fake.isPaused = true
+
+        await #expect(throws: AudioPlayerError.noTrackAvailable) {
+            _ = try await player.playRandomTrack()
+        }
+        await #expect(throws: AudioPlayerError.noTrackAvailable) {
+            _ = try await player.playRandomTrack(forArtist: track.Artist)
+        }
+        await #expect(throws: AudioPlayerError.noTrackAvailable) {
+            _ = try await player.playNewRandomTrack()
+        }
+        await #expect(throws: AudioPlayerError.noTrackAvailable) {
+            _ = try await player.playNewRandomTrack(forArtist: track.Artist)
+        }
+        _ = try await player.playUntil(date: Date(timeIntervalSinceNow: 600))
+
+        #expect(fake.trackQueue.isEmpty)
+        #expect(fake.isPaused)
+        withExtendedLifetime(fetcher) {}
+    }
+
+    @Test func randomPlaybackWhilePlayingAddsToTheQueue() async throws {
+        let tracks = ["a", "b"].map { makeTrack($0) }
+        let (player, fake, fetcher) = makePlayer(tracks: tracks, unplayable: ["a"])
+        fake.playingTrack = tracks[0]
+
+        _ = try await player.playRandomTrack()
+        _ = try await player.playUntil(date: Date(timeIntervalSinceNow: 30))
+
+        #expect(fake.playingTrack?.SHA1 == "a")
+        #expect(fake.trackQueue == ["b"])
+        #expect(!fake.isPaused)
+        withExtendedLifetime(fetcher) {}
+    }
+
     @Test func playingQueueIsPlayingTrackThenKnownQueuedTracks() async throws {
         let tracks = [makeTrack("a"), makeTrack("b"), makeTrack("c")]
         let (player, fake, fetcher) = makePlayer(tracks: tracks)
