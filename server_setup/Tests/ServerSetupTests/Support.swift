@@ -30,9 +30,39 @@ struct Sandbox {
         return url
     }
 
+    /// The app's Contents/Resources/server, for the stand-ins.
+    var payload: URL { root.appendingPathComponent("server", isDirectory: true) }
+
+    private func write(_ text: String, to url: URL) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: url)
+    }
+
+    /// The build of the app's server, or of the installed one.
+    func writeBuildInfo(_ info: String, installed: Bool) throws {
+        let directory = installed ? locations.installDirectory : payload
+        try write(info, to: directory.appendingPathComponent("bin/build-info.json"))
+    }
+
+    /// Stands in for the uninstaller beside the installer.
+    func uninstaller(says: String = "", status: Int32 = 0) throws {
+        try write("""
+            printf 'ran\\n' >> "$(dirname "$0")/../../uninstalls"
+            cat <<'SAYS'
+            \(says)
+            SAYS
+            exit \(status)
+            """, to: payload.appendingPathComponent("scripts/uninstall_launch_agent.sh"))
+    }
+
+    var uninstallerRan: Bool {
+        FileManager.default.fileExists(atPath: root.appendingPathComponent("uninstalls").path)
+    }
+
     /// Prints `says`, then exits with `status`.
     func installer(says: String = "", status: Int32 = 0, then extra: String = "") throws -> Installer {
-        let script = root.appendingPathComponent("stand in.sh")
+        let script = payload.appendingPathComponent("scripts/stand in.sh")
         let text = """
         printf '%s\\0' "$@" > "\(root.path.replacingOccurrences(of: "\"", with: "\\\""))/arguments"
         cat <<'SAYS' >&2
@@ -41,7 +71,7 @@ struct Sandbox {
         \(extra)
         exit \(status)
         """
-        try Data(text.utf8).write(to: script)
+        try write(text, to: script)
         return Installer(script: script)
     }
 
@@ -65,8 +95,11 @@ struct Sandbox {
     }
 
     @MainActor
-    func model(installer: Installer, answers: Bool = true) -> SetupModel {
+    func model(installer: Installer, answers: Bool = true,
+               running: ServerVersion? = nil) -> SetupModel
+    {
         SetupModel(locations: locations, installer: installer,
-                   serverAnswers: { _ in answers }, programName: { _ in nil })
+                   serverAnswers: { _ in answers }, programName: { _ in nil },
+                   runningVersion: { _ in running })
     }
 }

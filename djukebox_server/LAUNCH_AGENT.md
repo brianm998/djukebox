@@ -28,8 +28,8 @@ switch or `swift build` in a checkout does not change what the agent runs.
 
 "DJukebox Server Setup" (`server_setup/`, in each release's
 `DJukebox-Server-<version>.dmg`; `./release_darwin.sh --server` builds it) asks for the music folder and who may
-connect, then runs the installer below from its own copy of the server. Run it
-again to update an installed server or change those two settings.
+connect, then runs the installer below from its own copy of the server. Open it
+again to update an installed server, change those two settings or uninstall it.
 
 ### From a release tarball
 
@@ -136,8 +136,9 @@ djukebox_server/scripts/uninstall_launch_agent.sh
 ```
 
 This boots out the agent and removes the plist and the installed `bin`
-directory. The database and logs are kept. Afterwards `run_wifi_server.sh`
-works as before.
+directory. The database and logs are kept, and the script prints where the
+database is. Afterwards `run_wifi_server.sh` works as before. The Server Setup
+app does the same from its first page.
 
 ## Live Activity push (APNs)
 

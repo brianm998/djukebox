@@ -112,6 +112,86 @@ final class CatalogIndex {
     }
 }
 
+// A queued song by what it is, not where it is: the queue can advance while an
+// edit is on its way.
+struct QueueTarget {
+    let hash: String
+    let occurrence: Int   // which copy of the song, from the front
+    let copies: Int       // how many there were
+
+    init(at index: Int, in tracks: [AudioTrack]) {
+        let hash = tracks[index].SHA1
+        self.hash = hash
+        occurrence = tracks[..<index].count { $0.SHA1 == hash }
+        copies = tracks.count { $0.SHA1 == hash }
+    }
+
+    // Songs leave from the front, so missing copies are the first ones. Nil if
+    // this one is gone.
+    func index(in tracks: [AudioTrack]) -> Int? {
+        let found = tracks.indices.filter { tracks[$0].SHA1 == hash }
+        let adjusted = occurrence - max(0, copies - found.count)
+        return found.indices.contains(adjusted) ? found[adjusted] : nil
+    }
+}
+
+// A drag or a delete that the player hasn't answered yet.
+struct QueueEdit {
+    enum Change {
+        case remove
+        // the neighbours at the drop point, and its index if both have gone
+        case move(before: QueueTarget?, after: QueueTarget?, index: Int)
+    }
+
+    let target: QueueTarget
+    let change: Change
+
+    static func removal(at index: Int, in tracks: [AudioTrack]) -> QueueEdit {
+        QueueEdit(target: QueueTarget(at: index, in: tracks), change: .remove)
+    }
+
+    // `destination` is an index in `tracks` with the moved row still there.
+    static func move(from: Int, to destination: Int, in tracks: [AudioTrack]) -> QueueEdit {
+        var others = tracks
+        others.remove(at: from)
+        let index = destination > from ? destination - 1 : destination
+        return QueueEdit(target: QueueTarget(at: from, in: tracks),
+                         change: .move(before: index < others.count ? QueueTarget(at: index, in: others) : nil,
+                                       after: index > 0 ? QueueTarget(at: index - 1, in: others) : nil,
+                                       index: index))
+    }
+
+    // Where the moved row goes, once it has been taken out of `others`.
+    private static func insertion(before: QueueTarget?, after: QueueTarget?, index: Int,
+                                  in others: [AudioTrack]) -> Int {
+        if let next = before?.index(in: others) { return next }
+        if let previous = after?.index(in: others) { return previous + 1 }
+        return before == nil ? others.count : min(index, others.count)
+    }
+
+    // The move to ask of a player whose pending tracks are `tracks`.
+    func indexes(in tracks: [AudioTrack]) -> (from: Int, to: Int)? {
+        guard let from = target.index(in: tracks) else { return nil }
+        guard case let .move(before, after, index) = change else { return (from, from) }
+        var others = tracks
+        others.remove(at: from)
+        return (from, Self.insertion(before: before, after: after, index: index, in: others))
+    }
+
+    // `tracks` as they will be. They may already include this edit.
+    func applied(to tracks: [AudioTrack]) -> [AudioTrack] {
+        // a copy fewer: don't take another one for it
+        if case .remove = change, tracks.count(where: { $0.SHA1 == target.hash }) < target.copies {
+            return tracks
+        }
+        guard let (from, to) = indexes(in: tracks) else { return tracks }
+        var result = tracks
+        let track = result.remove(at: from)
+        if case .move = change { result.insert(track, at: to) }
+        return result
+    }
+}
+
 // this is a view model used to update SwiftUI. It is @Observable, so a view is
 // redrawn only when a value it read changes; bookkeeping no view reads is
 // @ObservationIgnored.
@@ -470,8 +550,9 @@ public class TrackFetcher {
         }
     }
 
-    // The queue list and the playback controls observe this. Wait for the first actual queue,
-    // including an empty or unchanged one, before establishing its identity.
+    // The queue list, the progress bar and the playback controls observe this. Wait for
+    // the first actual queue, including an empty or unchanged one, before establishing
+    // its identity.
     public private(set) var queueSource: UUID?
 
     func streamConnected() {
@@ -714,6 +795,7 @@ public class TrackFetcher {
                 // the other queue's setting, and any read of it still to come
                 ownPlayForever = nil
                 queueReadShown = queueReadsStarted
+                queueEdits = []   // still sent, to the queue they were made on
             }
             self.updatePlayingQueue(to: player)
             if self.queueType != queue { self.queueType = queue }
@@ -864,17 +946,120 @@ public class TrackFetcher {
         loadTask = nil
     }
 
-    func removeItemFromPlayingQueue(at index: Int) {
-        guard index >= 0 else { return }
-        guard index < pendingTracks.count else { return }
+    // MARK: - editing the queue
 
-        let hash = pendingTracks[index].SHA1
-        Task {
-            await self.perform("Couldn't remove the track") {
-                _ = try await $0.stopPlayingTrack(withHash: hash, atIndex: index)
-            }
+    // `shown` is the list the user was looking at; the queue may have advanced
+    // since. The list changes at once, and the command follows.
+    @discardableResult
+    func movePendingTrack(from offsets: IndexSet, to destination: Int,
+                          shown: [AudioTrack]? = nil) -> Task<Void, Never>? {
+        let shown = shown ?? pendingTracks
+        guard let start = offsets.min(), start >= 0, start < shown.count,
+              destination >= 0, destination <= shown.count
+        else {
+            Log.w("ignoring stale move of \(Array(offsets)) to \(destination) with \(shown.count) pending tracks")
+            return nil
+        }
+        guard destination != start, destination != start + 1 else { return nil }
+        // the same move, on the list as it is now
+        let intended = QueueEdit.move(from: start, to: destination, in: shown)
+        guard let (from, to) = intended.indexes(in: pendingTracks), from != to else { return nil }
+        return edit(.move(from: from, to: to > from ? to + 1 : to, in: pendingTracks))
+    }
+
+    @discardableResult
+    func removePendingTracks(at offsets: IndexSet, shown: [AudioTrack]? = nil) -> Task<Void, Never>? {
+        let shown = shown ?? pendingTracks
+        // found before any is removed; highest first, so the others stay put
+        let indexes = offsets.filter { $0 >= 0 && $0 < shown.count }
+            .compactMap { QueueTarget(at: $0, in: shown).index(in: pendingTracks) }
+        var last: Task<Void, Never>?
+        for index in indexes.sorted(by: >) {
+            last = edit(.removal(at: index, in: pendingTracks))
+        }
+        return last
+    }
+
+    private func edit(_ edit: QueueEdit) -> Task<Void, Never>? {
+        let what: String
+        if case .remove = edit.change {
+            what = "Couldn't remove the track"
+        } else {
+            what = "Couldn't move the track"
+        }
+        guard let player = audioPlayer.player else {
+            report("\(what): there is no player")
+            return nil
+        }
+        if queueEdits.isEmpty { confirmedPending = pendingTracks }
+        lastEditID += 1
+        let id = lastEditID
+        let queue = queueType
+        queueEdits.append((id, edit))
+        pendingTracks = edit.applied(to: pendingTracks)
+        // one at a time, so each is placed in what the ones before it left
+        return editChain.add { [weak self] in
+            await self?.send(edit, id: id, to: player, of: queue, what: what)
         }
     }
+
+    private func send(_ edit: QueueEdit, id: Int, to player: AsyncAudioPlayerType,
+                      of queue: PlayingQueueType, what: String) async {
+        var succeeded = false
+        var refused = false
+        do {
+            let pending = Array(try await player.listPlayingQueue().tracks.dropFirst())
+            // nothing to send if the song has started, or already is where it goes
+            if let (from, to) = edit.indexes(in: pending) {
+                let hash = edit.target.hash
+                if case .remove = edit.change {
+                    refused = try await !player.stopPlayingTrack(withHash: hash, atIndex: from)
+                } else if from != to {
+                    _ = try await player.movePlayingTrack(withHash: hash, fromIndex: from, toIndex: to)
+                }
+            }
+            succeeded = true
+        } catch {
+            report(what, error)
+        }
+
+        // Read back what the player now has. Reads begun before this are stale.
+        queueReadsStarted += 1
+        let read = queueReadsStarted
+        var answer: PlayingQueue?
+        do {
+            answer = try await player.listPlayingQueue()
+        } catch {
+            Log.w("could not list playing queue: \(error)")
+        }
+        // "false" is also how a track that has already gone is answered
+        if refused, let answer,
+           answer.tracks.dropFirst().count(where: { $0.SHA1 == edit.target.hash }) >= edit.target.copies
+        {
+            report(what)
+        }
+        // nothing left to do if the other queue is shown now
+        guard let index = queueEdits.firstIndex(where: { $0.id == id }), queue == queueType else { return }
+        queueEdits.remove(at: index)
+        if let answer, read > queueReadShown {
+            queueReadShown = read
+            update(playingQueue: answer)
+        } else {
+            if succeeded, !refused { confirmedPending = edit.applied(to: confirmedPending) }
+            pendingTracks = edited(confirmedPending)
+        }
+    }
+
+    // the player's pending tracks with the unanswered edits made to them
+    private func edited(_ tracks: [AudioTrack]) -> [AudioTrack] {
+        queueEdits.reduce(tracks) { $1.edit.applied(to: $0) }
+    }
+
+    @ObservationIgnored private var queueEdits: [(id: Int, edit: QueueEdit)] = []
+    @ObservationIgnored private var lastEditID = 0
+    // what the player last said is pending; kept only while there are edits
+    @ObservationIgnored private var confirmedPending: [AudioTrack] = []
+    @ObservationIgnored private let editChain = SerialTaskChain()
 
     // The old song can stay on screen until the new queue arrives. Change
     // identity with that first snapshot, even if it repeats the same song.
@@ -899,7 +1084,9 @@ public class TrackFetcher {
         if !Self.sameContent(self.currentTrack.map { [$0] } ?? [], current.map { [$0] } ?? []) {
             self.currentTrack = current
         }
-        let pending = Array(playingQueue.tracks.dropFirst())
+        // a queue from before an edit must not undo it on screen
+        confirmedPending = Array(playingQueue.tracks.dropFirst())
+        let pending = edited(confirmedPending)
         if !Self.sameContent(self.pendingTracks, pending) { self.pendingTracks = pending }
         // keep the volume-button label in sync with whatever is now playing
         let gainSha1 = self.currentTrack?.SHA1
