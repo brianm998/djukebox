@@ -112,6 +112,10 @@ public struct MasterVolume: Codable {
 public struct ServerVersionInfo: Decodable, Sendable, Equatable {
     public let name: String
     public let version: String
+    // which build of the server; nil from one that doesn't say
+    public let build: String?
+    public let commit: String?
+    public let date: String?
 }
 
 // @unchecked Sendable: stored state is immutable (all `let`); networking is

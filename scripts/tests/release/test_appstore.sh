@@ -53,6 +53,8 @@ Dir.mktmpdir do |dir|
     check(archive.include?("generic/platform=macOS") && archive[archive.index("-scheme") + 1] == "DJukebox" &&
           (%w[MARKETING_VERSION=9.8.7 CURRENT_PROJECT_VERSION=42 CODE_SIGN_STYLE=Automatic] - archive).empty?,
           "archive must target the Mac scheme with the supplied version, build and automatic signing")
+    check(%w[DJUKEBOX_COMMIT= DJUKEBOX_COMMIT_DATE=].all? { |key| archive.any? { |a| a.start_with?(key) } },
+          "archive must stamp the commit and its date")
     check(calls.all? { |call| (%w[-allowProvisioningUpdates -authenticationKeyPath -authenticationKeyID -authenticationKeyIssuerID] - call).empty? },
           "archive and export must use API key provisioning")
     check(export.include?(File.join(dist, "DJukeboxMac-AppStore-9.8.7.xcarchive")), "unexpected archive path")
