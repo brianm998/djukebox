@@ -1224,7 +1224,9 @@ public class TrackFetcher {
         }
     }
 
-    public func playRandomTrack() {
+    // The task ends with whether a track was queued.
+    @discardableResult
+    public func playRandomTrack() -> Task<Bool, Never> {
         Task {
             await self.perform("Couldn't play a random track") {
                 let track = try await $0.playRandomTrack()
@@ -1233,7 +1235,9 @@ public class TrackFetcher {
         }
     }
 
-    public func playNewRandomTrack() {
+    // The task ends with whether a track was queued.
+    @discardableResult
+    public func playNewRandomTrack() -> Task<Bool, Never> {
         Task {
             await self.perform("Couldn't play a new random track") {
                 let track = try await $0.playNewRandomTrack()
@@ -1245,16 +1249,18 @@ public class TrackFetcher {
     // Fill the queue up to `date`. A stopping time was asked for, so Play Forever
     // is switched off first. The players' own playUntil leaves it alone: the
     // lock screen's Play fills an empty queue through that.
-    public func playUntil(date: Date) {
+    // The task ends with whether both steps worked.
+    @discardableResult
+    public func playUntil(date: Date) -> Task<Bool, Never> {
         Task {
             // one player for both, even if the other queue is shown meanwhile
             let player = self.audioPlayer.player
             if date > Date(), self.playForever == true,
                await !self.setPlayForever(false)
             {
-                return
+                return false
             }
-            await self.perform("Couldn't fill the queue") { _ = try await (player ?? $0).playUntil(date: date) }
+            return await self.perform("Couldn't fill the queue") { _ = try await (player ?? $0).playUntil(date: date) }
         }
     }
 

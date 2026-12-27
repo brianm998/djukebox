@@ -35,6 +35,24 @@ public enum CarPlayPushPlan: Equatable, Sendable {
     }
 }
 
+// How to get Now Playing on screen. CarPlay won't take a template that is
+// already in the stack a second time.
+public enum CarPlayNowPlayingPlan: Equatable, Sendable {
+    case stay, popTo, push
+
+    public static func plan(isOnTop: Bool, isInStack: Bool) -> Self {
+        isOnTop ? .stay : isInStack ? .popTo : .push
+    }
+}
+
+// What came of an action, and what the adapter should do about it.
+public struct CarPlayOutcome: Equatable, Sendable {
+    // false if nothing was done
+    public let succeeded: Bool
+    // music was started, and pause and skip are on the Now Playing screen
+    public let showNowPlaying: Bool
+}
+
 public enum CarPlayDestination: Equatable, Sendable {
     case actions, playFor, playUntil
     case letters                                  // letter index of artists
@@ -302,6 +320,43 @@ public final class CarPlayContentModel {
     // Performs a non-navigation action. Returns false if nothing was done.
     @discardableResult
     public func perform(_ action: CarPlayAction, now: Date = Date()) async -> Bool {
+        await outcome(of: action, now: now).succeeded
+    }
+
+    // Performs the action, and says whether to show Now Playing: when it
+    // started music from silence, or replaced what was playing.
+    public func outcome(of action: CarPlayAction, now: Date = Date()) async -> CarPlayOutcome {
+        let startsMusic: Bool
+        switch action {
+        case .playTrack, .playAlbum, .queueAlbum, .playRandom, .playNewRandom,
+             .playFor, .playUntil, .play:
+            startsMusic = true
+        case .shuffle, .setPlayForever, .pause, .requestClearQueue, .confirmedClearQueue,
+             .open, .none:
+            startsMusic = false
+        }
+        // the player is asked: what is on screen can lag behind it
+        let player = trackFetcher?.audioPlayer.player
+        let wasPlaying = startsMusic ? await isPlaying(player) : false
+        let succeeded = await run(action, now: now)
+        var show = false
+        if startsMusic && succeeded {
+            if case .playAlbum = action {
+                show = true
+            } else if !wasPlaying {
+                show = await isPlaying(player)
+            }
+        }
+        return CarPlayOutcome(succeeded: succeeded, showNowPlaying: show)
+    }
+
+    // playing, or loading what it is about to play
+    private func isPlaying(_ player: AsyncAudioPlayerType?) async -> Bool {
+        guard let queue = try? await player?.listPlayingQueue() else { return false }
+        return !queue.isPaused && !queue.tracks.isEmpty
+    }
+
+    private func run(_ action: CarPlayAction, now: Date) async -> Bool {
         guard let fetcher = trackFetcher, let player = fetcher.audioPlayer.player else { return false }
         do {
             switch action {
@@ -318,22 +373,22 @@ public final class CarPlayContentModel {
                 _ = try await player.playTracks(tracks)
             case .playRandom:
                 guard canPickTracks(fetcher) else { return nothingToPlay(fetcher) }
-                fetcher.playRandomTrack()
+                return await fetcher.playRandomTrack().value
             case .playNewRandom:
                 guard canPickTracks(fetcher) else { return nothingToPlay(fetcher) }
-                fetcher.playNewRandomTrack()
+                return await fetcher.playNewRandomTrack().value
             case .shuffle:
                 fetcher.shuffleQueue()
             case .playFor(let duration):
                 guard canPickTracks(fetcher) else { return nothingToPlay(fetcher) }
-                fetcher.playUntil(date: now.addingTimeInterval(duration))
+                return await fetcher.playUntil(date: now.addingTimeInterval(duration)).value
             case .playUntil(let date):
                 guard canPickTracks(fetcher) else { return nothingToPlay(fetcher) }
                 guard date > now else {
                     fetcher.report("That time has already passed")
                     return false
                 }
-                fetcher.playUntil(date: date)
+                return await fetcher.playUntil(date: date).value
             case .setPlayForever(let enabled):
                 return await fetcher.setPlayForever(enabled)
             case .play:
