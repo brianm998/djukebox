@@ -77,6 +77,94 @@ public enum ServerConnectionError: Error {
     case badStatus(Int, reason: String? = nil)
 }
 
+// Why a queue transfer request was refused; the server's queue is unchanged.
+public enum QueueTransferError: Error, Equatable {
+    case serverTooOld        // 404: it has no such request
+    case queueChanged        // 409
+    case unreadableTrack     // 422: no track it knows, or can open
+    case unsupported         // 501
+    case outputUnavailable   // 503
+
+    init?(status: Int) {
+        switch status {
+        case 404: self = .serverTooOld
+        case 409: self = .queueChanged
+        case 422: self = .unreadableTrack
+        case 501: self = .unsupported
+        case 503: self = .outputUnavailable
+        default: return nil
+        }
+    }
+}
+
+// These mirror the server's QueueTakeResponse and QueueReplaceResponse.
+public struct TakenQueue: Decodable, Sendable {
+    public let isPaused: Bool
+    public let position: TimeInterval   // in the first track
+    public let tracks: [AudioTrack]     // the current one first
+}
+
+public struct ReplacedQueue: Decodable, Sendable {
+    public let queue: PlayingQueue
+    public let dropped: [String]        // hashes the server does not know
+}
+
+// Moving the playing queue between the server and this device. Taking and
+// replacing are safe to repeat with the same transferId for 10 minutes.
+protocol QueueTransferServing: Sendable {
+    func transferQueueState() async throws -> PlayingQueue
+    // expectedHead nil takes whatever is there
+    func takeQueue(transferId: String, expectedHead: String?) async throws -> TakenQueue
+    func replaceQueue(transferId: String, with handoff: QueueHandoff,
+                      expecting: [String]) async throws -> ReplacedQueue
+}
+
+extension ServerConnection: QueueTransferServing {
+    // nobody should wait long with the music about to move
+    static let transferTimeout: TimeInterval = 8.0
+
+    func transferQueueState() async throws -> PlayingQueue {
+        let data = try await send(makeRequest(path: "queue", timeout: Self.transferTimeout))
+        return try JSONDecoder().decode(PlayingQueue.self, from: data)
+    }
+
+    func takeQueue(transferId: String, expectedHead: String?) async throws -> TakenQueue {
+        struct Body: Encodable { let transferId: String; let expectedHead: String? }
+        return try await transfer("queue/take",
+                                  Body(transferId: transferId, expectedHead: expectedHead))
+    }
+
+    func replaceQueue(transferId: String, with handoff: QueueHandoff,
+                      expecting: [String]) async throws -> ReplacedQueue
+    {
+        struct Body: Encodable {
+            let transferId: String
+            let tracks: [String]
+            let position: TimeInterval
+            let isPaused: Bool
+            let expectedQueue: [String]
+        }
+        return try await transfer("queue/replace",
+                                  Body(transferId: transferId, tracks: handoff.tracks,
+                                       position: handoff.position, isPaused: handoff.isPaused,
+                                       expectedQueue: expecting))
+    }
+
+    private func transfer<Answer: Decodable>(_ path: String,
+                                             _ body: some Encodable) async throws -> Answer
+    {
+        var request = try makeRequest(path: path, method: "POST", timeout: Self.transferTimeout)
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        request.httpBody = try JSONEncoder().encode(body)
+        do {
+            return try JSONDecoder().decode(Answer.self, from: try await send(request))
+        } catch ServerConnectionError.badStatus(let status, let reason) {
+            throw QueueTransferError(status: status)
+                ?? ServerConnectionError.badStatus(status, reason: reason) as any Error
+        }
+    }
+}
+
 public struct ServerHistoryEntry: Codable, Equatable, Sendable {
     public let hash: String
     public let time: Int
@@ -149,7 +237,7 @@ public class ServerConnection: ObservableObject, ServerType, @unchecked Sendable
     // For requests made outside send() (the pairing monitor's).
     public func reportUnauthorized() { onUnauthorized?() }
 
-    private func makeRequest(path: String, method: String = "GET",
+    fileprivate func makeRequest(path: String, method: String = "GET",
                              timeout: TimeInterval = 60.0) throws -> URLRequest
     {
         guard hasServer else { throw ServerConnectionError.notConnected }
@@ -165,7 +253,7 @@ public class ServerConnection: ObservableObject, ServerType, @unchecked Sendable
 
     // Every request goes through here: an HTTP error is not a thrown URLSession
     // error, so anything but a 2xx answer is made into one.
-    private func send(_ request: URLRequest) async throws -> Data {
+    fileprivate func send(_ request: URLRequest) async throws -> Data {
         let (data, response) = try await session.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {

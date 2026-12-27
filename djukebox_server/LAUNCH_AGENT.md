@@ -66,6 +66,10 @@ that see [Upgrade](#upgrade).
 Exit status: 0 installed, 3 the port is in use, 4 the database is missing, 5 the
 server did not start listening in time, 1 any other failure.
 
+A first install that fails after loading the agent stays installed, and launchd
+keeps trying. If its database was never created, running the installer again may
+still create it, with or without `--new-db`.
+
 The agent sets `DJUKEBOX_REQUIRE_MUSIC_DIR=1`: if the music directory is
 missing or empty (for example the USB volume is not mounted yet at login) the
 server logs the path and exits non-zero, and launchd retries every 10 seconds.

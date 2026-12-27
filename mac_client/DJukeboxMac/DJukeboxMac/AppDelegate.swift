@@ -76,7 +76,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             window.title = "DJukebox"
             window.center()
             window.setFrameAutosaveName("Main Window")
-            window.contentView = NSHostingView(rootView: ContentView(browser))
+            window.contentView = NSHostingView(rootView: ContentView(browser).motionEnabled())
             window.makeKeyAndOrderFront(nil)
         }
 

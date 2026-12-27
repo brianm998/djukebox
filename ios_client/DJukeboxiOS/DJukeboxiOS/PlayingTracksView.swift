@@ -34,16 +34,22 @@ public struct OfflineScanButton: View {
     }
 }
 
-// hidden while nothing is queued
+// hidden while nothing is queued; ∞ while Play Forever is on
 public struct VerticalPlayingTimeRemainingView: View {
+    var trackFetcher: TrackFetcher
     var progress: PlaybackProgress
 
     public init(trackFetcher: TrackFetcher) {
+        self.trackFetcher = trackFetcher
         self.progress = trackFetcher.progress
     }
 
     public var body: some View {
-        if progress.totalDuration > 0 {
+        if trackFetcher.playForever == true {
+            Text("\u{221E}")
+                .font(.title)
+                .accessibilityLabel("Playing forever, no finish time")
+        } else if progress.totalDuration > 0 {
             VStack {
                 Text(format(duration: progress.totalDuration))
                 Text(string(forTime: progress.completionTime))
@@ -52,16 +58,22 @@ public struct VerticalPlayingTimeRemainingView: View {
     }
 }
 
-// hidden while nothing is queued
+// hidden while nothing is queued; ∞ while Play Forever is on
 public struct HorizontalPlayingTimeRemainingView: View {
+    var trackFetcher: TrackFetcher
     var progress: PlaybackProgress
 
     public init(trackFetcher: TrackFetcher) {
+        self.trackFetcher = trackFetcher
         self.progress = trackFetcher.progress
     }
 
     public var body: some View {
-        if progress.totalDuration > 0 {
+        if trackFetcher.playForever == true {
+            Text("\u{221E}")
+                .font(.title)
+                .accessibilityLabel("Playing forever, no finish time")
+        } else if progress.totalDuration > 0 {
             HStack {
                 Text(format(duration: progress.totalDuration))
                 Text(string(forTime: progress.completionTime))
@@ -95,7 +107,7 @@ public struct BigButtonView: View {
               HStack {
                   SkipCurrentTrackButton(trackFetcher: self.trackFetcher)
 
-                  if(self.trackFetcher.isPaused) {
+                  if(self.trackFetcher.showsPlayButton) {
                       PlayButton(trackFetcher: self.trackFetcher)
                   } else {
                       PauseButton(trackFetcher: self.trackFetcher)
@@ -111,6 +123,7 @@ public struct BigButtonView: View {
                       PlayUntilButton(trackFetcher: trackFetcher)
                       PlayForButton(trackFetcher: trackFetcher)
                       TrackVolumeButton(trackFetcher: trackFetcher)
+                      PlayForeverToggle(trackFetcher: trackFetcher)
                   }
                   Button(action: {
                        self.trackFetcher.cacheQueue()
@@ -197,6 +210,11 @@ public struct SmallButtonView: View {
                               self.playForMinutes = 0
                               self.showingPlayForPicker = true
                           }
+                          if let playForever = trackFetcher.playForever {
+                              Button(playForever ? "Turn Off Play Forever" : "Turn On Play Forever") {
+                                  Task { await trackFetcher.setPlayForever(!playForever) }
+                              }
+                          }
                           Button(volumeLabel) { self.showingVolumePicker = true }
                           Button("Refresh Queue") { self.trackFetcher.refreshQueue(reportingFailure: true) }
                           Button("Refresh Tracks") { self.trackFetcher.refreshTracksForUser() }
@@ -229,7 +247,7 @@ public struct SmallButtonView: View {
                 HStack {
                     SkipCurrentTrackButton(trackFetcher: self.trackFetcher)
 
-                    if(self.trackFetcher.isPaused) {
+                    if(self.trackFetcher.showsPlayButton) {
                         PlayButton(trackFetcher: self.trackFetcher)
                     } else {
                         PauseButton(trackFetcher: self.trackFetcher)

@@ -83,6 +83,17 @@ public final class LiveActivityActions: LiveActivityActionHandling {
         guard let player = activePlayer(of: fetcher) else { return }
         let live = await freshQueue(fetcher, player)
         let playingHash = live != nil ? live?.tracks.first?.SHA1 : fetcher.currentTrack?.SHA1
+        // Left on, it would answer the skip with another song. Unless it is
+        // known to be off, pause afterwards too.
+        var mayPlayOn = live == nil
+        if fetcher.playForever == true {
+            do {
+                try await player.setPlayForever(false)
+            } catch {
+                mayPlayOn = true
+                fetcher.report("Couldn't switch off Play Forever", error)
+            }
+        }
         do {
             _ = try await player.clearPlayingQueue()
             if let playingHash {
@@ -91,6 +102,14 @@ public final class LiveActivityActions: LiveActivityActionHandling {
             }
         } catch {
             fetcher.report("Couldn't stop playing", error)
+        }
+        // the local player's pause toggles
+        if mayPlayOn, fetcher.queueType == .remote || !player.isPaused {
+            do {
+                _ = try await player.pausePlaying()
+            } catch {
+                fetcher.report("Couldn't pause", error)
+            }
         }
         await finish(fetcher, player)
     }
@@ -111,15 +130,33 @@ public final class LiveActivityActions: LiveActivityActionHandling {
         }
         if local {
             browser.switchToLocal()
-        } else if await browser.switchToServer() != .server {
-            // the failed search may have replaced the client, and its fetcher
-            let current = await fetcherProvider() ?? fetcher
-            current.report("Couldn't reach the server; still playing on this device")
+        } else {
+            // the lock screen also says local when only the queue shown is
+            let showingOwnQueue = browser.playbackMode == .server && fetcher.queueType == .local
+            if await browser.switchToServer() != .server {
+                // the failed search may have replaced the client, and its fetcher
+                let current = await fetcherProvider() ?? fetcher
+                current.report("Couldn't reach the server; still playing on this device")
+            } else if showingOwnQueue {
+                await showServerQueue(of: fetcher)
+            }
         }
         didAct()
     }
 
     // MARK: - helpers
+
+    // as switching back from offline does: silence this device, show the server's
+    private func showServerQueue(of fetcher: TrackFetcher) async {
+        if let own = fetcher.queues[.local], !own.isPaused {
+            do {
+                _ = try await own.pausePlaying()
+            } catch {
+                fetcher.report("Couldn't pause", error)
+            }
+        }
+        fetcher.selectQueue(.remote)
+    }
 
     private func activePlayer(of fetcher: TrackFetcher) -> AsyncAudioPlayerType? {
         fetcher.queues[fetcher.queueType]

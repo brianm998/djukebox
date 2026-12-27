@@ -47,6 +47,7 @@ private final class RecordingPlayer: AsyncAudioPlayerType {
     }
     func resumePlaying() async throws -> Bool { calls.append("resume"); isPaused = false; return true }
     func shuffleQueue() {}
+    func setPlayForever(_ enabled: Bool) async throws {}
     func playUntil(date: Date) async throws -> PlayingQueue {
         calls.append("playUntil")
         playUntilDates.append(date)
@@ -210,6 +211,15 @@ struct LiveActivityActionsTests {
         await rig.actions.setMode(local: false)
         #expect(rig.browser.calls == ["server"])
         #expect(rig.browser.playbackMode == .server)
+    }
+
+    // the lock screen says local while this device's queue is shown online
+    @Test func toggleToServerFromTheOwnQueueShownOnlineShowsTheServers() async {
+        let rig = makeRig(mode: .server)
+        rig.fetcher.queues[.remote] = RecordingPlayer()
+        await rig.actions.setMode(local: false)
+        #expect(rig.player.calls == ["pause"])
+        #expect(rig.fetcher.queueType == .remote)
     }
 
     @Test func toggleToServerWithNoServerStaysLocal() async {

@@ -119,6 +119,12 @@ Dir.mktmpdir do |dir|
   check(status.success? && calls == [view, expected_upload], "verified draft did not receive the expected assets")
 end
 
+# The release train must declare each secret the workflow reads.
+declared = File.read(".mason/release.toml", encoding: "UTF-8").scan(/\{ name = "(\w+)", scope = "repo" \}/).flatten
+used = File.read(".github/workflows/release.yml", encoding: "UTF-8").scan(/\bsecrets\.([A-Z0-9_]+)/).flatten.uniq
+undeclared = used - declared - ["GITHUB_TOKEN"]
+check(undeclared.empty?, ".mason/release.toml does not declare: #{undeclared.join(', ')}")
+
 # ── Every build job ─────────────────────────────────────────────────────────
 targets = { "server" => "--server", "macos-app" => "--mac", "ios-app" => "--ios",
             "macos-appstore" => "--mac-appstore" }
