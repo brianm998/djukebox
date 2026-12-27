@@ -16,7 +16,7 @@ public struct PlayingTrackView: View {
             }
             ZStack(alignment: .leading) {
                 if trackFetcher.currentTrack != nil {
-                    PlayingProgressBar(progress: trackFetcher.progress)
+                    PlayingProgressBar(trackFetcher: trackFetcher)
                         .frame(maxWidth: .infinity, maxHeight: 40)
                 }
                 PlayingTrackText(trackFetcher: trackFetcher)
@@ -71,10 +71,12 @@ private struct TrackTextFade: Transition {
 }
 
 private struct PlayingProgressBar: View {
-    var progress: PlaybackProgress
+    let trackFetcher: TrackFetcher
 
     var body: some View {
-        ProgressBar(state: progress.bar ?? ProgressBar.State()) { amount in
+        ProgressBar(state: trackFetcher.progress.bar ?? ProgressBar.State(),
+                    song: NowPlayingMotion.key(for: trackFetcher.currentTrack),
+                    queue: trackFetcher.queueSource) { amount in
             guard let seconds = Int(exactly: amount.rounded(.towardZero)) else { return "" }
             if amount < 60 {
                 return "\(seconds) seconds left"
