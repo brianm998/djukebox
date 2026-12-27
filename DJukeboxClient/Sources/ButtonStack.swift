@@ -113,6 +113,25 @@ public struct PlayNewRandomTrackButton: View {
     }
 }
 
+// The Play Forever switch of the queue being watched (a checked item in a menu);
+// nothing for a server without it.
+public struct PlayForeverToggle: View {
+    var trackFetcher: TrackFetcher
+
+    public init(trackFetcher: TrackFetcher) {
+        self.trackFetcher = trackFetcher
+    }
+
+    public var body: some View {
+        if let isOn = trackFetcher.playForever {
+            Toggle("Play Forever", isOn: Binding(get: { isOn }, set: { enabled in
+                Task { await trackFetcher.setPlayForever(enabled) }
+            }))
+            .fixedSize()
+        }
+    }
+}
+
 public struct ShuffleQueueButton: View {
     var trackFetcher: TrackFetcher
     
