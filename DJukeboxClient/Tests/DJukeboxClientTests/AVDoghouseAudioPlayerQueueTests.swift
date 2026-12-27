@@ -514,6 +514,45 @@ struct AVDoghouseAudioPlayerQueueTests {
         #expect(player.stallRetries == 0)
     }
 
+    private func seekNearTheEnd(_ player: AVDoghouseAudioPlayer) async {
+        _ = await player.player.seek(to: CMTime(seconds: 1.8, preferredTimescale: 600),
+                                     toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    // No end notification comes for this. Pausing first is sure to stop short
+    // of the end; seeking first is how a pause in the last 0.25 s arrives.
+    @Test(arguments: [true, false])
+    func anOutsidePauseAtTheEndGoesOnToTheNextTrack(pauseFirst: Bool) async throws {
+        let (player, _, dir) = try await makePlaying(stallGrace: .seconds(1))
+        defer { try? FileManager.default.removeItem(at: dir) }
+        defer { player.clearQueue() }
+
+        if pauseFirst { player.player.pause() }
+        await seekNearTheEnd(player)
+        if !pauseFirst { player.player.pause() }
+        try await wait { player.playingTrack?.SHA1 == "b" && player.player.timeControlStatus == .playing }
+
+        #expect(player.playingTrack?.SHA1 == "b")
+        #expect(player.player.timeControlStatus == .playing)
+        #expect(!player.isPaused)
+        #expect(player.stallRetries == 0)
+    }
+
+    @Test func anInterruptedTrackAtItsEndDoesNotAdvance() async throws {
+        let (player, _, dir) = try await makePlaying(stallGrace: .seconds(1))
+        defer { try? FileManager.default.removeItem(at: dir) }
+        defer { player.clearQueue() }
+
+        player.interruptionBegan()
+        player.player.pause()
+        await seekNearTheEnd(player)
+        try await wait { player.isPaused }
+
+        #expect(player.isPaused)
+        #expect(player.playingTrack?.SHA1 == "a")
+        #expect(player.trackQueue == ["b"])
+    }
+
     @Test(arguments: [(NSURLErrorDomain, NSURLErrorCannotConnectToHost, false),
                       (NSURLErrorDomain, NSURLErrorNetworkConnectionLost, false),
                       (NSURLErrorDomain, NSURLErrorFileDoesNotExist, true),
