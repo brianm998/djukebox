@@ -2,7 +2,15 @@
 # Install (or upgrade) the djukebox server as a per-user launch agent.
 # From a source checkout it builds first; from an extracted release tarball
 # (bin/Run beside scripts/) it installs those files as they are.
-# bash 3.2 compatible. See LAUNCH_AGENT.md.
+# Settings an installed agent already has are kept unless an option changes
+# them. bash 3.2 compatible. See LAUNCH_AGENT.md.
+#
+# Exit status (a failed install leaves, or puts back, the previous version):
+#   0  installed
+#   1  any other failure
+#   3  the port is in use
+#   4  the database is missing
+#   5  the server did not start listening in time
 set -u
 
 LABEL=com.brianm998.djukebox
@@ -12,11 +20,20 @@ TEMPLATE="$SERVER_DIR/launchd/$LABEL.plist.template"
 
 . "$SCRIPT_DIR/server_payload.sh" || exit 1
 
+EXIT_PORT_IN_USE=3
+EXIT_DB_MISSING=4
+EXIT_START_TIMEOUT=5
+
 INSTALL_DIR="$HOME/Library/Application Support/DJukebox"
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+# empty: not given, so taken from the installed agent or a default
 DB=""
-MUSIC_DIR=/qp/mp3/
-HISTORY_DIR=/qp/mp3/playing_history
-PORT=8080
+MUSIC_DIR=""
+HISTORY_DIR=""
+HISTORY_GIVEN=0
+PORT=""
+NETWORK=""
+START_TIMEOUT=60
 IDENTITY=""
 PREBUILT=""
 NEW_DB=0
@@ -24,16 +41,19 @@ DRY_RUN=""
 
 usage() {
   echo "usage: $0 [--db FILE] [--music-dir DIR] [--history-dir DIR] [--port N]"
+  echo "          [--network local|lan] [--start-timeout SECONDS]"
   echo "          [--sign-identity ID] [--new-db] [--prebuilt DIR] [--dry-run DIR]"
 }
 die() { echo "error: $*" >&2; exit 1; }
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --db) [ $# -ge 2 ] || die "--db needs a value"; DB="$2"; shift 2;;
-    --music-dir) [ $# -ge 2 ] || die "--music-dir needs a value"; MUSIC_DIR="$2"; shift 2;;
-    --history-dir) [ $# -ge 2 ] || die "--history-dir needs a value"; HISTORY_DIR="$2"; shift 2;;
-    --port) [ $# -ge 2 ] || die "--port needs a value"; PORT="$2"; shift 2;;
+    --db) [ $# -ge 2 ] && [ -n "$2" ] || die "--db needs a value"; DB="$2"; shift 2;;
+    --music-dir) [ $# -ge 2 ] && [ -n "$2" ] || die "--music-dir needs a value"; MUSIC_DIR="$2"; shift 2;;
+    --history-dir) [ $# -ge 2 ] || die "--history-dir needs a value"; HISTORY_DIR="$2"; HISTORY_GIVEN=1; shift 2;;
+    --port) [ $# -ge 2 ] && [ -n "$2" ] || die "--port needs a value"; PORT="$2"; shift 2;;
+    --network) [ $# -ge 2 ] && [ -n "$2" ] || die "--network needs a value"; NETWORK="$2"; shift 2;;
+    --start-timeout) [ $# -ge 2 ] && [ -n "$2" ] || die "--start-timeout needs a value"; START_TIMEOUT="$2"; shift 2;;
     --sign-identity) [ $# -ge 2 ] || die "--sign-identity needs a value"; IDENTITY="$2"; shift 2;;
     --new-db) NEW_DB=1; shift;;
     --prebuilt) [ $# -ge 2 ] || die "--prebuilt needs a directory"; PREBUILT="$2"; shift 2;;
@@ -44,7 +64,9 @@ while [ $# -gt 0 ]; do
 done
 
 [ "$(id -u)" -ne 0 ] || die "do not run as root; the agent is per-user"
-case "$PORT" in ''|*[!0-9]*) die "--port must be a number";; esac
+case "$NETWORK" in ''|local|lan) ;; *) die "--network must be local or lan";; esac
+case "$START_TIMEOUT" in *[!0-9]*) die "--start-timeout must be a number of seconds";; esac
+[ "$START_TIMEOUT" -gt 0 ] || die "--start-timeout must be at least 1"
 [ -f "$TEMPLATE" ] || die "missing template $TEMPLATE"
 
 # make a path absolute without requiring it to exist
@@ -62,26 +84,90 @@ fi
 if [ -n "$PREBUILT" ]; then
   PREBUILT="$(abspath "$PREBUILT")"
   [ -x "$PREBUILT/bin/Run" ] || die "no bin/Run in $PREBUILT"
-  # not in the extracted directory, which is likely to be deleted
-  [ -n "$DB" ] || DB="$INSTALL_DIR/db.sqlite"
 else
   # a source install is ad hoc signed unless told otherwise
   [ -n "$IDENTITY" ] || IDENTITY=-
-  [ -n "$DB" ] || DB="$SERVER_DIR/db.sqlite"
 fi
-DB="$(abspath "$DB")"
-MUSIC_DIR="$(abspath "$MUSIC_DIR")"
-HISTORY_DIR="$(abspath "$HISTORY_DIR")"
 
-if [ ! -f "$DB" ] && [ "$NEW_DB" -ne 1 ]; then
-  die "database $DB does not exist. Pass --db to point at the real one, or --new-db to start empty."
+# given paths are relative to where the installer runs
+[ -z "$DB" ] || DB="$(abspath "$DB")"
+[ -z "$MUSIC_DIR" ] || MUSIC_DIR="$(abspath "$MUSIC_DIR")"
+[ -z "$HISTORY_DIR" ] || HISTORY_DIR="$(abspath "$HISTORY_DIR")"
+
+# plist_value KEYPATH: from the installed plist; fails if it has none
+plist_value() { plutil -extract "$1" raw -o - "$PLIST" 2>/dev/null; }
+# a relative path in the plist is relative to the agent's working directory
+from_agent() {
+  case "$1" in
+    ''|/*) echo "$1";;
+    *) echo "$INSTALL_DIR/$1";;
+  esac
+}
+# program_argument SHORT LONG: the value after that flag in the installed plist
+program_argument() {
+  local i=0 arg
+  while arg="$(plist_value "ProgramArguments.$i")"; do
+    i=$((i+1))
+    if [ "$arg" = "$1" ] || [ "$arg" = "$2" ]; then
+      plist_value "ProgramArguments.$i"
+      return
+    fi
+  done
+  return 1
+}
+
+HOST=""
+case "$NETWORK" in local) HOST=127.0.0.1;; lan) HOST=0.0.0.0;; esac
+DB_REMEMBERED=0
+
+# what was not given stays as the installed agent has it
+if [ -f "$PLIST" ]; then
+  plutil -lint "$PLIST" >/dev/null \
+    || die "cannot read the settings in $PLIST; fix or remove it first"
+  if [ -z "$DB" ] && value="$(plist_value EnvironmentVariables.DJUKEBOX_DB_PATH)" && [ -n "$value" ]; then
+    DB="$(from_agent "$value")"
+    DB_REMEMBERED=1
+  fi
+  if [ -z "$MUSIC_DIR" ] && value="$(plist_value EnvironmentVariables.DJUKEBOX_MUSIC_DIR)"; then
+    MUSIC_DIR="$(from_agent "$value")"
+  fi
+  if [ "$HISTORY_GIVEN" -ne 1 ] && value="$(plist_value EnvironmentVariables.DJUKEBOX_HISTORY_DIR)"; then
+    HISTORY_DIR="$(from_agent "$value")"
+    HISTORY_GIVEN=1 # empty here means none
+  fi
+  [ -n "$PORT" ] || PORT="$(program_argument -p --port)" || PORT=""
+  [ -n "$HOST" ] || HOST="$(program_argument -H --hostname)" || HOST=""
+elif [ -n "$PREBUILT" ]; then
+  [ -n "$MUSIC_DIR" ] || die "a first install needs --music-dir, the folder holding your music"
+  HISTORY_GIVEN=1 # none unless named
+fi
+
+# defaults for the rest; a prebuilt database is not kept in the extracted
+# directory, which is likely to be deleted
+if [ -z "$DB" ]; then
+  if [ -n "$PREBUILT" ]; then DB="$INSTALL_DIR/db.sqlite"; else DB="$SERVER_DIR/db.sqlite"; fi
+fi
+[ -n "$MUSIC_DIR" ] || MUSIC_DIR=/qp/mp3/
+[ "$HISTORY_GIVEN" -eq 1 ] || HISTORY_DIR=/qp/mp3/playing_history
+[ -n "$PORT" ] || PORT=8080
+[ -n "$HOST" ] || HOST=0.0.0.0
+case "$PORT" in *[!0-9]*) die "--port must be a number";; esac
+
+# --new-db never stands in for a database the installed agent already uses
+if [ ! -f "$DB" ]; then
+  if [ "$DB_REMEMBERED" -eq 1 ]; then
+    echo "error: the installed server's database $DB does not exist. Reconnect its disk or restore it, or pass --db to choose another." >&2
+    exit $EXIT_DB_MISSING
+  elif [ "$NEW_DB" -ne 1 ]; then
+    echo "error: database $DB does not exist. Pass --db to point at the real one, or --new-db to start empty." >&2
+    exit $EXIT_DB_MISSING
+  fi
 fi
 
 BIN_DIR="$INSTALL_DIR/bin"
 BINARY="$BIN_DIR/Run"
 LOG_DIR="$HOME/Library/Logs/djukebox"
 LOG_PATH="$LOG_DIR/server.log"
-PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 # the new version is prepared here while the old agent keeps running; the old
 # one is kept aside until the new one listens
 NEW_BIN="$INSTALL_DIR/bin.new"
@@ -96,13 +182,16 @@ render_plist() {
   local out="$1" i=0
   cp "$TEMPLATE" "$out" || die "cannot write $out"
   set_key() { /usr/libexec/PlistBuddy -c "Set :$1 $2" "$out" || die "PlistBuddy failed for $1"; }
+  # PlistBuddy reads quotes in a value, which a folder name may hold
+  set_env() { plutil -replace "EnvironmentVariables.$1" -string "$2" "$out" || die "cannot set $1"; }
   # PlistBuddy treats the value as the rest of the line, so spaces are fine.
   # Values with XML characters are escaped by PlistBuddy itself on save.
   set_key "ProgramArguments:0" "$BINARY"
+  set_key "ProgramArguments:3" "$HOST"
   set_key "ProgramArguments:5" "$PORT"
-  set_key "EnvironmentVariables:DJUKEBOX_MUSIC_DIR" "$MUSIC_DIR"
-  set_key "EnvironmentVariables:DJUKEBOX_HISTORY_DIR" "$HISTORY_DIR"
-  set_key "EnvironmentVariables:DJUKEBOX_DB_PATH" "$DB"
+  set_env DJUKEBOX_MUSIC_DIR "$MUSIC_DIR"
+  set_env DJUKEBOX_HISTORY_DIR "$HISTORY_DIR"
+  set_env DJUKEBOX_DB_PATH "$DB"
   set_key "WorkingDirectory" "$INSTALL_DIR"
   set_key "StandardOutPath" "$LOG_PATH"
   set_key "StandardErrorPath" "$LOG_PATH"
@@ -113,10 +202,8 @@ render_plist() {
 keep_settings() {
   local out="$1" key value
   [ -f "$PLIST" ] || return 0
-  plutil -lint "$PLIST" >/dev/null \
-    || die "cannot read the settings in $PLIST; fix or remove it first"
   for key in $KEPT_KEYS; do
-    value="$(plutil -extract "EnvironmentVariables.$key" raw -o - "$PLIST" 2>/dev/null)" || continue
+    value="$(plist_value "EnvironmentVariables.$key")" || continue
     plutil -replace "EnvironmentVariables.$key" -string "$value" "$out" || die "cannot keep $key"
   done
 }
@@ -144,6 +231,11 @@ if [ -n "$DRY_RUN" ]; then
   echo "would: on failure, put the previous version back and reload it"
   echo "database: $DB"
   echo "music dir: $MUSIC_DIR"
+  case "$HOST" in
+    127.0.0.1) echo "network: local (this Mac only, $HOST)";;
+    0.0.0.0) echo "network: lan (other devices too, $HOST)";;
+    *) echo "network: as installed ($HOST)";;
+  esac
   exit 0
 fi
 
@@ -197,6 +289,8 @@ cleanup() {
       if [ -d "$OLD_BIN" ]; then rm -rf "$BIN_DIR" && mv "$OLD_BIN" "$BIN_DIR"; fi
       mv -f "$OLD_PLIST" "$PLIST"
     fi
+    # nothing was swapped, so the copy of the plist is not needed
+    [ "$SWAPPED" -eq 1 ] || rm -f "$OLD_PLIST"
     if [ "$WAS_LOADED" -eq 1 ] && ! is_loaded; then
       echo "reloading the previous agent" >&2
       load_agent || echo "warning: could not reload previous agent" >&2
@@ -244,7 +338,7 @@ if [ -n "$L" ]; then
   CMD="$(ps -o command= -p "$PID" 2>/dev/null)"
   echo "error: port $PORT is already in use by pid $PID: $CMD" >&2
   echo "Stop that server first (it is not killed for you)." >&2
-  exit 1
+  exit $EXIT_PORT_IN_USE
 fi
 
 # 7. swap in the new version and bootstrap it
@@ -258,7 +352,7 @@ load_agent || die "launchctl bootstrap failed"
 
 # 8. wait for the port
 n=0
-while [ $n -lt 60 ]; do
+while [ $n -lt "$START_TIMEOUT" ]; do
   if [ -n "$(port_listener)" ]; then
     INSTALLED=1
     echo "djukebox agent installed and listening on port $PORT"
@@ -267,6 +361,6 @@ while [ $n -lt 60 ]; do
   fi
   sleep 1; n=$((n+1))
 done
-echo "error: agent did not start listening on port $PORT within 60s. Last log lines:" >&2
+echo "error: agent did not start listening on port $PORT within ${START_TIMEOUT}s. Last log lines:" >&2
 tail -n 20 "$LOG_PATH" >&2
-exit 1
+exit $EXIT_START_TIMEOUT

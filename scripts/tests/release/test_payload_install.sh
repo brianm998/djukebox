@@ -36,13 +36,20 @@ for f in bin/Run bin/stub.bundle bin/libswiftCompatibilitySpan.dylib; do
     [[ -e "$root/$f" ]] || fail "payload lacks $f"
 done
 cmp -s "$products/build-info.json" "$root/bin/build-info.json" || fail "payload lost its build-info.json"
-out=$("$root/scripts/install_launch_agent.sh" --new-db --dry-run "$tmp/out") || fail "tarball dry run failed"
+# a home with no installed agent, whatever this Mac has
+mkdir "$tmp/home"
+dry_run() { local script=$1; shift; HOME="$tmp/home" "$script" --new-db "$@" --dry-run "$tmp/out"; }
+tarball="$root/scripts/install_launch_agent.sh"
+out=$(dry_run "$tarball" 2>&1) && fail "first tarball install passed without --music-dir"
+[[ "$out" == *"needs --music-dir"* ]] || fail "missing --music-dir message: $out"
+out=$(dry_run "$tarball" --music-dir "$tmp") || fail "tarball dry run failed"
+[[ "$out" == *"network: lan"* ]] || fail "tarball network default: $out"
 [[ "$out" == *"(no build)"* ]] || fail "tarball install would build: $out"
 [[ "$out" == *"keep the signatures"* ]] || fail "tarball install would re-sign: $out"
 [[ "$out" == *"Application Support/DJukebox/db.sqlite"* ]] || fail "tarball database default: $out"
-out=$("$root/scripts/install_launch_agent.sh" --new-db --sign-identity X --dry-run "$tmp/out")
+out=$(dry_run "$tarball" --music-dir "$tmp" --sign-identity X)
 [[ "$out" == *"(identity: X)"* ]] || fail "--sign-identity ignored: $out"
-out=$("$installer" --new-db --dry-run "$tmp/out")
+out=$(dry_run "$installer")
 [[ "$out" == *"swift build"* && "$out" == *"(identity: -)"* ]] || fail "source install changed: $out"
 
 # the release tarball carries a build-info file for this commit (stubbed build)

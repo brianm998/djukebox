@@ -1,3 +1,4 @@
+@testable import App
 import Foundation
 import DJukeboxCommon
 
@@ -15,6 +16,10 @@ final class FakeAudioPlayer: AudioPlayerType, @unchecked Sendable {
     private(set) var skipCount = 0
     private(set) var shuffleCount = 0
     private(set) var liveGains: [Double] = []
+    private(set) var takeCount = 0
+    private(set) var replaced: [QueueHandoff] = []
+    // thrown by the next handoff calls, which then change nothing
+    var handoffError: QueueHandoffError?
 
     func play(sha1Hash: String) { trackQueue.append(sha1Hash) }
 
@@ -44,6 +49,34 @@ final class FakeAudioPlayer: AudioPlayerType, @unchecked Sendable {
         trackQueue.insert(hash, at: toIndex)
         return true
     }
+
+    func takeQueue(ifHead: String?) throws -> QueueHandoff {
+        if let handoffError { throw handoffError }
+        let tracks = held
+        guard ifHead == nil || ifHead == tracks.first else { throw QueueHandoffError.queueChanged }
+        let taken = QueueHandoff(tracks: tracks, position: playingTrackPosition ?? 0,
+                                 isPaused: isPaused)
+        takeCount += 1
+        playingTrack = nil
+        playingTrackPosition = nil
+        trackQueue = []
+        isPaused = false
+        return taken
+    }
+
+    func replaceQueue(with handoff: QueueHandoff, expecting: [String]) throws {
+        if let handoffError { throw handoffError }
+        guard expecting.suffix(held.count).elementsEqual(held) else {
+            throw QueueHandoffError.queueChanged
+        }
+        replaced.append(handoff)
+        playingTrack = handoff.tracks.first.flatMap { trackFinder.audioTrack(forHash: $0) }
+        playingTrackPosition = handoff.position
+        trackQueue = Array(handoff.tracks.dropFirst())
+        isPaused = handoff.isPaused
+    }
+
+    private var held: [String] { (playingTrack.map { [$0.SHA1] } ?? []) + trackQueue }
 
     func setLivePlaybackGain(decibels: Double) { liveGains.append(decibels) }
 
