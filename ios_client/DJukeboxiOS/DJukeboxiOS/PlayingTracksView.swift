@@ -83,6 +83,17 @@ public struct HorizontalPlayingTimeRemainingView: View {
 }
 
 
+// Move to iPhone / iPad / Server
+struct MoveQueueButton: View {
+    var trackFetcher: TrackFetcher
+    @ObservedObject private var playback = AppPlayback.shared
+
+    var body: some View {
+        QueueTransferButton(control: playback.queueTransfers, trackFetcher: trackFetcher,
+                            isCarPlayConnected: playback.isCarPlayConnected)
+    }
+}
+
 // used on the iPad
 public struct BigButtonView: View {
     var trackFetcher: TrackFetcher
@@ -145,6 +156,8 @@ public struct BigButtonView: View {
                   OfflineScanButton(trackFetcher: trackFetcher, onScan: onScan, onGoOffline: onGoOffline)
 
                   MasterVolumeControl(trackFetcher: trackFetcher)
+
+                  MoveQueueButton(trackFetcher: trackFetcher)
 
                   Group {
                       if !trackFetcher.useLocalContentOnly {
@@ -264,6 +277,8 @@ public struct SmallButtonView: View {
                 }
 
                 MasterVolumeControl(trackFetcher: trackFetcher)
+
+                MoveQueueButton(trackFetcher: trackFetcher)
 
                 HStack {
                     Spacer()

@@ -317,7 +317,7 @@ struct QueueTransferToPhoneTests {
 
         await rig.move()
 
-        #expect(rig.transfer.state == .failed("The server is too old to move its queue. Update it."))
+        #expect(rig.transfer.state == .failed("The server is too old to move its queue. Update the server on its Mac."))
         #expect(rig.server.takeIds.count == 1)
         #expect(rig.server.tracks.count == 3)
         #expect(rig.phone.started.isEmpty)

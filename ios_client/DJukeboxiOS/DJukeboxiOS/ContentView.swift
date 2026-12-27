@@ -28,6 +28,8 @@ struct ContentView: View {
             }
         }
         .modifier(ScanPresentation(browser: browser, isPresented: $showScan))
+        // here, not in a tab: a move to the server rebuilds the tabs
+        .modifier(QueueTransferPrompts(control: AppPlayback.shared.queueTransfers))
         // Fill the screen so the splash overlay's geometry — and the icon's
         // centered position — stay put when the underlying UI swaps in (e.g.
         // ServerConnectionView → the tab view once a client is ready). Without

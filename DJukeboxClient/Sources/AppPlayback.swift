@@ -14,9 +14,11 @@ public final class AppPlayback: ObservableObject {
 #if canImport(ActivityKit)
     public private(set) var liveActivity: LiveActivityCoordinator?
 #endif
+    // moves the queue between this device and the server
+    public private(set) lazy var queueTransfers = QueueTransferControl(browser: browser)
     private var started = false
     // True while a CarPlay scene is connected.
-    public private(set) var isCarPlayConnected = false
+    @Published public private(set) var isCarPlayConnected = false
     private var carPlayClients: AnyCancellable?
 
     private init() {
@@ -54,6 +56,7 @@ public final class AppPlayback: ObservableObject {
     // including ones that connect or replace it later in the drive.
     public func carPlayConnected(attach: @escaping @MainActor (Client) -> Void) {
         isCarPlayConnected = true
+        queueTransfers.carPlayConnected()
         ensureStarted()
         carPlayClients = followClientsForCarPlay(of: browser, attach: attach)
     }
