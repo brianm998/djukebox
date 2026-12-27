@@ -122,9 +122,11 @@ struct ContentView: View {
                 if browser.searchFailure != nil {
                     Button("No DJukebox server found. Tap to connect…") { showScan = true }
                         .font(.footnote)
+                        .transition(.opacity)
                 }
                 PlayingTracksView(client, onScan: startScan, onGoOffline: browser.switchToLocal)
             }
+              .searchFailureMotion(browser.searchFailure)
               .djCard()
               .padding(8)
               .tubeBackdrop(client.levelMonitor)

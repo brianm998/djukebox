@@ -69,3 +69,39 @@ private struct MotionEnabled: ViewModifier {
         content.environment(\.motion, Motion(enabled: true, reduced: reduceMotion))
     }
 }
+
+// What a status line or section shows, as far as its animation cares: text and
+// counts that change in place are left out. `source` is the queue it came from.
+struct StatusMotion<Shown: Equatable>: Equatable {
+    var shown: Shown
+    var source: UUID? = nil
+
+    // nil for the first value, and for one from another queue
+    func animation(since previous: Self?, _ motion: Motion) -> Animation? {
+        guard let previous, previous.source == source, previous.shown != shown else { return nil }
+        return motion.normal
+    }
+}
+
+// Goes on the view holding both the status and what is below it, so that closes
+// up smoothly too.
+struct StatusAnimation<Shown: Equatable>: ViewModifier {
+    let current: StatusMotion<Shown>
+    @Environment(\.motion) private var motion
+    @State private var previous: StatusMotion<Shown>?
+
+    func body(content: Content) -> some View {
+        content
+            .animation(current.animation(since: previous, motion), value: current.shown)
+            .onChange(of: current, initial: true) { previous = current }
+    }
+}
+
+// Fades, and takes no taps while leaving.
+struct StatusFade: Transition {
+    func body(content: Content, phase: TransitionPhase) -> some View {
+        content
+            .opacity(phase.isIdentity ? 1 : 0)
+            .allowsHitTesting(phase.isIdentity)
+    }
+}
