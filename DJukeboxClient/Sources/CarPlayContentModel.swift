@@ -51,6 +51,7 @@ public enum CarPlayAction: Equatable, Sendable {
     case playRandom, playNewRandom, shuffle
     case playFor(TimeInterval)
     case playUntil(Date)
+    case setPlayForever(Bool)
     case requestClearQueue, confirmedClearQueue
     case none
 }
@@ -150,6 +151,11 @@ public final class CarPlayContentModel {
         if canPick {
             rows.append(CarPlayRow(title: "Play For…", subtitle: nil, action: .open(.playFor)))
             rows.append(CarPlayRow(title: "Play Until…", subtitle: nil, action: .open(.playUntil)))
+        }
+        // shown while on even with nothing to pick, so it can be switched off
+        if let isOn = fetcher.playForever, canPick || isOn {
+            rows.append(CarPlayRow(title: "Play Forever: \(isOn ? "On" : "Off")", subtitle: nil,
+                                   action: .setPlayForever(!isOn)))
         }
         rows.append(CarPlayRow(title: "Clear Queue", subtitle: nil, action: .requestClearQueue))
         return screen(title: "Actions", rows: rows, emptyMessage: nil)
@@ -322,6 +328,8 @@ public final class CarPlayContentModel {
                     return false
                 }
                 fetcher.playUntil(date: date)
+            case .setPlayForever(let enabled):
+                return await fetcher.setPlayForever(enabled)
             case .confirmedClearQueue:
                 fetcher.clearPlayingQueue()
             case .requestClearQueue, .open, .none:

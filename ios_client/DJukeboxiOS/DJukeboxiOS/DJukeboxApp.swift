@@ -34,6 +34,7 @@ struct DJukeboxApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView(browser)
+                .motionEnabled()
                 .task {
                     AppPlayback.shared.ensureStarted()
                     // onChange doesn't fire for the initial phase
