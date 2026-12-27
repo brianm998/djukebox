@@ -147,8 +147,14 @@ secrets = {
   "APPLE_API_KEY_ID" => "MAC_APPSTORE_API_KEY_ID",
   "APPLE_API_ISSUER_ID" => "MAC_APPSTORE_API_ISSUER_ID"
 }
-check(archive.fetch("env") == secrets.transform_values { |name| "${{ secrets.#{name} }}" },
-      "macOS App Store must use the dedicated key and shared team ID")
+signing = %w[IOS_DIST_CERTIFICATE_P12_BASE64 IOS_DIST_CERTIFICATE_PASSWORD MAC_APP_PROFILE_BASE64
+             MAC_INSTALLER_DIST_CERTIFICATE_P12_BASE64 MAC_INSTALLER_DIST_CERTIFICATE_PASSWORD]
+required = secrets.merge(signing.to_h { |name| [name, name] })
+passed = required.merge("KEYCHAIN_PASSWORD" => "KEYCHAIN_PASSWORD")
+check(archive.fetch("env") == passed.transform_values { |name| "${{ secrets.#{name} }}" },
+      "macOS App Store must use the dedicated key, shared team ID and its signing secrets")
+check(!job.to_s.include?("secrets.APPLE_CERTIFICATE"),
+      "the macOS App Store job must not read the Developer ID certificate")
 check(job.dig("env", "DRY_RUN") == "${{ needs.version.outputs.dry_run }}", "missing resolved dry-run mode")
 
 other_jobs = jobs.reject { |id, _job| %w[macos-appstore ios-app].include?(id) }
@@ -176,14 +182,14 @@ Dir.mktmpdir do |dir|
   SH
   File.chmod(0755, File.join(dir, "release_darwin.sh"))
   calls = File.join(dir, "calls")
-  credentials = secrets.transform_values { |name| "dummy-#{name.downcase}" }
+  credentials = required.transform_values { |name| "dummy-#{name.downcase}" }
   run_archive = lambda do |overrides|
     File.delete(calls) if File.exist?(calls)
     env = credentials.merge("DRY_RUN" => "true", "RELEASE_STATUS" => "0").merge(overrides)
     Open3.capture2e(env, "bash", "-e", "-c", archive.fetch("run"), chdir: dir)
   end
 
-  secrets.each do |variable, secret|
+  required.each do |variable, secret|
     output, status = run_archive.call(variable => "")
     check(status.exitstatus == 1 && !File.exist?(calls) &&
           output.strip == "::error::Missing macOS App Store secrets: #{secret}",
@@ -194,7 +200,7 @@ Dir.mktmpdir do |dir|
     %w[0 42].each do |release_status|
       _output, status = run_archive.call("DRY_RUN" => dry_run, "RELEASE_STATUS" => release_status)
       check(status.exitstatus == release_status.to_i && File.exist?(calls) &&
-            File.readlines(calls, chomp: true) == ["--mac-appstore", dry_run, *credentials.values],
+            File.readlines(calls, chomp: true) == ["--mac-appstore", dry_run, *credentials.values_at(*secrets.keys)],
             "workflow must pass credentials and dry-run mode to the release script and propagate its exit status")
     end
   end

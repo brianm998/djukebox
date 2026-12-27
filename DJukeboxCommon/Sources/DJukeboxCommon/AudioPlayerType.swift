@@ -50,6 +50,14 @@ public protocol AudioPlayerType {
     func move(track: AudioTrackType, fromIndex: Int, toIndex: Int) -> Bool
     func shuffleQueue()
 
+    // Stop, empty the player and return what it held. With `ifHead`, throws
+    // `queueChanged`, changing nothing, unless that is still the current track.
+    func takeQueue(ifHead: String?) throws -> QueueHandoff
+    // Discard the queue and carry on with `handoff`. Throws `queueChanged`,
+    // changing nothing, unless the player holds `expecting` or a suffix of it
+    // (songs may have finished since). Any other failure changes nothing either.
+    func replaceQueue(with handoff: QueueHandoff, expecting: [String]) throws
+
     // Immediately set the playback gain (in dB) of the currently-playing track so
     // a volume adjustment can be auditioned live before it is saved. Best-effort:
     // only the AVAudioEngine-based MacAudioPlayer can change gain mid-track; the
@@ -72,6 +80,10 @@ public protocol AudioPlayerType {
 public extension AudioPlayerType {
     func play(sha1Hashes: [String]) {
         for hash in sha1Hashes { play(sha1Hash: hash) }
+    }
+    func takeQueue(ifHead: String?) throws -> QueueHandoff { throw QueueHandoffError.unsupported }
+    func replaceQueue(with handoff: QueueHandoff, expecting: [String]) throws {
+        throw QueueHandoffError.unsupported
     }
     func setLivePlaybackGain(decibels: Double) { }
     func setMasterGain(decibels: Double, reapply: Bool) { }

@@ -149,6 +149,12 @@ public struct PlayingQueue: Content {
     let tracks: [AudioTrack]
     let playingTrackDuration: TimeInterval?
     let playingTrackPosition: TimeInterval?
+    let playForever: Bool
+}
+
+// The body of POST /playforever.
+public struct PlayForever: Content {
+    public let enabled: Bool
 }
 
 public struct PlayingHistory: Content {
@@ -454,6 +460,20 @@ func playerRoutes(_ protected: any RoutesBuilder) throws {
         return Response(status: .ok)
     }
 
+    // Switch Play Forever on or off. On with nothing playing or queued, a song
+    // is started.
+    // curl -H Authorization:<token> -H 'content-type: application/json' -d '{"enabled":true}' localhost:8080/playforever
+    protected.post("playforever") { req async throws -> Response in
+        let body = try req.content.decode(PlayForever.self)
+        try await offload { try savePlayForever(body.enabled) }
+        let state = audioPlayer.playbackState
+        if body.enabled, state.playingTrack == nil, state.trackQueue.isEmpty {
+            // resume() unpauses, and asks for a pick
+            audioPlayer.resume()
+        }
+        return Response(status: .ok)
+    }
+
     // Shuffle the order of the playing queue
     // curl -H Authorization:<token> localhost:8080/shuffle
     protected.get("shuffle") { req -> Response in
@@ -580,7 +600,8 @@ func playerRoutes(_ protected: any RoutesBuilder) throws {
     return PlayingQueue(isPaused: state.isPaused,
                         tracks: tracks,
                         playingTrackDuration: state.playingTrackDuration,
-                        playingTrackPosition: audioPlayer.playingTrackPosition)
+                        playingTrackPosition: audioPlayer.playingTrackPosition,
+                        playForever: playForeverSetting.withLock { $0 })
 }
 
 /// Queues one of `hashes` at random; 404 when there is nothing to choose from.
@@ -594,17 +615,29 @@ private func playOne(of hashes: [String]) throws -> AudioTrack {
 
 /// Queues the NewRandomPick of `hashes`; 404 when none can be played.
 private func playNewRandom(from hashes: [String]) throws -> AudioTrack {
-    let lastHeard = history.lastHeard()
-    guard let hash = NewRandomPick.pick(from: hashes,
-                                        lastHeard: { lastHeard[$0] },
-                                        isUsable: { !isInQueue($0) }),
-          let audioTrack = trackFinder.audioTrack(forHash: hash) as? AudioTrack
-    else {
+    guard let audioTrack = newRandomTrack(from: hashes) else {
         Log.w("no track available for new random")
         throw Abort(.notFound)
     }
-    audioPlayer.play(sha1Hash: hash)
+    audioPlayer.play(sha1Hash: audioTrack.SHA1)
     return audioTrack
+}
+
+/// The NewRandomPick of `hashes`, leaving out what is playing or queued.
+private func newRandomTrack(from hashes: [String]) -> AudioTrack? {
+    let lastHeard = history.lastHeard()
+    guard let hash = NewRandomPick.pick(from: hashes,
+                                        lastHeard: { lastHeard[$0] },
+                                        isUsable: { !isInQueue($0) })
+    else { return nil }
+    return trackFinder.audioTrack(forHash: hash) as? AudioTrack
+}
+
+/// What the audio player plays next when it runs out; nil while Play Forever is
+/// off. Called on the player's queue.
+func playForeverPick() -> String? {
+    guard playForeverSetting.withLock({ $0 }) else { return nil }
+    return newRandomTrack(from: Array(trackFinder.tracks.keys))?.SHA1
 }
 
 private func isInQueue(_ hash: String) -> Bool {
@@ -786,6 +819,7 @@ func routes(_ app: Application) throws {
     try trackServingRoutes(protected)
     try historyRoutes(protected)
     try playerRoutes(protected)
+    try queueTransferRoutes(protected)
     try volumeRoutes(protected)
     try pairingRoutes(app, protected: protected)
     try liveActivityRoutes(protected)
