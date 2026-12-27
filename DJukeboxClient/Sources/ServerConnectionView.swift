@@ -41,9 +41,11 @@ public struct ServerConnectionView<Content: View>: View {
                 // offline because the search failed: say why, and offer a way out
                 if let reason = browser.searchFailure {
                     SearchFailureNotice(reason: reason, browser: browser)
+                        .transition(StatusFade())
                 }
                 content(client)
             }
+            .searchFailureMotion(browser.searchFailure)
         }
     }
 }
@@ -70,6 +72,18 @@ public struct ServerScanContent: View {
             ServerStatusView.failed(reason, browser)
         }
     }
+}
+
+public extension View {
+    // for the view holding a search failure's notice and what is below it
+    func searchFailureMotion(_ reason: String?) -> some View {
+        modifier(StatusAnimation(current: searchFailureKey(reason)))
+    }
+}
+
+// whether there is a notice; a different reason changes its text in place
+func searchFailureKey(_ reason: String?) -> StatusMotion<Bool> {
+    StatusMotion(shown: reason != nil)
 }
 
 // A compact card above the offline UI after a failed search.

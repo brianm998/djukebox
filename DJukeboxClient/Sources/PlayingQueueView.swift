@@ -72,6 +72,7 @@ public struct PlayingQueueView: View {
             .onChange(of: queue, initial: true) { previous = queue }
             .djListChrome()
         }
+        .downloadStatusMotion(trackFetcher)
     }
 
     // `shown` is the list the rows were drawn from

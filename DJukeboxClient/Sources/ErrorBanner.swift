@@ -32,6 +32,7 @@ func userDescription(of error: Error) -> String {
 public struct ErrorBanner: View {
     var trackFetcher: TrackFetcher
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.motion) private var motion
 
     private struct Showing: Equatable {
         let id: UUID?
@@ -42,23 +43,35 @@ public struct ErrorBanner: View {
         self.trackFetcher = trackFetcher
     }
 
+    // what the banner animates on: each report, even of the same failure
+    static func key(_ trackFetcher: TrackFetcher) -> UUID? { trackFetcher.userError?.id }
+
     public var body: some View {
-        Group {
+        let shown = Self.key(trackFetcher)
+        // a ZStack, not a Group: it stays while there is no error, to animate one in
+        ZStack {
             if let error = trackFetcher.userError {
-                Button(action: { trackFetcher.dismissError() }) {
-                    Label(error.message, systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(DJTheme.textPrimary)
-                        .multilineTextAlignment(.leading)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                        .background(RoundedRectangle(cornerRadius: 10).fill(DJTheme.panel))
-                        .overlay(RoundedRectangle(cornerRadius: 10)
-                                    .strokeBorder(Color.orange, lineWidth: 1.5))
+                // slides in and out; a second error only fades over the first
+                ZStack {
+                    Button(action: { trackFetcher.dismissError() }) {
+                        Label(error.message, systemImage: "exclamationmark.triangle.fill")
+                            .foregroundStyle(DJTheme.textPrimary)
+                            .multilineTextAlignment(.leading)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .background(RoundedRectangle(cornerRadius: 10).fill(DJTheme.panel))
+                            .overlay(RoundedRectangle(cornerRadius: 10)
+                                        .strokeBorder(Color.orange, lineWidth: 1.5))
+                    }
+                    .buttonStyle(.plain)
+                    .padding(12)
+                    .id(error.id)
+                    .transition(StatusFade())
                 }
-                .buttonStyle(.plain)
-                .padding(12)
+                .transition(MoveTransition(edge: .top).combined(with: StatusFade()))
             }
         }
+        .animation(motion.normal, value: shown)
         // a failure while the app is in the background (the lock screen buttons)
         // waits there until the app is in front
         .task(id: Showing(id: trackFetcher.userError?.id, active: scenePhase != .background)) {

@@ -41,8 +41,12 @@ public struct NaviArtistList: View {
                       .foregroundStyle((self.trackFetcher.artistCacheStatus[artist.Artist] ?? .none).color)
                 }
             }
+            // the rows of a first load appear at once, not with the status leaving
+            .animation(nil, value: trackFetcher.artists(matching: "").isEmpty)
             .djListChrome()
         }
+        .catalogStatusMotion(trackFetcher)
+        .downloadStatusMotion(trackFetcher)
         // Rooting this on NaviArtistList (the root of the iPhone browse
         // NavigationStack, see ContentView.tabView) means it covers both levels
         // of pushes: artist -> albums (handled right here) and, since the

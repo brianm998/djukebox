@@ -354,6 +354,7 @@ public struct PlayingTracksView: View {
             VersionLabel(server: trackFetcher.useLocalContentOnly ? nil : server)
                 .frame(maxWidth: .infinity)
         }
+        .playbackProblemMotion(trackFetcher)
     }
 }
 
