@@ -55,6 +55,7 @@ public final class AppPlayback: ObservableObject {
     // CarPlay connected: play on the phone. `attach` gets each client to show,
     // including ones that connect or replace it later in the drive.
     public func carPlayConnected(attach: @escaping @MainActor (Client) -> Void) {
+        PlaybackLog.shared.record("carplay connected")
         isCarPlayConnected = true
         queueTransfers.carPlayConnected()
         ensureStarted()
@@ -62,6 +63,7 @@ public final class AppPlayback: ObservableObject {
     }
 
     public func carPlayDisconnected() {
+        PlaybackLog.shared.record("carplay disconnected")
         isCarPlayConnected = false
         carPlayClients = nil
     }

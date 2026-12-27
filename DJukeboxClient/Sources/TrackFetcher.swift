@@ -870,7 +870,9 @@ public class TrackFetcher {
         }
     }
 
-    public func shuffleQueue() {
+    // The task ends with whether it was shuffled.
+    @discardableResult
+    public func shuffleQueue() -> Task<Bool, Never> {
         Task {
             await self.perform("Couldn't shuffle the queue") { try await $0.shuffleQueue() }
         }
@@ -1219,7 +1221,9 @@ public class TrackFetcher {
         (index.byAlbum[Self.albumStatusKey(artist: artist, album: album)] ?? []).sorted()
     }
 
-    public func clearPlayingQueue() {
+    // The task ends with whether it was cleared.
+    @discardableResult
+    public func clearPlayingQueue() -> Task<Bool, Never> {
         Task {
             await self.perform("Couldn't clear the queue") { _ = try await $0.clearPlayingQueue() }
         }

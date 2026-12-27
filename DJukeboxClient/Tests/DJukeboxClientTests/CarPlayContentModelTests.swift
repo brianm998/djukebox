@@ -8,9 +8,9 @@ private final class RecordingFetcher: TrackFetcher {
     var deadlines: [Date] = []
     override func playRandomTrack(fromDownloads: Bool) -> Task<Bool, Never> { calls.append("random"); return Task { true } }
     override func playNewRandomTrack(fromDownloads: Bool) -> Task<Bool, Never> { calls.append("new"); return Task { true } }
-    override func shuffleQueue() { calls.append("shuffle") }
+    override func shuffleQueue() -> Task<Bool, Never> { calls.append("shuffle"); return Task { true } }
     override func playUntil(date: Date, fromDownloads: Bool) -> Task<Bool, Never> { deadlines.append(date); return Task { true } }
-    override func clearPlayingQueue() { calls.append("clear") }
+    override func clearPlayingQueue() -> Task<Bool, Never> { calls.append("clear"); return Task { true } }
 }
 
 @MainActor
@@ -99,8 +99,68 @@ private func rig(cached: Set<String>, maxItems: Int = 100)
 
 private func titles(_ s: CarPlayScreen) -> [String] { s.sections.flatMap { $0.rows.map(\.title) } }
 
+// A log in its own file, and the events in it without their timestamps.
+func makeLog() -> PlaybackLog {
+    PlaybackLog(fileURL: FileManager.default.temporaryDirectory
+        .appendingPathComponent("carplay-\(UUID().uuidString).log"))
+}
+
+func loggedEvents(_ log: PlaybackLog) -> [String] {
+    log.contents().split(separator: "\n").map { String($0.drop { $0 != " " }.dropFirst()) }
+}
+
 @MainActor
 struct CarPlayContentModelTests {
+    @Test func eachActionLogsOneLineWithThePauseStateAndResult() async {
+        let log = makeLog()
+        defer { try? FileManager.default.removeItem(at: log.fileURL) }
+        let (_, fetcher, player) = rig(cached: ["a1"])
+        let model = CarPlayContentModel(trackFetcher: fetcher, playbackLog: log)
+        player.queued = [track("a1", artist: "Abba", album: "Arrival")]
+        player.isPaused = true
+        await model.perform(.play)
+        await model.perform(.pause)
+        player.fillFails = true
+        await model.perform(.playFor(1800))
+        await model.perform(.open(.albums(artist: "Abba")))
+        await model.perform(.requestClearQueue)
+        await model.perform(.none)
+        #expect(loggedEvents(log) == [
+            "carplay action play paused=yes->no queued=1 ok, opening Now Playing",
+            "carplay action pause paused=no->yes queued=1 ok",
+            "carplay action play-for paused=yes->yes queued=1 failed",
+        ])
+    }
+
+    @Test func theActionLogNamesNoArtistAlbumOrTitle() async {
+        let log = makeLog()
+        defer { try? FileManager.default.removeItem(at: log.fileURL) }
+        let (_, fetcher, _) = rig(cached: ["a1", "a2"])
+        let model = CarPlayContentModel(trackFetcher: fetcher, playbackLog: log)
+        await model.perform(.playAlbum(artist: "Abba", album: "Arrival"))
+        await model.perform(.playTrack(sha1: "a1"))
+        let events = loggedEvents(log)
+        #expect(events.count == 2)
+        #expect(events.first?.hasPrefix("carplay action play-album ") == true)
+        #expect(events.last?.hasPrefix("carplay action play-track a1 ") == true)
+        for name in ["Abba", "Arrival", "Ta1", "Ta2"] {
+            #expect(!log.contents().contains(name))
+        }
+    }
+
+    @Test func refreshingTheListsLogsNothing() {
+        let log = makeLog()
+        defer { try? FileManager.default.removeItem(at: log.fileURL) }
+        let (_, fetcher, _) = rig(cached: ["a1"])
+        let model = CarPlayContentModel(trackFetcher: nil, playbackLog: log)
+        let refresher = CarPlayRefresher(model: model, playbackLog: log) { _, _ in }
+        refresher.attach(trackFetcher: fetcher)
+        refresher.refresh()
+        refresher.limitsChanged()
+        refresher.detach()
+        #expect(loggedEvents(log).isEmpty)
+    }
+
     @Test func listLimitDeterminesMode() {
         #expect(CarPlayMode.from(listsLimited: false) == .parked)
         #expect(CarPlayMode.from(listsLimited: true) == .driving)

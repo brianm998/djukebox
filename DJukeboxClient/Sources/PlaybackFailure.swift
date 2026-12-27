@@ -7,6 +7,14 @@ public enum PlaybackProblem: Equatable, Sendable {
     case serverUnreachable
     case repeatedFailures   // several tracks in a row were unplayable
 
+    // What the playback log calls it
+    var logName: String {
+        switch self {
+        case .serverUnreachable: return "server-unreachable"
+        case .repeatedFailures:  return "repeated-failures"
+        }
+    }
+
     public var message: String {
         switch self {
         case .serverUnreachable: return "Server unreachable"

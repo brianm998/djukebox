@@ -1,4 +1,5 @@
 import Foundation
+import DJukeboxCommon
 
 // A small record of what playback did, kept in release builds too so that a
 // stop on the phone or in CarPlay can be explained afterwards. It is separate
@@ -50,6 +51,15 @@ public final class PlaybackLog: @unchecked Sendable {
     }
 
     static func trackID(_ hash: String) -> String { String(hash.prefix(8)) }
+
+    // A queue as CarPlay's events give it: "unknown" if it couldn't be read.
+    static func paused(_ queue: PlayingQueue?) -> String {
+        queue.map { $0.isPaused ? "yes" : "no" } ?? "unknown"
+    }
+
+    static func queued(_ queue: PlayingQueue?) -> String {
+        queue.map { String($0.tracks.count) } ?? "unknown"
+    }
 
     // Domains and codes only, down the chain of underlying errors: descriptions
     // and userInfo can carry the stream URL, and with it the server's address.
