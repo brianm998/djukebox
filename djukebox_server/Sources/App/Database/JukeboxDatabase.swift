@@ -1225,6 +1225,21 @@ public final class JukeboxDatabase: @unchecked Sendable {
         }
     }
 
+    // MARK: - play forever
+
+    private static let playForeverMetaKey = "play_forever"
+
+    /// Whether Play Forever is on. Off when unset.
+    public func playForever() throws -> Bool {
+        try metaValue(forKey: Self.playForeverMetaKey) == "1"
+    }
+
+    public func setPlayForever(_ enabled: Bool) throws {
+        try queue.sync {
+            try setMetaOnQueue(key: Self.playForeverMetaKey, value: enabled ? "1" : "0")
+        }
+    }
+
     // MARK: - low-level helpers (assume already on the serial queue)
 
     private func prepareOnQueue(_ sql: String) throws -> OpaquePointer? {

@@ -14,6 +14,7 @@ final class FakeAudioPlayer: AudioPlayerType, @unchecked Sendable {
     var playingTrackPosition: TimeInterval?
 
     private(set) var skipCount = 0
+    private(set) var resumeCount = 0
     private(set) var shuffleCount = 0
     private(set) var liveGains: [Double] = []
     private(set) var takeCount = 0
@@ -37,7 +38,10 @@ final class FakeAudioPlayer: AudioPlayerType, @unchecked Sendable {
         return true
     }
     func pause() { isPaused = true }
-    func resume() { isPaused = false }
+    func resume() {
+        isPaused = false
+        resumeCount += 1
+    }
     func clearQueue() { trackQueue.removeAll() }
 
     func move(track: AudioTrackType, fromIndex: Int, toIndex: Int) -> Bool {
