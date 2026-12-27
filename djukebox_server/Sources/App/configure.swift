@@ -2,6 +2,7 @@ import Vapor
 import Crypto
 import CryptoKit
 import DJukeboxCommon
+import os
 
 let trackFinder/*: TrackFinderType*/ = TrackFinder()
 
@@ -39,7 +40,33 @@ let pairingService = PairingService(database: jukeboxDatabase,
 // audio; the server itself never reassigns it.
 nonisolated(unsafe) var audioPlayer: any AudioPlayerType & Sendable = MacAudioPlayer(trackFinder: trackFinder,
                                                                                      historyWriter: historyWriter,
-                                                                                     volumeSource: volumeAdjustments)
+                                                                                     volumeSource: volumeAdjustments,
+                                                                                     pickWhenRunOut: { playForeverPick() })
+
+// The Play Forever setting, as stored in the database: read on the audio
+// player's queue and by every queue snapshot.
+let playForeverSetting = OSAllocatedUnfairLock(initialState: false)
+// so that concurrent changes leave the database and the setting agreeing
+private let playForeverWriteLock = NSLock()
+
+func savePlayForever(_ enabled: Bool) throws {
+    try playForeverWriteLock.withLock {
+        try jukeboxDatabase.setPlayForever(enabled)
+        playForeverSetting.withLock { $0 = enabled }
+    }
+}
+
+/// Reads the stored setting; off when it can't be read. Starts nothing.
+func loadPlayForever() {
+    let enabled: Bool
+    do {
+        enabled = try jukeboxDatabase.playForever()
+    } catch {
+        Log.e("could not read the Play Forever setting, leaving it off: \(error)")
+        enabled = false
+    }
+    playForeverSetting.withLock { $0 = enabled }
+}
 
 // where the music (and its *.json sidecars) live
 let musicDir = ProcessInfo.processInfo.environment["DJUKEBOX_MUSIC_DIR"] ?? "/qp/mp3/"
@@ -200,6 +227,8 @@ public func configure(_ app: Application) throws {
     } catch {
         Log.e("could not load history from database: \(error)")
     }
+
+    loadPlayForever()
 
     // advertise this server on the local network so clients can find it via mDNS
     // instead of a hardcoded IP address. Happens once the server has bound.

@@ -36,8 +36,10 @@ struct PlaybackSignature: Equatable, Sendable {
 }
 
 /// The signature of the live audio player, as the string StreamSession compares.
+/// It also has the Play Forever setting, which is no part of PlaybackSignature:
+/// a change of it alone is no Live Activity push.
 func queueSignature() -> String {
-    PlaybackSignature(player: audioPlayer).string
+    PlaybackSignature(player: audioPlayer).string + "|\(playForeverSetting.withLock { $0 })"
 }
 
 /// The lock-screen content for the live audio player: always server mode with
