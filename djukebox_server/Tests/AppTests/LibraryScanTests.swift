@@ -1,4 +1,5 @@
 @testable import App
+import CryptoKit
 import CSQLite
 import XCTest
 
@@ -211,5 +212,201 @@ final class LibraryScanTests: XCTestCase {
         let finder = TrackFinder()
         database.reconcile(musicDir: music.path, into: finder)
         XCTAssertEqual((finder.audioTrack(forHash: "spam") as? AudioTrack)?.Title, "12 Spam.mp3")
+    }
+
+    // MARK: - music with no sidecar
+
+    /// An MP3 of `frames` silent frames (26 ms each) behind an ID3v2.3 tag.
+    @discardableResult
+    private func writeMP3(_ path: String, frames: Int = 115,
+                          tags: [String: String] = [:]) throws -> Data {
+        var body = Data()
+        for (frame, value) in tags.sorted(by: { $0.key < $1.key }) {
+            let text = Data([0]) + Data(value.utf8)
+            body += Data(frame.utf8) + Data([0, 0, 0, UInt8(text.count), 0, 0]) + text
+        }
+        var data = Data()
+        if !body.isEmpty {
+            let size = [21, 14, 7, 0].map { UInt8((body.count >> $0) & 0x7f) }
+            data += Data("ID3".utf8) + Data([3, 0, 0] + size) + body
+        }
+        // MPEG-1 layer III, 128 kbit/s, 44.1 kHz: 417 bytes a frame
+        let frame = Data([0xff, 0xfb, 0x90, 0x00]) + Data(count: 413)
+        for _ in 0..<frames { data += frame }
+        let url = music.appendingPathComponent(path)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        try data.write(to: url)
+        return data
+    }
+
+    private func sha1(_ data: Data) -> String {
+        Insecure.SHA1.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func open() throws -> JukeboxDatabase {
+        try JukeboxDatabase(path: root.appendingPathComponent("db.sqlite").path)
+    }
+
+    private func catalog(_ database: JukeboxDatabase) -> [AudioTrack] {
+        let finder = TrackFinder()
+        database.reconcile(musicDir: music.path, into: finder)
+        return finder.tracks.values.compactMap { $0.0 as? AudioTrack }
+    }
+
+    private let tags = ["TIT2": "Song", "TPE1": "Singer", "TPE2": "The Band", "TALB": "Record",
+                        "TRCK": "3/10", "TCON": "Rock", "TYER": "1999"]
+
+    func testTaggedFileWithoutSidecar() throws {
+        let data = try writeMP3("sub/a.mp3", tags: tags)
+        // neither hidden files nor ones that are not audio are listed
+        try writeMP3(".hidden.mp3", frames: 10)
+        try Data("not audio".utf8).write(to: music.appendingPathComponent("protected.m4a"))
+        let database = try open()
+
+        let tracks = catalog(database)
+        XCTAssertEqual(tracks.count, 1)
+        let track = try XCTUnwrap(tracks.first)
+        XCTAssertEqual(track.SHA1, sha1(data))
+        XCTAssertEqual([track.Title, track.Credit, track.Artist, track.Album, track.TrackNumber,
+                        track.Genre, track.Year, track.Duration, track.Filename],
+                       ["Song", "Singer", "The Band", "Record", "3/10", "Rock", "1999",
+                        "0:00:03", "a.mp3"])
+
+        // the file that is not audio is no disk error: what is gone is flagged
+        try writeMP3("b.MP3", frames: 20)
+        try FileManager.default.removeItem(at: music.appendingPathComponent("sub/a.mp3"))
+        XCTAssertEqual(catalog(database).map(\.Title), ["b"])
+        XCTAssertEqual(try stored(database).count, 1)
+    }
+
+    func testUntaggedFilesAreNamedFromTheirPaths() throws {
+        try writeMP3("Masterplan=Aeronautics=04=I'm_Not_Afraid.mp3", frames: 10)
+        try writeMP3("Some_One=A_Song.mp3", frames: 11)
+        try writeMP3("The_Artist/The Album/A_Title.mp3", frames: 12)
+        try writeMP3("loose.Mp3", frames: 13)
+
+        let names = try catalog(open()).map {
+            [$0.Artist, $0.Credit, $0.Album ?? "-", $0.TrackNumber ?? "-", $0.Title]
+              .joined(separator: "|")
+        }
+        XCTAssertEqual(Set(names), [
+            "Masterplan|Masterplan|Aeronautics|04|I'm Not Afraid",
+            "Some One|Some One|-|-|A Song",
+            "The Artist|The Artist|The Album|-|A Title",
+            "Unknown Artist|Unknown Artist|-|-|loose",
+        ])
+    }
+
+    func testSidecarAddedLaterReplacesTheTagEntry() throws {
+        for viaIngest in [false, true] {
+            // the sidecar's hash is the file's, or not
+            for sameHash in [true, false] {
+                let data = try writeMP3("a.mp3", tags: tags)
+                let database = try open()
+                let finder = TrackFinder()
+                database.reconcile(musicDir: music.path, into: finder)
+                XCTAssertEqual(Array(finder.tracks.keys), [sha1(data)])
+
+                let hash = sameHash ? sha1(data) : "other"
+                let sidecar = ["Artist": "Queen", "Band": "Queen", "Title": "From Sidecar",
+                               "Filename": "a.mp3", "SHA1": hash]
+                try JSONEncoder().encode(sidecar)
+                  .write(to: music.appendingPathComponent("a.json"))
+                if viaIngest {
+                    let report = try database.ingest(directory: music.path,
+                                                     musicDir: music.path, into: finder)
+                    XCTAssertEqual(report.ingested, 1)
+                } else {
+                    database.reconcile(musicDir: music.path, into: finder)
+                }
+                XCTAssertEqual(Array(finder.tracks.keys), [hash])
+                XCTAssertEqual(finder.tracks[hash]?.1.count, 1)
+                XCTAssertEqual((finder.audioTrack(forHash: hash) as? AudioTrack)?.Title,
+                               "From Sidecar")
+                XCTAssertEqual(try stored(database), [hash])
+                XCTAssertEqual(database.count(ofTable: "track_files"), 1)
+
+                for name in ["a.json", "a.mp3"] {
+                    try FileManager.default.removeItem(at: music.appendingPathComponent(name))
+                }
+                try FileManager.default.removeItem(at: root.appendingPathComponent("db.sqlite"))
+            }
+        }
+    }
+
+    func testACopyWithoutSidecarDoesNotOverrideTheSidecar() throws {
+        let data = try writeMP3("a.mp3", tags: tags)
+        try writeMP3("sub/copy.mp3", tags: tags)
+        let sidecar = ["Artist": "Queen", "Band": "Queen", "Title": "From Sidecar",
+                       "Filename": "a.mp3", "SHA1": sha1(data)]
+        try JSONEncoder().encode(sidecar).write(to: music.appendingPathComponent("a.json"))
+        let database = try open()
+
+        XCTAssertEqual(catalog(database).map(\.Title), ["From Sidecar"])
+        XCTAssertEqual(catalog(database).map(\.Title), ["From Sidecar"])
+    }
+
+    func testUnchangedFilesAreNotHashedAgain() throws {
+        let mtime = Date(timeIntervalSince1970: 1_700_000_000)
+        let url = music.appendingPathComponent("a.mp3")
+        let data = try writeMP3("a.mp3", frames: 20)
+        try FileManager.default.setAttributes([.modificationDate: mtime], ofItemAtPath: url.path)
+        let database = try open()
+        XCTAssertEqual(scan(database), [sha1(data)])
+
+        // other content under the same time: only hashing it would tell
+        let other = try writeMP3("a.mp3", frames: 21)
+        try FileManager.default.setAttributes([.modificationDate: mtime], ofItemAtPath: url.path)
+        XCTAssertEqual(scan(database), [sha1(data)])
+
+        try FileManager.default.setAttributes([.modificationDate: mtime.addingTimeInterval(1)],
+                                              ofItemAtPath: url.path)
+        XCTAssertEqual(scan(database), [sha1(other)])
+        XCTAssertEqual(try stored(database), [sha1(other)])
+    }
+
+    func testBatchesAreSavedAndPublishedDuringTheScan() throws {
+        for index in 1...3 { try writeMP3("\(index).mp3", frames: 10 + index) }
+        let database = try open()
+        database.directBatchSize = 2
+        let finder = TrackFinder()
+        var published: [Int] = []
+        var saved: [Int] = []
+        database.afterDirectBatch = {
+            published.append(finder.tracks.count)
+            // what a restart would find
+            saved.append((try? self.stored(database).count) ?? -1)
+        }
+        database.reconcile(musicDir: music.path, into: finder)
+        XCTAssertEqual(published, [2, 3])
+        XCTAssertEqual(saved, [2, 3])
+    }
+
+    func testDiscoverReadsFilesWithoutSidecarAndLeavesTheFolderAlone() throws {
+        try writeMP3("sub/a.mp3", tags: tags)
+        try writeMP3("sub/b.mp3", frames: 10)
+        try Data().write(to: music.appendingPathComponent("sub/empty.mp3"))
+        func contents() throws -> [String] {
+            try FileManager.default.subpathsOfDirectory(atPath: music.path).sorted().map {
+                let path = music.appendingPathComponent($0).path
+                let attributes = try FileManager.default.attributesOfItem(atPath: path)
+                return "\($0) \(attributes[.size]!) \(attributes[.modificationDate]!)"
+            }
+        }
+        let before = try contents()
+        let database = try open()
+        let finder = TrackFinder()
+        for _ in 1...2 {
+            let report = try database.ingest(directory: music.path + "/sub",
+                                             musicDir: music.path, into: finder)
+            XCTAssertEqual(report.ingested, 2)
+            XCTAssertEqual(report.failures.count, 1)
+        }
+        XCTAssertEqual(finder.tracks.count, 2)
+        // a scan stores the same paths
+        XCTAssertEqual(scan(database).count, 2)
+        XCTAssertEqual(database.count(ofTable: "track_files"), 2)
+        XCTAssertEqual(try contents(), before)
     }
 }
