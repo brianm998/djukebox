@@ -6,7 +6,8 @@
 #                   $STUB_INSTALLED, when set
 #   -exportArchive  copies the export options to $XCODE_OPTIONS, when set; fails
 #                   when FAIL_EXPORT=true; zips $STUB_IPA_DIR/Payload, when set,
-#                   into DJukebox.ipa
+#                   into DJukebox.ipa; makes an empty DJukebox.pkg when
+#                   STUB_PKG=true
 (IFS=$'\t'; printf '%s\n' "$*") >> "$XCODE_CALLS"
 mode="$1"
 contents=""
@@ -20,7 +21,7 @@ while [ $# -gt 0 ]; do
   shift
 done
 if [ "$mode" = archive ]; then
-  [ -z "${STUB_INSTALLED:-}" ] || find "$HOME/Library" -name '*.mobileprovision' > "$STUB_INSTALLED"
+  [ -z "${STUB_INSTALLED:-}" ] || find "$HOME/Library" -type f -name '*provision*' > "$STUB_INSTALLED"
   app="$archive/Products/Applications/Stub.app/$contents"
   mkdir -p "$app"
   cp "$STUB_INFO_PLIST" "$app/Info.plist"
@@ -32,5 +33,9 @@ elif [ "$mode" = -exportArchive ]; then
   if [ -n "${STUB_IPA_DIR:-}" ]; then
     mkdir -p "$out"
     (cd "$STUB_IPA_DIR" && zip -qr "$out/DJukebox.ipa" Payload)
+  fi
+  if [ "${STUB_PKG:-}" = true ]; then
+    mkdir -p "$out"
+    : > "$out/DJukebox.pkg"
   fi
 fi
