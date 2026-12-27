@@ -1,10 +1,14 @@
 import Foundation
+import Network
 import Observation
 import DJukeboxCommon
 
 // Moves the server's playing queue to this device, keeping the song and the
 // position. The server plays on while the song is made ready here; only then is
 // its queue taken. Neither a play nor a skip: no history is written.
+//
+// The moved queue is then kept playing away from home: all of it is downloaded,
+// and the app goes offline once that is done or the local network is gone.
 @MainActor
 @Observable
 public final class QueueTransfer {
@@ -18,7 +22,22 @@ public final class QueueTransfer {
         case failed(String)
     }
 
+    // how many of the moved queue's songs are downloaded
+    public struct SongCount: Equatable, Sendable {
+        public let here: Int
+        public let total: Int
+    }
+
     public private(set) var state: State = .idle
+
+    // the hashes last moved here; empty once there is nothing left to look after
+    private var movedHashes: Set<String> = []
+    @ObservationIgnored private var hasLocalNetwork = true
+    @ObservationIgnored private var networkTask: Task<Void, Never>?
+    // whether there is WiFi or Ethernet: now, then as it changes (tests replace it)
+    @ObservationIgnored var localNetwork: @MainActor () -> AsyncStream<Bool> = {
+        QueueTransfer.systemLocalNetwork()
+    }
 
     // shortened by tests
     @ObservationIgnored var downloadLimit: Duration = .seconds(5)
@@ -47,14 +66,14 @@ public final class QueueTransfer {
     }
 
     @ObservationIgnored private weak var fetcher: TrackFetcher?
-    @ObservationIgnored private let givenServer: (any QueueTransferServing)?
+    // nil is the fetcher's own (tests replace it)
+    @ObservationIgnored var server: (any QueueTransferServing)?
     @ObservationIgnored private(set) var task: Task<Void, Never>?
     @ObservationIgnored private var isRetired = false
 
-    // a nil server is the fetcher's own
     init(fetcher: TrackFetcher, server: (any QueueTransferServing)? = nil) {
         self.fetcher = fetcher
-        self.givenServer = server
+        self.server = server
     }
 
     // Does nothing while a move is under way or waiting to be confirmed.
@@ -89,6 +108,86 @@ public final class QueueTransfer {
     func retire() {
         isRetired = true
         cancel()
+        forgetMovedQueue()
+    }
+
+    // nil when there is no moved queue shown, or all of it is downloaded
+    public var songsOnPhone: SongCount? {
+        guard let fetcher, fetcher.queueType == .local else { return nil }
+        let queue = (fetcher.currentTrack.map { [$0] } ?? []) + fetcher.pendingTracks
+        return Self.songCount(queue: queue.map { $0.SHA1 }, moved: movedHashes,
+                              cached: fetcher.cachedTrackSHA1s)
+    }
+
+    // A song queued twice counts twice, as it is listed twice.
+    static func songCount(queue: [String], moved: Set<String>,
+                          cached: Set<String>) -> SongCount?
+    {
+        let songs = queue.filter(moved.contains)
+        let here = songs.filter(cached.contains).count
+        return here < songs.count ? SongCount(here: here, total: songs.count) : nil
+    }
+
+    private func keepPlayingAway(_ tracks: [AudioTrack]) {
+        guard let fetcher else { return }
+        forgetMovedQueue()
+        movedHashes = Set(tracks.map { $0.SHA1 })
+        // asked for while online, since that is what the requests are built from
+        fetcher.cache(tracks: tracks)
+        let updates = localNetwork()
+        networkTask = Task { [weak self] in
+            for await available in updates {
+                guard !Task.isCancelled, let self else { return }
+                self.hasLocalNetwork = available
+                self.checkMovedQueue()
+            }
+        }
+        checkMovedQueue()
+    }
+
+    func forgetMovedQueue() {
+        networkTask?.cancel()
+        networkTask = nil
+        hasLocalNetwork = true
+        if !movedHashes.isEmpty { movedHashes = [] }
+    }
+
+    // Go offline if it is time to. The client and player stay, so playback isn't
+    // interrupted. Only ever after a move.
+    func checkMovedQueue() {
+        guard !movedHashes.isEmpty, let fetcher, let local = localPlayer,
+              fetcher.queueType == .local
+        else { return }
+        let queued = local.queuedHashes.filter(movedHashes.contains)
+        guard !queued.isEmpty else {
+            forgetMovedQueue()
+            return
+        }
+        let lost = !hasLocalNetwork
+        if !fetcher.useLocalContentOnly,
+           lost || queued.allSatisfy(fetcher.cachedTrackSHA1s.contains)
+        {
+            Log.i(lost ? "left the local network: going offline"
+                       : "the moved queue is downloaded: going offline")
+            fetcher.useLocalContentOnly = true
+            fetcher.persistRuntimeState()
+            fetcher.refreshQueue()
+        }
+        // at once: a stream would otherwise wait for its request to time out
+        if lost { (local.player as? AVDoghouseAudioPlayer)?.serverWasLost() }
+    }
+
+    nonisolated static func systemLocalNetwork() -> AsyncStream<Bool> {
+        AsyncStream { continuation in
+            let monitor = NWPathMonitor()
+            monitor.pathUpdateHandler = { path in
+                continuation.yield(path.status == .satisfied
+                                   && (path.usesInterfaceType(.wifi)
+                                       || path.usesInterfaceType(.wiredEthernet)))
+            }
+            continuation.onTermination = { _ in monitor.cancel() }
+            monitor.start(queue: DispatchQueue(label: "djukebox.local-network"))
+        }
     }
 
     private var localPlayer: AsyncAudioPlayer? {
@@ -120,7 +219,7 @@ public final class QueueTransfer {
     // cancelled move changes nothing.
     private func move(confirmed: Bool) async throws {
         guard let fetcher, let local = localPlayer,
-              let server = givenServer ?? fetcher.queues[.remote] as? any QueueTransferServing,
+              let server = self.server ?? fetcher.queues[.remote] as? any QueueTransferServing,
               !fetcher.useLocalContentOnly
         else { throw Failed(message: "Not connected to a server.") }
         // the move couldn't be saved, and the saved queue would be added to it
@@ -254,10 +353,12 @@ public final class QueueTransfer {
             return
         }
         fetcher.learn(taken.tracks)
+        forgetMovedQueue()   // an earlier move's songs say nothing about this one
         local.startHandoff(handoff)
         try fetcher.watch(queue: .local)
         fetcher.persistRuntimeState()
         state = .idle
+        keepPlayingAway(taken.tracks)
     }
 
     private static func message(for error: Error) -> String {
