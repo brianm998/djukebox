@@ -20,7 +20,7 @@ next = "test"
 [step.test]
 type = "test"
 category = "testing"
-suites = ["swift-common", "swift-server", "swift-client", "swift-server-setup", "swift-app-mac", "swift-app-ios", "release-scripts"]
+suites = ["swift-common", "swift-common-tsan", "swift-server", "swift-client", "swift-server-setup", "swift-app-mac", "swift-app-ios", "release-scripts"]
 max_rounds = 3
 on_red = "develop"
 next = "land"
@@ -49,7 +49,7 @@ when = ["development", "test_step"]
 # runs every suite. A path two globs name gets both lists, so a README inside a package still runs
 # that package's suite.
 [impact]
-"DJukeboxCommon/**" = ["swift-common", "swift-server", "swift-client", "swift-app-mac", "swift-app-ios"]
+"DJukeboxCommon/**" = ["swift-common", "swift-common-tsan", "swift-server", "swift-client", "swift-app-mac", "swift-app-ios"]
 "DJukeboxCommon/Sources/DJukeboxCommon/Version.swift" = ["release-scripts"]
 "DJukeboxClient/**" = ["swift-client", "swift-app-mac", "swift-app-ios"]
 "djukebox_server/**" = ["swift-server"]
@@ -64,8 +64,8 @@ when = ["development", "test_step"]
 "djukebox_server/scripts/**" = ["release-scripts", "swift-server-setup"]
 "djukebox_server/launchd/**" = ["release-scripts", "swift-server-setup"]
 # What the Swift suites themselves run.
-"scripts/ci/**" = ["swift-common", "swift-server", "swift-client", "swift-server-setup", "swift-app-mac", "swift-app-ios"]
-"scripts/check-warnings.sh" = ["swift-common", "swift-server", "swift-client", "swift-server-setup", "swift-app-mac", "swift-app-ios"]
+"scripts/ci/**" = ["swift-common", "swift-common-tsan", "swift-server", "swift-client", "swift-server-setup", "swift-app-mac", "swift-app-ios"]
+"scripts/check-warnings.sh" = ["swift-common", "swift-common-tsan", "swift-server", "swift-client", "swift-server-setup", "swift-app-mac", "swift-app-ios"]
 "scripts/preflight-ios-simulator.sh" = ["swift-app-ios"]
 "docs/**" = []
 "**/*.md" = []
@@ -79,6 +79,16 @@ when = ["development", "test_step"]
 level = "fast"
 build = "bash scripts/ci/test-package.sh --build DJukeboxCommon 2>&1"
 command = "bash scripts/ci/test-package.sh --test DJukeboxCommon 2>&1"
+parser = "swift-testing"
+min_tests = 1
+
+# The same tests under Thread Sanitizer, as ci.yml runs them: MacAudioPlayerConcurrencyTests
+# proves nothing without it. Its own scratch path, so instrumented objects do not mix with
+# swift-common's.
+[suite.swift-common-tsan]
+level = "fast"
+build = "bash scripts/ci/test-package.sh --build DJukeboxCommon --sanitize=thread --scratch-path .build/tsan 2>&1"
+command = "TSAN_OPTIONS=halt_on_error=1 bash scripts/ci/test-package.sh --test DJukeboxCommon --sanitize=thread --scratch-path .build/tsan 2>&1"
 parser = "swift-testing"
 min_tests = 1
 
