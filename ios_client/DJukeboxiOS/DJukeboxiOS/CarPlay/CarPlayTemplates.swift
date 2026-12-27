@@ -69,9 +69,11 @@ final class CarPlayTemplates {
     private let actionsTemplate: CPListTemplate
     let root: CPTabBarTemplate
     private var errorSubscription: AnyCancellable?
-    private lazy var refresher = CarPlayRefresher(model: model) { [weak self] list, screen in
+    private lazy var refresher = CarPlayRefresher(model: model, alert: { [weak self] message in
+        self?.showError(message)
+    }, apply: { [weak self] list, screen in
         self?.update(list, with: screen)
-    }
+    })
 
     init(interfaceController: CPInterfaceController) {
         self.interfaceController = interfaceController
