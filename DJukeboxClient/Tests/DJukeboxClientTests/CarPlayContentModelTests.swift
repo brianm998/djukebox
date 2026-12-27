@@ -156,6 +156,82 @@ struct CarPlayContentModelTests {
         #expect(onHour.sections.first?.rows.first?.action == .playUntil(midnight.addingTimeInterval(3600)))
     }
 
+    private func playForeverRows(_ model: CarPlayContentModel) -> [CarPlayRow] {
+        model.screen(for: .actions).sections.flatMap(\.rows).filter { $0.title.hasPrefix("Play Forever") }
+    }
+
+    private func queue(playForever: Bool?) -> PlayingQueue {
+        PlayingQueue(isPaused: false, tracks: [], playingTrackDuration: nil,
+                     playingTrackPosition: nil, playForever: playForever)
+    }
+
+    @Test func playForeverRowFollowsTheSettingAndSendsTheOpposite() async throws {
+        let rig = try PlayForeverLocalTests().makeRig(downloaded: ["a"])
+        defer { rig.tearDown() }
+        rig.fetcher.cachedTrackSHA1s = ["a"]
+        try rig.fetcher.watch(queue: .local)
+        let model = CarPlayContentModel(trackFetcher: rig.fetcher)
+
+        for (isOn, title) in [(false, "Play Forever: Off"), (true, "Play Forever: On")] {
+            rig.fetcher.update(playingQueue: queue(playForever: isOn))
+            #expect(playForeverRows(model).map(\.title) == [title])
+            #expect(playForeverRows(model).map(\.action) == [.setPlayForever(!isOn)])
+        }
+        #expect(Array(titles(model.screen(for: .actions)).suffix(3))
+                == ["Play Until…", "Play Forever: On", "Clear Queue"])
+        #expect(await model.perform(.setPlayForever(true)))
+        #expect(rig.queue.playForever)
+        #expect(await model.perform(.setPlayForever(false)))
+        #expect(!rig.queue.playForever)
+
+        // a server too old to have it
+        rig.fetcher.update(playingQueue: queue(playForever: nil))
+        #expect(playForeverRows(model).isEmpty)
+    }
+
+    @Test func playForeverRowWithNothingToPickIsShownOnlyWhileOn() {
+        let fetcher = makeFetcher()
+        let model = CarPlayContentModel(trackFetcher: fetcher)
+        fetcher.update(playingQueue: queue(playForever: false))
+        #expect(playForeverRows(model).isEmpty)
+        fetcher.update(playingQueue: queue(playForever: true))
+        #expect(titles(model.screen(for: .actions))
+                == ["Shuffle Queue", "Play Forever: On", "Clear Queue"])
+    }
+
+    @Test func playForeverChangedElsewhereRedrawsActions() async {
+        let (model, fetcher, _) = rig(cached: ["a1"])
+        fetcher.update(playingQueue: queue(playForever: false))
+        var updates: [CarPlayScreen] = []
+        let refresher = CarPlayRefresher(model: model, delay: .zero) { list, screen in
+            if list == .actions { updates.append(screen) }
+        }
+        refresher.attach(trackFetcher: fetcher)
+        updates = []
+        fetcher.update(playingQueue: queue(playForever: true))
+        await refresher.pending?.value
+        #expect(updates.count == 1)
+        #expect(updates.first.map(titles)?.contains("Play Forever: On") == true)
+        refresher.detach()
+    }
+
+    @Test func switchingPlayForeverOffKeepsTheCurrentSongPlaying() async throws {
+        let rig = try PlayForeverLocalTests().makeRig(downloaded: ["a", "b"])
+        defer { rig.tearDown() }
+        rig.player.play(sha1Hash: "a")
+        rig.queue.playForever = true
+        try rig.fetcher.watch(queue: .local)
+        rig.fetcher.update(playingQueue: queue(playForever: true))
+        let model = CarPlayContentModel(trackFetcher: rig.fetcher)
+
+        let action = try #require(playForeverRows(model).first?.action)
+        #expect(await model.perform(action))
+
+        #expect(!rig.queue.playForever)
+        #expect(rig.playing == "a")
+        #expect(!rig.player.isPaused)
+    }
+
     @Test func emptyCacheShowsNoDownloads() {
         let (model, _, _) = rig(cached: [])
         #expect(model.screen(for: .letters).emptyMessage == "No downloaded tracks")
