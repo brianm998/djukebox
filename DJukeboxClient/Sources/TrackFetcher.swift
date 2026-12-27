@@ -455,7 +455,10 @@ public class TrackFetcher {
 
     public var queueType: PlayingQueueType {
         get { source?.queueType ?? ownQueueType }
-        set { ownQueueType = newValue }
+        set {
+            if ownQueueType != newValue { resetOnNextQueue() }
+            ownQueueType = newValue
+        }
     }
     private var ownQueueType: PlayingQueueType = .local
 
@@ -831,7 +834,20 @@ public class TrackFetcher {
         }
     }
 
+    // The old song can stay on screen until the new queue arrives. Change
+    // identity with that first snapshot, even if it repeats the same song.
+    private(set) var queueSession = UUID()
+    @ObservationIgnored private var awaitingFirstQueue = false
+
+    func resetOnNextQueue() {
+        awaitingFirstQueue = true
+    }
+
     func update(playingQueue: PlayingQueue) {
+        if awaitingFirstQueue {
+            awaitingFirstQueue = false
+            queueSession = UUID()
+        }
         self.audioPlayer.player?.noteQueue(playingQueue)
         self.playingQueueUpdates.send(playingQueue)
         // only publish what changed: this runs every second, paused or not
