@@ -24,20 +24,6 @@ REQUIRED = ["aps-environment", CARPLAY, SIRI]
 SECRETS = %w[IOS_DIST_CERTIFICATE_P12_BASE64 IOS_DIST_CERTIFICATE_PASSWORD
              IOS_APP_PROFILE_BASE64 IOS_ACTIVITY_PROFILE_BASE64]
 
-def xml(value)
-  case value
-  when Hash then "<dict>#{value.map { |k, v| "<key>#{k}</key>#{xml(v)}" }.join}</dict>"
-  when Array then "<array>#{value.map { |v| xml(v) }.join}</array>"
-  when true, false then "<#{value}/>"
-  when Time then "<date>#{value.utc.strftime('%Y-%m-%dT%H:%M:%SZ')}</date>"
-  else value.start_with?("data:") ? "<data>#{value[5..]}</data>" : "<string>#{value.gsub('&', '&amp;')}</string>"
-  end
-end
-
-def plist(value)
-  %(<?xml version="1.0" encoding="UTF-8"?><plist version="1.0">#{xml(value)}</plist>)
-end
-
 def entitlements(bundle, aps: "production")
   base = { "application-identifier" => "#{TEAM}.#{bundle}", "get-task-allow" => false }
   return base unless bundle == APP
