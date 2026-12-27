@@ -470,9 +470,9 @@ public class TrackFetcher {
         }
     }
 
-    // Only the queue list observes this. Wait for the first actual queue,
+    // The queue list and the playback controls observe this. Wait for the first actual queue,
     // including an empty or unchanged one, before establishing its identity.
-    private(set) var queueSource: UUID?
+    public private(set) var queueSource: UUID?
 
     func streamConnected() {
         if queueType == .remote {
