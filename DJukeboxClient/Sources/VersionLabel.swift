@@ -83,6 +83,11 @@ public struct VersionLabel: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             versionLine
+            #if os(iOS)
+            ShareLink("Share playback log", item: PlaybackLog.shared.fileURL)
+                .font(.caption)
+                .buttonStyle(.borderless)
+            #endif
             if let staleNotice {
                 Text(staleNotice)
                     .font(.caption2)

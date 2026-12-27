@@ -36,6 +36,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 #endif
 
         Log.i("Application Starting")
+        startPlaybackLog()
 
         // make sure that the app can play audio in the background
         let session = AVAudioSession.sharedInstance()
@@ -56,6 +57,24 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         }
 
         return true
+    }
+
+    // Kept in release builds too, and shareable from the version line. The
+    // SwiftUI lifecycle doesn't call the delegate's foreground/background
+    // methods, so those come from the notifications.
+    private func startPlaybackLog() {
+        let log = PlaybackLog.shared
+        log.enable()
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+        log.record("app launched, version \(build ?? "unknown")")
+        for (name, event) in [(UIApplication.didEnterBackgroundNotification, "app background"),
+                              (UIApplication.willEnterForegroundNotification, "app foreground")]
+        {
+            // never removed: the delegate lives as long as the process
+            _ = NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { _ in
+                log.record(event)
+            }
+        }
     }
 
     // In-app handling of "Play <artist> on DJukebox" (INPlayMediaIntent).
