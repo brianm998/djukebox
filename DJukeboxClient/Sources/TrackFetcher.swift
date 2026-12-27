@@ -429,6 +429,19 @@ public class TrackFetcher {
     // whether the queue being watched is paused
     public private(set) var isPaused = false
 
+    // Play Forever on the queue being watched; nil while unknown, or if its
+    // server is too old to have it
+    public var playForever: Bool? {
+        if let source { return source.playForever }
+        return ownPlayForever
+    }
+    private var ownPlayForever: Bool?
+
+    // With Play Forever on and nothing to pause, Play starts a song.
+    public var showsPlayButton: Bool {
+        isPaused || (playForever == true && currentTrack == nil)
+    }
+
     // position and time remaining; views showing them observe this object
     public let progress: PlaybackProgress
 
@@ -577,6 +590,13 @@ public class TrackFetcher {
         return succeeded
     }
 
+    @discardableResult
+    public func setPlayForever(_ enabled: Bool) async -> Bool {
+        await perform("Couldn't switch Play Forever \(enabled ? "on" : "off")") {
+            try await $0.setPlayForever(enabled)
+        }
+    }
+
     // Queue one track; nil (and the user is told) if that failed.
     @discardableResult
     public func playTrack(withHash sha1: String) async -> AudioTrack? {
@@ -620,6 +640,11 @@ public class TrackFetcher {
                audioPlayer.player != nil
             {
                 persistRuntimeState()
+            }
+            if queue != queueType {
+                // the other queue's setting, and any read of it still to come
+                ownPlayForever = nil
+                queueReadShown = queueReadsStarted
             }
             self.updatePlayingQueue(to: player)
             if self.queueType != queue { self.queueType = queue }
@@ -788,6 +813,7 @@ public class TrackFetcher {
         let problem = self.audioPlayer.player?.playbackProblem
         if self.playbackProblem != problem { self.playbackProblem = problem }
         if self.isPaused != playingQueue.isPaused { self.isPaused = playingQueue.isPaused }
+        if self.ownPlayForever != playingQueue.playForever { self.ownPlayForever = playingQueue.playForever }
 
         let current = playingQueue.tracks.first
         if !Self.sameContent(self.currentTrack.map { [$0] } ?? [], current.map { [$0] } ?? []) {

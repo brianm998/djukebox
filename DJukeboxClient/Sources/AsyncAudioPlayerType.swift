@@ -39,6 +39,8 @@ public protocol AsyncAudioPlayerType {
     func resumePlaying() async throws -> Bool
     func shuffleQueue() async throws
     func playUntil(date: Date) async throws -> PlayingQueue
+    // switch this queue's Play Forever on or off
+    func setPlayForever(_ enabled: Bool) async throws
 
     // Immediately set the currently-playing track's playback gain (dB) for live
     // auditioning of a volume adjustment. Routes to the server (remote queue) or
