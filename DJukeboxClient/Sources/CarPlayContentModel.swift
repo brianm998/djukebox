@@ -53,6 +53,7 @@ public enum CarPlayAction: Equatable, Sendable {
     case playUntil(Date)
     case setPlayForever(Bool)
     case requestClearQueue, confirmedClearQueue
+    case play, pause
     case none
 }
 
@@ -167,10 +168,15 @@ public final class CarPlayContentModel {
         if let current = fetcher.currentTrack { tracks.append(current) }
         tracks.append(contentsOf: fetcher.pendingTracks)
         guard !tracks.isEmpty else { return placeholder("Queue", Self.emptyQueueMessage) }
-        let rows = tracks.prefix(maxItems).enumerated().map { index, track in
+        let paused = fetcher.isPaused
+        let playPause = CarPlayRow(title: paused ? "Play" : "Pause", subtitle: nil,
+                                   action: paused ? .play : .pause)
+        let state = paused ? "Paused" : "Now playing"
+        // the Play/Pause row counts towards the car's limit
+        let rows = [playPause] + tracks.prefix(maxItems - 1).enumerated().map { index, track in
             CarPlayRow(title: track.Title,
                        subtitle: index == 0 && fetcher.currentTrack != nil
-                           ? "Now playing · \(track.Artist)" : track.Artist,
+                           ? "\(state) · \(track.Artist)" : track.Artist,
                        action: .none)
         }
         return CarPlayScreen(title: "Queue", sections: [CarPlaySection(header: nil, rows: rows)],
@@ -330,6 +336,13 @@ public final class CarPlayContentModel {
                 fetcher.playUntil(date: date)
             case .setPlayForever(let enabled):
                 return await fetcher.setPlayForever(enabled)
+            case .play:
+                return await fetcher.perform("Couldn't resume playing") { _ = try await $0.resumePlaying() }
+            case .pause:
+                // the row may be stale, and pausing a paused local player resumes it
+                return await fetcher.perform("Couldn't pause") {
+                    if !$0.isPaused { _ = try await $0.pausePlaying() }
+                }
             case .confirmedClearQueue:
                 fetcher.clearPlayingQueue()
             case .requestClearQueue, .open, .none:

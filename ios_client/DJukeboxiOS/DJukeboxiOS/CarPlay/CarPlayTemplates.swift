@@ -134,6 +134,11 @@ final class CarPlayTemplates {
         let item = CPListItem(text: row.title, detailText: row.subtitle)
         loadArtwork(for: row, into: item)
         switch row.action {
+        case .play: item.setImage(UIImage(systemName: "play.fill"))
+        case .pause: item.setImage(UIImage(systemName: "pause.fill"))
+        default: break
+        }
+        switch row.action {
         case .none:
             item.handler = { _, completion in completion() }
         case .requestClearQueue:

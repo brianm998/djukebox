@@ -38,8 +38,9 @@ private final class FakePlayer: AsyncAudioPlayerType {
     func playRandomTrack(forArtist artist: String) async throws -> AudioTrack { throw AudioPlayerError.noTrackAvailable }
     func playNewRandomTrack() async throws -> AudioTrack { throw AudioPlayerError.noTrackAvailable }
     func playNewRandomTrack(forArtist artist: String) async throws -> AudioTrack { throw AudioPlayerError.noTrackAvailable }
-    func pausePlaying() async throws -> Bool { true }
-    func resumePlaying() async throws -> Bool { true }
+    // a toggle, as the on-device player's is
+    func pausePlaying() async throws -> Bool { calls.append("pause"); isPaused.toggle(); return true }
+    func resumePlaying() async throws -> Bool { calls.append("resume"); isPaused = false; return true }
     func shuffleQueue() {}
     func setPlayForever(_ enabled: Bool) async throws {}
     func playUntil(date: Date) async throws -> PlayingQueue {
@@ -308,8 +309,76 @@ struct CarPlayContentModelTests {
         fetcher.currentTrack = track("b1", artist: "Beck", album: "Odelay")
         fetcher.pendingTracks = [track("c1", artist: "Cher", album: "Believe")]
         let s = model.queueScreen()
-        #expect(titles(s) == ["Tb1", "Tc1"])
-        #expect(s.sections[0].rows[0].subtitle == "Now playing · Beck")
+        #expect(titles(s) == ["Pause", "Tb1", "Tc1"])
+        #expect(s.sections[0].rows.map(\.subtitle) == [nil, "Now playing · Beck", "Cher"])
+        #expect(s.sections[0].rows.map(\.action) == [.pause, .none, .none])
+    }
+
+    private func playingQueue(paused: Bool, _ tracks: [AudioTrack]) -> PlayingQueue {
+        PlayingQueue(isPaused: paused, tracks: tracks, playingTrackDuration: nil, playingTrackPosition: nil)
+    }
+
+    @Test func playPauseRowAndCurrentSongFollowThePauseState() {
+        let (model, fetcher, _) = rig(cached: [])
+        let songs = [track("b1", artist: "Beck", album: "Odelay")]
+
+        fetcher.update(playingQueue: playingQueue(paused: true, songs))
+        var rows = model.queueScreen().sections.flatMap(\.rows)
+        #expect(rows.map(\.title) == ["Play", "Tb1"])
+        #expect(rows.map(\.action) == [.play, .none])
+        #expect(rows.last?.subtitle == "Paused · Beck")
+
+        fetcher.update(playingQueue: playingQueue(paused: false, songs))
+        rows = model.queueScreen().sections.flatMap(\.rows)
+        #expect(rows.map(\.title) == ["Pause", "Tb1"])
+        #expect(rows.map(\.action) == [.pause, .none])
+        #expect(rows.last?.subtitle == "Now playing · Beck")
+    }
+
+    @Test func emptyQueueHasNoPlayRow() {
+        let (model, fetcher, _) = rig(cached: [])
+        fetcher.update(playingQueue: playingQueue(paused: true, []))
+        #expect(model.queueScreen().sections.isEmpty)
+        #expect(model.queueScreen().emptyMessage == "Queue is empty")
+    }
+
+    @Test func playAndPauseRowsDoNotToggleAStaleState() async {
+        let (model, _, player) = rig(cached: [])
+        player.isPaused = true
+        #expect(await model.perform(.play))
+        #expect(!player.isPaused)
+        #expect(player.calls == ["resume"])
+
+        #expect(await model.perform(.pause))
+        #expect(player.isPaused)
+        #expect(player.calls == ["resume", "pause"])
+
+        // a Pause row drawn before the player was paused elsewhere
+        #expect(await model.perform(.pause))
+        #expect(player.isPaused)
+        #expect(player.calls == ["resume", "pause"])
+    }
+
+    @Test func playPauseRowCountsTowardsTheItemLimit() {
+        let (model, fetcher, _) = rig(cached: [], maxItems: 3)
+        fetcher.currentTrack = track("a1", artist: "Abba", album: "Arrival")
+        fetcher.pendingTracks = ["a2", "a3", "b1"].map { track($0, artist: "Abba", album: "Arrival") }
+        #expect(titles(model.queueScreen()) == ["Pause", "Ta1", "Ta2"])
+    }
+
+    @Test func aPauseMadeElsewhereRedrawsTheQueue() async {
+        let (model, fetcher, _) = rig(cached: ["a1"])
+        let songs = [track("a1", artist: "Abba", album: "Arrival")]
+        fetcher.update(playingQueue: playingQueue(paused: false, songs))
+        var updates: [CarPlayList: CarPlayScreen] = [:]
+        let refresher = CarPlayRefresher(model: model, delay: .zero) { list, screen in updates[list] = screen }
+        refresher.attach(trackFetcher: fetcher)
+        updates = [:]
+        fetcher.update(playingQueue: playingQueue(paused: true, songs))
+        await refresher.pending?.value
+        #expect(updates[.queue].map(titles) == ["Play", "Ta1"])
+        #expect(updates[.upNext].map(titles) == ["Play", "Ta1"])
+        refresher.detach()
     }
 
     @Test func lettersScreenIsFastForALargeLibrary() {
