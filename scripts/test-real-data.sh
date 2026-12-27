@@ -7,13 +7,15 @@
 # an audio stack for AVAudioEngine).
 #
 # What it does:
-#   1. makes three short spoken m4a files and a truncated (corrupt) one in a
-#      temporary directory, with JSON sidecars written the way mp3.pl does
+#   1. makes three short and two long spoken m4a files and a truncated
+#      (corrupt) one in a temporary directory, with JSON sidecars written the
+#      way mp3.pl does
 #   2. builds and starts the real server on a localhost port the system picks,
 #      with its database, music and history paths inside that directory
 #   3. runs RealData/ (swift-testing) against it, for at most
 #      RD_TEST_TIMEOUT seconds (default 900), building included
-# Prints `test <name> ... ok|FAILED` lines and exits non-zero on any failure.
+# Prints `test <name> ... ok|FAILED` lines, and `measure ...` lines for how long
+# a queue move took (nothing asserts on them), and exits non-zero on any failure.
 # The server is stopped and the directory removed on exit, even on failure.
 
 set -u
@@ -75,17 +77,19 @@ HASH_A=$(printf 'a%.0s' $(seq 1 40))
 HASH_B=$(printf 'b%.0s' $(seq 1 40))
 HASH_C=$(printf 'c%.0s' $(seq 1 40))
 HASH_BAD=$(printf 'd%.0s' $(seq 1 40))
+HASH_LONG_A=$(printf 'e%.0s' $(seq 1 40))
+HASH_LONG_B=$(printf 'f%.0s' $(seq 1 40))
 
-# make_fixture <name> <hash> <text>: speech -> aiff -> AAC m4a, plus its sidecar
+# make_fixture <name> <hash> <text> [min-seconds]: speech -> aiff -> AAC m4a, plus its sidecar
 make_fixture() {
-    local name=$1 hash=$2 text=$3
+    local name=$1 hash=$2 text=$3 min=${4:-4}
     say -o "$WORK/$name.aiff" "$text" || fail "fixture-$name" "say failed"
     afconvert -f m4af -d aac "$WORK/$name.aiff" "$MUSIC/$name.m4a" \
         || fail "fixture-$name" "afconvert failed"
     local secs
     secs=$(afinfo "$MUSIC/$name.m4a" | awk '/estimated duration/ {print $3}')
     [ -n "$secs" ] || fail "fixture-$name" "afinfo gave no duration"
-    awk -v s="$secs" 'BEGIN { exit !(s >= 4) }' \
+    awk -v s="$secs" -v m="$min" 'BEGIN { exit !(s >= m) }' \
         || fail "fixture-$name" "fixture is only $secs s long"
     printf -v "DUR_$name" '%s' "$secs"
     local clock
@@ -98,6 +102,9 @@ TEXT="This is a short test recording for the real data suite. It is spoken by th
 make_fixture A "$HASH_A" "$TEXT One."
 make_fixture B "$HASH_B" "$TEXT Two."
 make_fixture C "$HASH_C" "$TEXT Three."
+# long enough to be moved between players in the middle of the song
+make_fixture L1 "$HASH_LONG_A" "$TEXT Four. $TEXT $TEXT $TEXT" 30
+make_fixture L2 "$HASH_LONG_B" "$TEXT Five. $TEXT $TEXT $TEXT" 30
 
 # a truncated copy: the container is cut off before its index, so it cannot be opened
 head -c 2000 "$MUSIC/A.m4a" > "$MUSIC/BAD.m4a"
@@ -135,6 +142,9 @@ echo "test start-server ... ok"
 export RD_URL="http://127.0.0.1:$PORT"
 export RD_HASH_A="$HASH_A" RD_HASH_B="$HASH_B" RD_HASH_C="$HASH_C" RD_HASH_BAD="$HASH_BAD"
 export RD_DUR_A="$DUR_A" RD_DUR_B="$DUR_B" RD_DUR_C="$DUR_C"
+export RD_HASH_LONG_A="$HASH_LONG_A" RD_HASH_LONG_B="$HASH_LONG_B"
+# where the client tests keep their library and state; removed with the rest
+export RD_CLIENT_DIR="$WORK/client"
 
 swift test --package-path RealData > "$WORK/swift-test.log" 2>&1 &
 TEST_PID=$!
@@ -167,6 +177,7 @@ while read -r name result; do
         failed=1
     fi
 done <<< "$seen"
+grep '^measure ' "$WORK/swift-test.log"
 
 if [ "$status" -ne 0 ]; then
     failed=1
