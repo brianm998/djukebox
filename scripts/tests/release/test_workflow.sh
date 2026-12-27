@@ -6,6 +6,7 @@ cd "$(dirname "$0")/../../.."
 
 ruby <<'RUBY'
 require "./scripts/tests/release/lib"
+require "json"
 require "yaml"
 
 workflow = YAML.load_file(".github/workflows/release.yml")
@@ -84,6 +85,7 @@ Dir.mktmpdir do |dir|
   end
 
   assets = ["release-artifacts/server/djukebox-server-macos-#{version}.tar.gz",
+            "release-artifacts/server/DJukebox-Server-#{version}.dmg",
             "release-artifacts/macos-app/DJukebox-#{version}.dmg"]
   output, status, calls = run_upload.call("true", "0")
   check(!status.success? && calls.empty? && assets.all? { |asset| output.include?(asset) },
@@ -94,6 +96,19 @@ Dir.mktmpdir do |dir|
     FileUtils.touch(path)
   end
 
+  # the server dmg is as required as the rest
+  server_dmg = File.join(dir, assets.fetch(1))
+  File.delete(server_dmg)
+  output, status, calls = run_upload.call("true", "0")
+  check(!status.success? && calls.empty? && output.include?(assets.fetch(1)),
+        "a missing server dmg did not stop the upload")
+  FileUtils.touch(server_dmg)
+
+  patterns = File.read(".mason/release.toml")[/^\[train\.assets\]\npatterns = (\[.*\])$/, 1]
+  check(patterns && JSON.parse(patterns).map { |name| name.sub("{version}", version) }.sort ==
+        assets.map { |asset| File.basename(asset) }.sort,
+        ".mason/release.toml must list the assets the workflow uploads")
+
   view = "release view release/#{version}-4 --repo test/djukebox --json isDraft --jq .isDraft"
   [["false", "0"], ["", "1"]].each do |draft_result, view_exit|
     _output, status, calls = run_upload.call(draft_result, view_exit)
@@ -101,7 +116,7 @@ Dir.mktmpdir do |dir|
   end
   _output, status, calls = run_upload.call("true", "0")
   expected_upload = "release upload release/#{version}-4 --repo test/djukebox --clobber #{assets.join(' ')}"
-  check(status.success? && calls == [view, expected_upload], "verified draft did not receive both expected assets")
+  check(status.success? && calls == [view, expected_upload], "verified draft did not receive the expected assets")
 end
 
 # The release train must declare each secret the workflow reads.
@@ -142,6 +157,17 @@ Dir.mktmpdir do |dir|
     check(!status.success? && output.include?(name), "the job must fail naming #{name}: #{output}")
   end
 end
+
+server_steps = jobs.fetch("server").fetch("steps")
+artifact = server_steps.find { |step| step.dig("with", "name") == "server" }
+check(artifact.dig("with", "path").split("\n") ==
+      ["dist/djukebox-server-macos-${{ needs.version.outputs.version }}.tar.gz",
+       "dist/DJukebox-Server-${{ needs.version.outputs.version }}.dmg"],
+      "the server job must hand both server files to the upload job")
+cache = server_steps.find { |step| step["uses"].to_s.start_with?("actions/cache@") }
+check(cache.dig("with", "path").split.include?("server_setup/.build"), "server_setup/.build must be cached")
+check(jobs.fetch("check").fetch("steps").any? { |step| step["run"] == "scripts/ci/test-package.sh server_setup" },
+      "the manual check must test server_setup")
 
 # ── macOS App Store ─────────────────────────────────────────────────────────
 job = jobs.fetch("macos-appstore")

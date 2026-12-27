@@ -14,32 +14,59 @@ public struct PlayingTrackView: View {
                 Label(problem.message, systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(Color.orange)
             }
-            if trackFetcher.currentTrack == nil {
-                Text("Nothing Playing").foregroundStyle(Color.gray)
-            } else {
-                HStack {
-                    //            Spacer()
-                    ZStack(alignment: .leading) {
-                        
-                        PlayingProgressBar(progress: trackFetcher.progress)
-                        //                  .layoutPriority(0.1)
-                          .frame(maxWidth: .infinity, maxHeight: 40)
+            ZStack(alignment: .leading) {
+                if trackFetcher.currentTrack != nil {
+                    PlayingProgressBar(progress: trackFetcher.progress)
+                        .frame(maxWidth: .infinity, maxHeight: 40)
+                }
+                PlayingTrackText(trackFetcher: trackFetcher)
+                    .id(trackFetcher.queueSession)
+            }
+        }
+    }
+}
 
+struct NowPlayingMotion {
+    private(set) var hasShownSong = false
 
-                        TrackDetail(track: trackFetcher.currentTrack!,
-                                    trackFetcher: self.trackFetcher,
-                                    showDuration: false,
-                                    playOnTap: false)
-                          .offset(x: 8)
-                        
-                        //                  .layoutPriority(1.0)
-                        
-                    }
+    static func key(for track: AudioTrack?) -> String? { track?.SHA1 }
+
+    mutating func didShow(_ key: String?) {
+        if key != nil { hasShownSong = true }
+    }
+}
+
+private struct PlayingTrackText: View {
+    let trackFetcher: TrackFetcher
+    @Environment(\.motion) private var motion
+    @State private var playback = NowPlayingMotion()
+
+    var body: some View {
+        let track = trackFetcher.currentTrack
+        let key = NowPlayingMotion.key(for: track)
+        ZStack(alignment: .leading) {
+            Group {
+                if let track {
+                    TrackDetail(track: track, trackFetcher: trackFetcher,
+                                showDuration: false, playOnTap: false)
+                        .offset(x: 8)
+                } else {
+                    Text("Nothing Playing").foregroundStyle(Color.gray)
                 }
             }
-            //              .disabled(trackFetcher.currentTrack == nil)
-            //            Spacer()
+            .id(key)
+            .transition(TrackTextFade())
         }
+        .animation(playback.hasShownSong ? motion.normal : nil, value: key)
+        .onChange(of: key, initial: true) { _, song in playback.didShow(song) }
+    }
+}
+
+private struct TrackTextFade: Transition {
+    func body(content: Content, phase: TransitionPhase) -> some View {
+        content
+            .opacity(phase.isIdentity ? 1 : 0)
+            .allowsHitTesting(phase.isIdentity)
     }
 }
 

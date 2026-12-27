@@ -26,8 +26,8 @@ switch or `swift build` in a checkout does not change what the agent runs.
 
 ### With the Server Setup app
 
-"DJukebox Server Setup" (`server_setup/`, built by
-`scripts/build_server_setup_app.sh`) asks for the music folder and who may
+"DJukebox Server Setup" (`server_setup/`, in each release's
+`DJukebox-Server-<version>.dmg`; `./release_darwin.sh --server` builds it) asks for the music folder and who may
 connect, then runs the installer below from its own copy of the server. Open it
 again to update an installed server, change those two settings or uninstall it.
 
