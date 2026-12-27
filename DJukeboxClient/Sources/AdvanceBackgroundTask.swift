@@ -55,6 +55,11 @@ final class AdvanceHold {
         token = tasks.begin(name: "DJukeboxAdvanceTrack") { self.close() }
     }
 
+    // leaves a task that is already open alone
+    func openIfClosed() {
+        if token == nil { open() }
+    }
+
     // does nothing if no task is open, so a task is never ended twice
     func close() {
         guard let open = token else { return }
