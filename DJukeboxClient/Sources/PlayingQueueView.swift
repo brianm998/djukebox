@@ -65,8 +65,8 @@ public struct PlayingQueueView: View {
                                 playOnTap: false)
                         .transition(.opacity)
                 }
-                  .onDelete(perform: delete)
-                  .onMove(perform: move)
+                  .onDelete { delete(at: $0, shown: rows.map(\.track)) }
+                  .onMove { move(source: $0, destination: $1, shown: rows.map(\.track)) }
             }
             .animation(animation, value: queue.ids)
             .onChange(of: queue, initial: true) { previous = queue }
@@ -74,54 +74,14 @@ public struct PlayingQueueView: View {
         }
     }
 
-    func move(source: IndexSet, destination: Int) {
-        let endIndex = destination
-        let count = trackFetcher.pendingTracks.count
-        // the queue can shrink while a row is being dragged
-        guard let startIndex = source.min(),
-              startIndex < count,
-              endIndex <= count
-        else {
-            Log.w("ignoring stale move of \(Array(source)) to \(destination) with \(count) pending tracks")
-            return
-        }
-        let trackToMove = trackFetcher.pendingTracks[startIndex]
-        if startIndex < endIndex {
-            let positionsAhead = endIndex-startIndex-1
-            Log.d("moving track \(trackToMove.SHA1) up \(positionsAhead) positions from \(startIndex)")
-            Task {
-                await trackFetcher.perform("Couldn't move the track") {
-                    let queue = try await $0.movePlayingTrack(withHash: trackToMove.SHA1,
-                                                              fromIndex: startIndex,
-                                                              toIndex: startIndex + positionsAhead)
-                    self.trackFetcher.update(playingQueue: queue)
-                }
-            }
-        } else if startIndex > endIndex {
-            let positionsBehind = startIndex-endIndex
-            Log.d("moving track \(trackToMove.SHA1) down \(positionsBehind) positions from \(startIndex)")
-            Task {
-                await trackFetcher.perform("Couldn't move the track") {
-                    let queue = try await $0.movePlayingTrack(withHash: trackToMove.SHA1,
-                                                              fromIndex: startIndex,
-                                                              toIndex: startIndex - positionsBehind)
-                    self.trackFetcher.update(playingQueue: queue)
-                }
-            }
-        } else {
-            Log.d("not moving at all")
-        }
+    // `shown` is the list the rows were drawn from
+    func move(source: IndexSet, destination: Int, shown: [AudioTrack]? = nil) {
+        trackFetcher.movePendingTrack(from: source, to: destination, shown: shown)
     }
 
-    func delete (at offsets: IndexSet) {
+    func delete(at offsets: IndexSet, shown: [AudioTrack]? = nil) {
         Log.d("delete @ \(offsets)")
-
-        // highest first, so a removal doesn't shift the ones still to be removed
-        offsets.reversed().forEach { index in
-            Log.d("index \(index)")
-            trackFetcher.removeItemFromPlayingQueue(at: index)
-        }
+        trackFetcher.removePendingTracks(at: offsets, shown: shown)
     }
 
 }
-
