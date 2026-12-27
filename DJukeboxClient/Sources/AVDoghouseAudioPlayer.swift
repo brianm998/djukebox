@@ -430,23 +430,45 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
 
     // Wanting to play, with an item, yet paused: something outside the app did
     // that. Buffering is .waitingToPlayAtSpecifiedRate, not this. An item at its
-    // end is left to advance(after:), and a failed one to itemDidFail().
+    // end is isStoppedAtEnd, and a failed one is left to itemDidFail().
     @MainActor
     private var isStalled: Bool {
+        guard let item = stoppedItem else { return false }
+        return !isAtEnd(item)
+    }
+
+    // The same, with 0.25 s or less left. Usually a track ending by itself, with
+    // advance(after:) on its way; but no end notification comes if something
+    // outside paused it just before the end.
+    @MainActor
+    private var isStoppedAtEnd: Bool {
+        guard let item = stoppedItem else { return false }
+        return isAtEnd(item)
+    }
+
+    @MainActor
+    private var stoppedItem: AVPlayerItem? {
         guard !isPaused, !awaitsExactStart, player.timeControlStatus == .paused,
               let item = player.currentItem, item.status != .failed
-        else { return false }
+        else { return nil }
+        return item
+    }
+
+    @MainActor
+    private func isAtEnd(_ item: AVPlayerItem) -> Bool {
         let duration = item.duration
-        guard duration.isNumeric else { return true }
-        return CMTimeGetSeconds(duration) - CMTimeGetSeconds(item.currentTime()) > 0.25
+        guard duration.isNumeric else { return false }
+        return CMTimeGetSeconds(duration) - CMTimeGetSeconds(item.currentTime()) <= 0.25
     }
 
     // Give a stall a grace period to clear up, then call play() a few times.
     // isPaused stays false meanwhile, so an interruption arriving late still sees
-    // a playing queue to resume. If nothing takes, say that we are paused.
+    // a playing queue to resume. If nothing takes, say that we are paused. A
+    // track still stopped at its end is finished instead: play() may have
+    // nothing left to play.
     @MainActor
     private func watchForStall() {
-        guard stallTask == nil, isStalled else { return }
+        guard stallTask == nil, stoppedItem != nil else { return }
         // the app may be suspended once it falls silent
         advanceHold.openIfClosed()
         let grace = stallGrace
@@ -454,8 +476,17 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
             for attempt in 0...Self.maxStallRetries {
                 try? await Task.sleep(for: grace)
                 guard !Task.isCancelled, let self else { return }
-                guard self.isStalled else { break }
-                if attempt == Self.maxStallRetries || self.isInterrupted || self.isOutputRouteLost {
+                let atEnd = self.isStoppedAtEnd
+                guard atEnd || self.isStalled else { break }
+                let mayPlay = !self.isInterrupted && !self.isOutputRouteLost
+                if atEnd && mayPlay {
+                    self.playbackLog.record("stopped at the end of the track: advancing")
+                    self.stallTask = nil
+                    // a late end notification finds the item gone and does nothing
+                    self.advance(after: self.player.currentItem)
+                    return
+                }
+                if attempt == Self.maxStallRetries || !mayPlay {
                     Log.w("playback stays stopped; showing it as paused")
                     self.playbackLog.record("playback stays stopped; shown as paused")
                     self.isPaused = true   // also ends this watch
