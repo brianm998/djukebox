@@ -116,11 +116,15 @@ struct PlaybackLogTests {
                                            stallGrace: .milliseconds(200),
                                            playbackLog: log)
         defer { player.clearQueue() }
-        func wait(for entry: String) async throws {
-            for _ in 0..<200 where !events(of: log).contains(where: { $0.hasPrefix(entry) }) {
+        // `skipping` the entries that were there before the thing being tested
+        func wait(for entry: String, skipping: Int = 0) async throws {
+            func found() -> Bool {
+                events(of: log).dropFirst(skipping).contains { $0.hasPrefix(entry) }
+            }
+            for _ in 0..<200 where !found() {
                 try await Task.sleep(for: .milliseconds(50))
             }
-            #expect(events(of: log).contains { $0.hasPrefix(entry) }, "\(log.contents())")
+            #expect(found(), "\(entry) not in:\n\(log.contents())")
         }
 
         player.play(sha1Hash: "a")
@@ -128,10 +132,12 @@ struct PlaybackLogTests {
         try await wait(for: "track start a")
         try await wait(for: "status playing")
 
+        let before = events(of: log).count
         player.player.pause()   // from outside: the app didn't ask
-        try await wait(for: "status paused")
-        try await wait(for: "rate 0.0 reason=AVPlayerRateDidChangeReasonSetRateCalled")
-        try await wait(for: "automatic retry 1")
+        try await wait(for: "status paused", skipping: before)
+        try await wait(for: "rate 0.0 reason=AVPlayerRateDidChangeReasonSetRateCalled",
+                       skipping: before)
+        try await wait(for: "automatic retry 1", skipping: before)
 
         try await wait(for: "track end a")
         try await wait(for: "track start b")

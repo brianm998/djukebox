@@ -130,6 +130,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
 
     private let playbackLog: PlaybackLog
     private weak var startedItem: AVPlayerItem?   // the last one logged as started
+    private var rateLogObserver: NSObjectProtocol?
 
     // Open from the end of one track until the next one is playing, or there
     // is nothing left to wait for.
@@ -247,6 +248,15 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
                 }
             }
         }
+        // logged on the posting thread: after a hop the rate may have changed again
+        rateLogObserver = NotificationCenter.default.addObserver(
+            forName: AVPlayer.rateDidChangeNotification, object: player, queue: nil
+        ) { note in
+            let rate = (note.object as? AVPlayer)?.rate ?? 0
+            let reason = note.userInfo?[AVPlayer.rateDidChangeReasonKey]
+                as? AVPlayer.RateDidChangeReason
+            playbackLog.record("rate \(rate) reason=\(reason?.rawValue ?? "none")")
+        }
         // says why the rate changed, and doesn't depend on the status changing
         let rateChanges = NotificationCenter.default.notifications(named: AVPlayer.rateDidChangeNotification)
         self.rateChangeTask = Task { [weak self] in
@@ -300,6 +310,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
     }
 
     deinit {
+        if let rateLogObserver { NotificationCenter.default.removeObserver(rateLogObserver) }
         endOfItemTask?.cancel()
         failedItemTask?.cancel()
         retryTask?.cancel()
@@ -313,7 +324,6 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         await MainActor.run {
             let reason = noteBox.value.userInfo?[AVPlayer.rateDidChangeReasonKey]
                 as? AVPlayer.RateDidChangeReason
-            self.playbackLog.record("rate \(self.player.rate) reason=\(reason?.rawValue ?? "none")")
             if self.isStalled {
                 Log.w("player stopped without being asked to: \(reason?.rawValue ?? "unknown")")
             }
