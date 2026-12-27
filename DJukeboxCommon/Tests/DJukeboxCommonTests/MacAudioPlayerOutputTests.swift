@@ -181,6 +181,32 @@ private struct Rig {
         #expect(!rig.player.isPlaying)
     }
 
+    // A player released on AVFAudio's own completion queue tears its engine down
+    // there and traps, so what that queue enqueues must not keep the player alive.
+    @Test func aQueuedCompletionDoesNotKeepThePlayerAlive() throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        var player: MacAudioPlayer? = MacAudioPlayer(trackFinder: OneFileTrackFinder(url: rig.url),
+                                                     historyWriter: rig.history)
+        weak let released = player
+        let engine = try #require(player?.engine)
+        try engine.enableManualRenderingMode(.offline, format: rig.format, maximumFrameCount: 4096)
+        let queue = try #require(player?.dispatchQueue)
+        player?.play(sha1Hash: "a")
+        queue.sync {}
+
+        // held, so the block the completion handler enqueues stays queued
+        queue.suspend()
+        defer { queue.resume() }
+        let buffer = AVAudioPCMBuffer(pcmFormat: rig.format, frameCapacity: 4096)!
+        // the file is one second long: render well past its end
+        for _ in 0..<20 { _ = try engine.renderOffline(4096, to: buffer) }
+        Thread.sleep(forTimeInterval: 0.5)
+        player = nil
+
+        #expect(released == nil)
+    }
+
     @Test func positionIsKeptWhilePaused() throws {
         let rig = try Rig()
         defer { rig.cleanUp() }
