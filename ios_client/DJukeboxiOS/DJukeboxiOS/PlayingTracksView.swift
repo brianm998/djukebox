@@ -99,6 +99,7 @@ public struct BigButtonView: View {
     var trackFetcher: TrackFetcher
     let onScan: () -> Void
     let onGoOffline: () -> Void
+    @Environment(\.motion) private var motion
 
     public init(trackFetcher: TrackFetcher,
                 onScan: @escaping () -> Void,
@@ -118,11 +119,7 @@ public struct BigButtonView: View {
               HStack {
                   SkipCurrentTrackButton(trackFetcher: self.trackFetcher)
 
-                  if(self.trackFetcher.showsPlayButton) {
-                      PlayButton(trackFetcher: self.trackFetcher)
-                  } else {
-                      PauseButton(trackFetcher: self.trackFetcher)
-                  }
+                  PlayPauseButton(trackFetcher: self.trackFetcher)
 
                   VerticalPlayingTimeRemainingView(trackFetcher: trackFetcher)
 
@@ -144,6 +141,7 @@ public struct BigButtonView: View {
                   }
                   ClearQueueButton(trackFetcher: trackFetcher)
               }
+              .timeRemainingMotion(trackFetcher)
               HStack {
                   /*
                    Button(action: {
@@ -175,6 +173,8 @@ public struct BigButtonView: View {
                       Spacer()
                   }
               }
+              // fades Play Local and lets its neighbours slide
+              .animation(motion.normal, value: trackFetcher.useLocalContentOnly)
           }
     }
 }
@@ -191,6 +191,7 @@ public struct SmallButtonView: View {
     @State private var playUntilTime = Date()
     @State private var playForHours = 1
     @State private var playForMinutes = 0
+    @Environment(\.motion) private var motion
 
     public init(trackFetcher: TrackFetcher,
                 onScan: @escaping () -> Void,
@@ -260,11 +261,7 @@ public struct SmallButtonView: View {
                 HStack {
                     SkipCurrentTrackButton(trackFetcher: self.trackFetcher)
 
-                    if(self.trackFetcher.showsPlayButton) {
-                        PlayButton(trackFetcher: self.trackFetcher)
-                    } else {
-                        PauseButton(trackFetcher: self.trackFetcher)
-                    }
+                    PlayPauseButton(trackFetcher: self.trackFetcher)
 
                     if !trackFetcher.useLocalContentOnly {
                         VStack {
@@ -275,6 +272,8 @@ public struct SmallButtonView: View {
                         }
                     }
                 }
+                // fades Play Local and lets its neighbours slide
+                .animation(motion.normal, value: trackFetcher.useLocalContentOnly)
 
                 MasterVolumeControl(trackFetcher: trackFetcher)
 
@@ -284,6 +283,7 @@ public struct SmallButtonView: View {
                     Spacer()
                     HorizontalPlayingTimeRemainingView(trackFetcher: trackFetcher)
                 }
+                .timeRemainingMotion(trackFetcher)
         }
         .confirmationDialog("Delete all downloaded tracks from this device?",
                             isPresented: $confirmingClearCache,
