@@ -6,10 +6,10 @@ import Testing
 private final class RecordingFetcher: TrackFetcher {
     var calls: [String] = []
     var deadlines: [Date] = []
-    override func playRandomTrack() { calls.append("random") }
-    override func playNewRandomTrack() { calls.append("new") }
+    override func playRandomTrack() -> Task<Bool, Never> { calls.append("random"); return Task { true } }
+    override func playNewRandomTrack() -> Task<Bool, Never> { calls.append("new"); return Task { true } }
     override func shuffleQueue() { calls.append("shuffle") }
-    override func playUntil(date: Date) { deadlines.append(date) }
+    override func playUntil(date: Date) -> Task<Bool, Never> { deadlines.append(date); return Task { true } }
     override func clearPlayingQueue() { calls.append("clear") }
 }
 
@@ -18,33 +18,50 @@ private final class FakePlayer: AsyncAudioPlayerType {
     var isPaused = false
     var playingTrackPosition: TimeInterval { 0 }
     var calls: [String] = []
+    var queued: [AudioTrack] = []
+    // what a random pick or a fill adds; nil if the pick fails
+    var pick: AudioTrack?
+    var fillFails = false
+
+    private func start(_ tracks: [AudioTrack]) {
+        queued += tracks
+        if !tracks.isEmpty { isPaused = false }
+    }
+    private func picked() throws -> AudioTrack {
+        guard let pick else { throw AudioPlayerError.noTrackAvailable }
+        start([pick])
+        return pick
+    }
+    private var snapshot: PlayingQueue {
+        PlayingQueue(isPaused: isPaused, tracks: queued, playingTrackDuration: nil, playingTrackPosition: nil)
+    }
 
     func playTrack(withHash hash: String) async throws -> AudioTrack {
-        calls.append("track:\(hash)"); return makeTrack(hash)
+        calls.append("track:\(hash)"); start([makeTrack(hash)]); return makeTrack(hash)
     }
     func playTracks(_ tracks: [AudioTrack]) async throws -> Bool {
-        calls.append("tracks:" + tracks.map(\.SHA1).joined(separator: ",")); return true
+        calls.append("tracks:" + tracks.map(\.SHA1).joined(separator: ",")); start(tracks); return true
     }
-    func clearPlayingQueue() async throws -> Bool { calls.append("clear"); return true }
+    func clearPlayingQueue() async throws -> Bool { calls.append("clear"); queued = []; return true }
     func stopPlayingTrack(withHash hash: String, atIndex index: Int) async throws -> Bool { true }
     func movePlayingTrack(withHash hash: String, fromIndex: Int, toIndex: Int) async throws -> PlayingQueue {
         PlayingQueue(isPaused: false, tracks: [], playingTrackDuration: nil, playingTrackPosition: nil)
     }
-    func listPlayingQueue() async throws -> PlayingQueue {
-        PlayingQueue(isPaused: false, tracks: [], playingTrackDuration: nil, playingTrackPosition: nil)
-    }
+    func listPlayingQueue() async throws -> PlayingQueue { snapshot }
     func update(with runtimeState: RuntimeState) {}
-    func playRandomTrack() async throws -> AudioTrack { throw AudioPlayerError.noTrackAvailable }
-    func playRandomTrack(forArtist artist: String) async throws -> AudioTrack { throw AudioPlayerError.noTrackAvailable }
-    func playNewRandomTrack() async throws -> AudioTrack { throw AudioPlayerError.noTrackAvailable }
-    func playNewRandomTrack(forArtist artist: String) async throws -> AudioTrack { throw AudioPlayerError.noTrackAvailable }
+    func playRandomTrack() async throws -> AudioTrack { try picked() }
+    func playRandomTrack(forArtist artist: String) async throws -> AudioTrack { try picked() }
+    func playNewRandomTrack() async throws -> AudioTrack { try picked() }
+    func playNewRandomTrack(forArtist artist: String) async throws -> AudioTrack { try picked() }
     // a toggle, as the on-device player's is
     func pausePlaying() async throws -> Bool { calls.append("pause"); isPaused.toggle(); return true }
     func resumePlaying() async throws -> Bool { calls.append("resume"); isPaused = false; return true }
     func shuffleQueue() {}
     func setPlayForever(_ enabled: Bool) async throws {}
     func playUntil(date: Date) async throws -> PlayingQueue {
-        PlayingQueue(isPaused: false, tracks: [], playingTrackDuration: nil, playingTrackPosition: nil)
+        if fillFails { throw AudioPlayerError.noTrackAvailable }
+        if let pick { start([pick]) }
+        return snapshot
     }
 }
 
@@ -301,6 +318,82 @@ struct CarPlayContentModelTests {
         let (model, _, player) = rig(cached: ["b1"])
         await model.perform(.playTrack(sha1: "b1"))
         #expect(player.calls == ["track:b1"])
+    }
+
+    private let starting: [CarPlayAction] = [
+        .playTrack(sha1: "a1"), .playAlbum(artist: "Abba", album: "Arrival"),
+        .queueAlbum(artist: "Abba", album: "Arrival"), .playRandom, .playNewRandom,
+        .playFor(1800), .playUntil(.distantFuture), .play,
+    ]
+
+    @Test func startingMusicFromSilenceAsksForNowPlaying() async {
+        for action in starting {
+            let (model, _, player) = rig(cached: ["a1", "a2"])
+            player.pick = makeTrack("a1")
+            if action == .play {
+                player.queued = [makeTrack("a1")]
+                player.isPaused = true
+            }
+            let outcome = await model.outcome(of: action)
+            #expect(outcome == CarPlayOutcome(succeeded: true, showNowPlaying: true), "\(action)")
+        }
+    }
+
+    @Test func addingToPlayingMusicStaysPutExceptPlayAlbum() async {
+        for action in starting {
+            let (model, _, player) = rig(cached: ["a1", "a2"])
+            player.pick = makeTrack("a1")
+            player.queued = [makeTrack("b1")]
+            let outcome = await model.outcome(of: action)
+            let replaces = action == .playAlbum(artist: "Abba", album: "Arrival")
+            #expect(outcome == CarPlayOutcome(succeeded: true, showNowPlaying: replaces), "\(action)")
+        }
+    }
+
+    // a paused queue is silence too
+    @Test func addingToAPausedQueueAsksForNowPlaying() async {
+        let (model, _, player) = rig(cached: ["a1"])
+        player.queued = [makeTrack("b1")]
+        player.isPaused = true
+        #expect(await model.outcome(of: .playTrack(sha1: "a1")).showNowPlaying)
+    }
+
+    @Test func aFailedPickOrFillReturnsFalseAndStaysPut() async {
+        let (model, fetcher, player) = rig(cached: ["a1"])
+        player.fillFails = true
+        for action in [CarPlayAction.playRandom, .playNewRandom, .playFor(1800),
+                       .playUntil(.distantFuture)] {
+            fetcher.dismissError()
+            let outcome = await model.outcome(of: action)
+            #expect(outcome == CarPlayOutcome(succeeded: false, showNowPlaying: false), "\(action)")
+            #expect(fetcher.userError != nil)
+            #expect(await model.perform(action) == false)
+        }
+        let missing = await model.outcome(of: .playAlbum(artist: "Nobody", album: nil))
+        #expect(!missing.showNowPlaying)
+    }
+
+    @Test func aFillThatAddsNothingStaysPut() async {
+        let (model, _, _) = rig(cached: ["a1"])
+        #expect(!(await model.outcome(of: .playFor(1800)).showNowPlaying))
+    }
+
+    @Test func otherActionsNeverAskForNowPlaying() async {
+        for action in [CarPlayAction.pause, .shuffle, .confirmedClearQueue, .requestClearQueue,
+                       .setPlayForever(true), .setPlayForever(false), .open(.playFor), .none] {
+            for paused in [false, true] {
+                let (model, _, player) = rig(cached: ["a1"])
+                player.queued = [makeTrack("a1")]
+                player.isPaused = paused
+                #expect(!(await model.outcome(of: action).showNowPlaying), "\(action)")
+            }
+        }
+    }
+
+    @Test func nowPlayingIsNotPushedTwice() {
+        #expect(CarPlayNowPlayingPlan.plan(isOnTop: true, isInStack: true) == .stay)
+        #expect(CarPlayNowPlayingPlan.plan(isOnTop: false, isInStack: true) == .popTo)
+        #expect(CarPlayNowPlayingPlan.plan(isOnTop: false, isInStack: false) == .push)
     }
 
     @Test func queueRowsReflectPlayingQueue() {

@@ -78,14 +78,7 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
         mode = next
         switch next {
         case .driving:
-            let nowPlaying = CPNowPlayingTemplate.shared
-            guard interfaceController.topTemplate !== nowPlaying else { return }
-            // Up Next may already be on top of Now Playing.
-            if interfaceController.templates.contains(where: { $0 === nowPlaying }) {
-                interfaceController.pop(to: nowPlaying, animated: false, completion: nil)
-            } else {
-                interfaceController.pushWithinDepthLimit(nowPlaying, label: "Now Playing", animated: false)
-            }
+            interfaceController.showNowPlaying(animated: false)
         case .parked:
             interfaceController.popToRootTemplate(animated: false, completion: nil)
         }

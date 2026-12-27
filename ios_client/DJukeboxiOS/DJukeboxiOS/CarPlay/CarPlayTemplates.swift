@@ -15,6 +15,24 @@ import os
 private let pushLog = Logger(subsystem: Bundle.main.bundleIdentifier ?? "DJukebox", category: "CarPlay")
 
 extension CPInterfaceController {
+    // Brings up Now Playing, wherever it is in the stack.
+    func showNowPlaying(animated: Bool) {
+        let nowPlaying = CPNowPlayingTemplate.shared
+        switch CarPlayNowPlayingPlan.plan(isOnTop: topTemplate === nowPlaying,
+                                          isInStack: templates.contains { $0 === nowPlaying }) {
+        case .stay:
+            break
+        case .popTo:
+            pop(to: nowPlaying, animated: animated) { success, error in
+                if !success {
+                    pushLog.error("pop to Now Playing failed: \(String(describing: error), privacy: .public)")
+                }
+            }
+        case .push:
+            pushWithinDepthLimit(nowPlaying, label: "Now Playing", animated: animated)
+        }
+    }
+
     // The only way this app pushes a template: it keeps the stack within
     // CarPlay's depth limit (see CarPlayPushPlan) and logs failures.
     func pushWithinDepthLimit(_ template: CPTemplate, label: String, animated: Bool) {
@@ -155,12 +173,18 @@ final class CarPlayTemplates {
         default:
             item.handler = { [weak self] _, completion in
                 Task { @MainActor in
-                    await self?.model.perform(row.action)
+                    await self?.perform(row.action)
                     completion()
                 }
             }
         }
         return item
+    }
+
+    private func perform(_ action: CarPlayAction) async {
+        if await model.outcome(of: action).showNowPlaying {
+            interfaceController.showNowPlaying(animated: true)
+        }
     }
 
     // CarPlay asks for images lazily: load off the main actor, then set the image
