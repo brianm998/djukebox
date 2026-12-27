@@ -27,12 +27,29 @@ private final class RecordingHistoryWriter: HistoryWriterType {
 
 private struct NoOutput: Error {}
 
+// Holds the player's delayed retries until a test runs them.
+private final class Retries: Sendable {
+    typealias Retry = (delay: TimeInterval, work: @Sendable () -> Void)
+    private let state = OSAllocatedUnfairLock(initialState: (pending: [Retry](), delays: [TimeInterval]()))
+    var delays: [TimeInterval] { state.withLock { $0.delays } }
+    func add(_ delay: TimeInterval, _ work: @escaping @Sendable () -> Void) {
+        state.withLock {
+            $0.pending.append((delay, work))
+            $0.delays.append(delay)
+        }
+    }
+    func next() -> Retry? {
+        state.withLock { $0.pending.isEmpty ? nil : $0.pending.removeFirst() }
+    }
+}
+
 // The engine renders offline, so these need no audio hardware: time passes for
 // the player only when a test renders.
 private struct Rig {
     let url: URL
     let history = RecordingHistoryWriter()
     let player: MacAudioPlayer
+    let retries = Retries()
     let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 2)!
 
     // The file is silent unless `tone` is set, for tests that read the meter.
@@ -52,6 +69,20 @@ private struct Rig {
         }
         player = MacAudioPlayer(trackFinder: OneFileTrackFinder(url: url), historyWriter: history)
         try player.engine.enableManualRenderingMode(.offline, format: format, maximumFrameCount: 4096)
+        player.scheduleRetry = { [retries] _, delay, work in retries.add(delay, work) }
+    }
+
+    // What the timer does when the next retry is due.
+    @discardableResult
+    func retry() -> Bool {
+        guard let next = retries.next() else { return false }
+        player.dispatchQueue.sync(execute: next.work)
+        return true
+    }
+
+    func runRetries() {
+        settle()
+        while retry() {}
     }
 
     func settle() {
@@ -96,6 +127,29 @@ private struct Rig {
             }
         }
     }
+
+    // the next `count` starts fail, later ones work
+    func failEngineStarts(times count: Int) {
+        let remaining = OSAllocatedUnfairLock(initialState: count)
+        player.dispatchQueue.sync {
+            player.startEngine = { engine in
+                let fail = remaining.withLock { left -> Bool in
+                    defer { left -= 1 }
+                    return left > 0
+                }
+                if fail { throw NoOutput() }
+                try engine.start()
+            }
+        }
+    }
+
+    // the engine stops and nothing says so
+    func stopEngine() {
+        player.dispatchQueue.sync { player.engine.stop() }
+    }
+
+    var isRunning: Bool { player.dispatchQueue.sync { player.engine.isRunning } }
+    var isCheckingEngine: Bool { player.dispatchQueue.sync { player.isCheckingEngine } }
 
     func cleanUp() {
         player.dispatchQueue.sync { player.engine.stop() }
@@ -259,8 +313,7 @@ private struct Rig {
 
         rig.player.play(sha1Hash: "a")
         rig.player.play(sha1Hash: "b")
-        rig.settle()
-        rig.settle()
+        rig.runRetries()
 
         #expect(rig.player.trackQueue == ["a", "b"])
         #expect(rig.player.playingTrack == nil)
@@ -283,6 +336,7 @@ private struct Rig {
         rig.failEngineStarts(true)
 
         rig.changeOutput()
+        rig.runRetries()
 
         #expect(rig.player.isPaused)
         #expect(rig.player.playingTrack?.SHA1 == "a")
@@ -330,10 +384,196 @@ private struct Rig {
         defer { rig.cleanUp() }
         rig.failEngineStarts(true)
         rig.player.play(sha1Hashes: ["a", "b"])
-        rig.settle()
+        rig.runRetries()
 
         #expect(!rig.player.skip(sha1Hash: "b"))
         #expect(rig.player.skip(sha1Hash: "a"))
+        rig.runRetries()
         #expect(rig.player.trackQueue == ["b"])
+    }
+
+    @Test func aRestartThatFailsTwiceCarriesOnFromTheSamePosition() throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        rig.player.play(sha1Hashes: ["a", "b"])
+        rig.settle()
+        try rig.render(chunks: 2)
+        Thread.sleep(forTimeInterval: 0.3)
+        rig.failEngineStarts(times: 2)
+
+        rig.changeOutput()
+        let position = try #require(rig.player.playingTrackPosition)
+        #expect(position >= 0.25)
+        #expect(!rig.player.isPaused)
+        #expect(rig.player.playingTrack?.SHA1 == "a")
+
+        #expect(rig.retry())
+        #expect(rig.player.playingTrackPosition == position)
+        #expect(!rig.isRunning)
+        #expect(rig.retry())
+        #expect(!rig.retry())
+
+        #expect(rig.isRunning)
+        #expect(!rig.player.isPaused)
+        #expect(try #require(rig.player.playingTrackPosition) >= position)
+        #expect(rig.retries.delays.count == 2)
+        #expect(rig.retries.delays[0] < rig.retries.delays[1])
+        try rig.renderUntilPlayed(2)
+        #expect(rig.history.plays == ["a", "b"])
+    }
+
+    @Test func aNewTrackThatFailsToStartIsRetried() throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        rig.failEngineStarts(times: 1)
+
+        rig.player.play(sha1Hashes: ["a", "b"])
+        rig.settle()
+        #expect(rig.player.playingTrack?.SHA1 == "a")
+        #expect(rig.player.playingTrackPosition == 0)
+        #expect(rig.player.trackQueue == ["b"])
+
+        #expect(rig.retry())
+        #expect(rig.isRunning)
+        try rig.renderUntilPlayed(2)
+        #expect(rig.history.plays == ["a", "b"])
+    }
+
+    @Test func resumeWorksAfterEveryRetryFailed() throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        rig.player.play(sha1Hashes: ["a", "b"])
+        rig.settle()
+        try rig.render(chunks: 2)
+        rig.failEngineStarts(true)
+
+        rig.changeOutput()
+        let position = rig.player.playingTrackPosition
+        rig.runRetries()
+
+        #expect(rig.retries.delays == rig.player.retryDelays)
+        #expect(rig.player.isPaused)
+        #expect(rig.player.playingTrack?.SHA1 == "a")
+        #expect(rig.player.playingTrackPosition == position)
+        #expect(rig.player.trackQueue == ["b"])
+        #expect(!rig.isCheckingEngine)
+
+        rig.failEngineStarts(false)
+        rig.player.resume()
+        rig.settle()
+        #expect(rig.isRunning)
+        try rig.renderUntilPlayed(2)
+        #expect(rig.history.plays == ["a", "b"])
+    }
+
+    @Test func pausingDuringTheRetriesStaysPaused() throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        rig.failEngineStarts(times: 1)
+        rig.player.play(sha1Hash: "a")
+        rig.settle()
+
+        rig.player.pause()
+        rig.settle()
+        #expect(rig.retry())
+
+        #expect(rig.player.isPaused)
+        #expect(!rig.isRunning)
+        #expect(rig.player.playingTrack?.SHA1 == "a")
+
+        rig.player.resume()
+        rig.settle()
+        try rig.renderUntilPlayed(1)
+        #expect(rig.history.plays == ["a"])
+    }
+
+    @Test func skippingDuringTheRetriesGoesToTheNextTrack() throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        rig.failEngineStarts(times: 1)
+        rig.player.play(sha1Hashes: ["a", "b"])
+        rig.settle()
+
+        #expect(rig.player.skip(sha1Hash: "a"))
+        #expect(rig.player.playingTrack?.SHA1 == "b")
+        // the retry for "a" is stale
+        #expect(rig.retry())
+        #expect(rig.player.playingTrack?.SHA1 == "b")
+        try rig.renderUntilPlayed(1)
+        #expect(rig.history.plays == ["b"])
+    }
+
+    @Test func clearingDuringTheRetriesOfANewTrackDropsIt() throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        rig.failEngineStarts(times: 1)
+        rig.player.play(sha1Hashes: ["a", "b"])
+        rig.settle()
+
+        rig.player.clearQueue()
+        #expect(rig.retry())
+
+        #expect(rig.player.playingTrack == nil)
+        #expect(rig.player.trackQueue == [])
+        #expect(!rig.isRunning)
+    }
+
+    @Test func anotherOutputChangeReplacesThePendingRetry() throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        rig.failEngineStarts(times: 1)
+        rig.player.play(sha1Hash: "a")
+        rig.settle()
+
+        rig.changeOutput()
+        #expect(rig.isRunning)
+        Thread.sleep(forTimeInterval: 0.3)
+        let position = try #require(rig.player.playingTrackPosition)
+        #expect(rig.retry())
+
+        // the stale retry did not schedule the track again
+        #expect(try #require(rig.player.playingTrackPosition) >= position)
+        try rig.renderUntilPlayed(1)
+        #expect(rig.history.plays == ["a"])
+    }
+
+    @Test func anEngineThatStopsWithoutNoticeIsRestarted() throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        rig.player.healthCheckInterval = 0.05
+        rig.player.play(sha1Hash: "a")
+        rig.settle()
+        try rig.render(chunks: 2)
+
+        rig.stopEngine()
+        for _ in 0..<200 where !rig.isRunning {
+            Thread.sleep(forTimeInterval: 0.01)
+        }
+
+        #expect(rig.isRunning)
+        #expect(!rig.player.isPaused)
+        try rig.renderUntilPlayed(1)
+        #expect(rig.history.plays == ["a"])
+        #expect(!rig.isCheckingEngine)
+    }
+
+    @Test func aPausedOrIdlePlayerIsLeftStopped() throws {
+        let rig = try Rig()
+        defer { rig.cleanUp() }
+        #expect(!rig.isCheckingEngine)
+        rig.player.dispatchQueue.sync { rig.player.checkEngine() }
+        #expect(!rig.isRunning)
+
+        rig.player.play(sha1Hash: "a")
+        rig.settle()
+        #expect(rig.isCheckingEngine)
+        rig.player.pause()
+        rig.settle()
+        #expect(!rig.isCheckingEngine)
+
+        rig.stopEngine()
+        rig.player.dispatchQueue.sync { rig.player.checkEngine() }
+        #expect(!rig.isRunning)
+        #expect(rig.player.isPaused)
     }
 }

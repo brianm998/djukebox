@@ -8,8 +8,8 @@ import os
 // threads. Everything those other threads can read or write (the pending queue,
 // the playing track and its duration, the playing and paused flags) lives in
 // `State` behind `stateLock`, and is handed out as copies. The remaining stored
-// vars (the current file, the play generation, the meter tap and reschedule flags)
-// are only touched on the dispatch queue. So is the engine graph: other threads
+// vars (the current file, the play and retry generations, the engine check, the
+// meter tap and reschedule flags) are only touched on the dispatch queue. So is the engine graph: other threads
 // read the playback position from a wall clock in `State`, which the dispatch
 // queue anchors to the player node.
 //
@@ -138,6 +138,25 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
     // Replaced by tests to make the engine fail to start.
     var startEngine: (AVAudioEngine) throws -> Void = { try $0.start() }
 
+    // An output that was just switched to may not be ready yet, so a failed
+    // start is tried again after each of these delays, in seconds.
+    let retryDelays: [TimeInterval] = [0.25, 0.5, 1, 2, 4]
+
+    // Replaced by tests to run the retries themselves.
+    var scheduleRetry: (DispatchQueue, TimeInterval, @escaping @Sendable () -> Void) -> Void = {
+        $0.asyncAfter(deadline: .now() + $1, execute: $2)
+    }
+    private var retryPending = false
+    // Bumped to cancel a pending retry: a stale one does nothing.
+    private var retryGeneration = 0
+    // The hash of the current track until it first starts to play.
+    private var unstartedTrack: String?
+
+    // How often to look for an engine that stopped without saying so.
+    var healthCheckInterval: TimeInterval = 1
+    private var healthCheck: DispatchSourceTimer?
+    var isCheckingEngine: Bool { healthCheck != nil }
+
     private var configurationObserver: NSObjectProtocol?
 
     // MARK: - output metering (VU meter)
@@ -184,13 +203,22 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
     }
 
     deinit {
+        healthCheck?.cancel()
         if let configurationObserver {
             NotificationCenter.default.removeObserver(configurationObserver)
         }
     }
 
+    // Must not be called on dispatchQueue.
     public func clearQueue() {
-        stateLock.withLock { $0.trackQueue = [] }
+        dispatchQueue.sync {
+            stateLock.withLock { $0.trackQueue = [] }
+            // a track whose start is still being retried goes with the queue; one
+            // that has been playing is left to be restarted
+            if retryPending, unstartedTrack != nil {
+                clearPlayingTrack()
+            }
+        }
     }
 
     // Both indexes must be inside the queue and `fromIndex` must hold `track`: the
@@ -224,6 +252,9 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
 
     // must be called on dispatchQueue
     private func clearPlayingTrack() {
+        cancelRetry()
+        stopCheckingEngine()
+        unstartedTrack = nil
         stateLock.withLock {
             $0.playingTrack = nil
             $0.playingTrackDuration = nil
@@ -314,6 +345,8 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
             guard let self else { return }
             // read the position first: a paused node no longer reports one
             self.holdPosition()
+            self.cancelRetry()
+            self.stopCheckingEngine()
             self.playerNode.pause()
             // set again: a track start queued ahead of this block clears it
             self.isPaused = true
@@ -333,24 +366,25 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
                 self.serviceQueue()
                 return
             }
+            // the pending retry will start it
+            guard !self.retryPending else { return }
+            // play() on a stopped engine raises, and what was scheduled on the
+            // node can't be relied on: schedule it again
+            if !self.needsReschedule && !self.engine.isRunning {
+                self.holdPosition()
+                self.playGeneration &+= 1
+                self.playerNode.stop()
+                self.needsReschedule = true
+            }
             if self.needsReschedule {
                 self.restartPlayingTrack()
                 return
-            }
-            if !self.engine.isRunning {
-                do {
-                    try self.startEngine(self.engine)
-                } catch {
-                    // play() on a stopped engine raises too
-                    Log.e("couldn't start the audio engine: \(error)")
-                    self.isPaused = true
-                    return
-                }
             }
             self.playerNode.play()
             self.stateLock.withLock {
                 if $0.anchorInstant == nil { $0.anchorInstant = .now }
             }
+            self.startCheckingEngine()
         }
     }
 
@@ -392,18 +426,13 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
 
         self.audioFile = file
         let duration = Double(file.length) / file.processingFormat.sampleRate
-        stateLock.withLock { $0.playingTrackDuration = duration }
-
-        do {
-            try startPlayback(of: file, fromFrame: 0)
-            isPaused = false
-        } catch {
-            // The output is at fault, not the track, so the next one would fail
-            // too: keep the queue and wait for play(), resume() or a new output.
-            Log.e("couldn't start the audio engine, keeping the queue: \(error)")
-            clearPlayingTrack()
-            stateLock.withLock { $0.trackQueue.insert(nextTrackHash, at: 0) }
+        stateLock.withLock {
+            $0.playingTrackDuration = duration
+            $0.isPaused = false
         }
+        needsReschedule = true
+        unstartedTrack = nextTrackHash
+        restartPlayingTrack()
     }
 
     // must be called on dispatchQueue. Wires the graph for the file's format,
@@ -464,8 +493,11 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
         Log.d("player playing \(playerNode.isPlaying)")
     }
 
-    // must be called on dispatchQueue, with the position held
-    private func restartPlayingTrack() {
+    // must be called on dispatchQueue, with the position held. Plays the current
+    // track from that position, trying again later if the engine won't start.
+    // `retry` counts the delayed attempts made so far.
+    private func restartPlayingTrack(retry: Int = 0) {
+        cancelRetry()
         guard let file = audioFile else { return }
         let position = stateLock.withLock { $0.anchorPosition }
         let startFrame = max(0, AVAudioFramePosition(position * file.processingFormat.sampleRate))
@@ -477,16 +509,87 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
         do {
             try startPlayback(of: file, fromFrame: startFrame)
             needsReschedule = false
+            unstartedTrack = nil
+            startCheckingEngine()
+            if retry > 0 { Log.w("the audio engine started on retry \(retry)") }
         } catch {
-            // the track stays current, at its position, for resume() to retry
-            Log.e("couldn't restart the audio engine, pausing: \(error)")
+            // The output is at fault, not the track, so it stays current, at its
+            // position, while the engine is tried again.
+            guard retry < retryDelays.count else {
+                giveUpStarting(error)
+                return
+            }
+            let delay = retryDelays[retry]
+            Log.w("couldn't start the audio engine, retry \(retry + 1) of \(retryDelays.count) in \(delay)s: \(error)")
+            retryPending = true
+            let generation = retryGeneration
+            scheduleRetry(dispatchQueue, delay) { [weak self] in
+                // isPaused: a pause() whose block is still queued
+                guard let self, generation == self.retryGeneration, !self.isPaused else { return }
+                self.connectOutput()
+                self.restartPlayingTrack(retry: retry + 1)
+            }
+        }
+    }
+
+    // must be called on dispatchQueue
+    private func cancelRetry() {
+        retryGeneration &+= 1
+        retryPending = false
+    }
+
+    // must be called on dispatchQueue. Waits for play(), resume() or a new output.
+    private func giveUpStarting(_ error: Error) {
+        stopCheckingEngine()
+        guard let hash = unstartedTrack else {
+            Log.e("giving up on restarting the audio engine, pausing: \(error)")
             isPaused = true
+            return
+        }
+        // the next track would fail too: keep the queue
+        Log.e("giving up on starting the audio engine, keeping the queue: \(error)")
+        clearPlayingTrack()
+        stateLock.withLock { $0.trackQueue.insert(hash, at: 0) }
+    }
+
+    // must be called on dispatchQueue
+    private func startCheckingEngine() {
+        guard healthCheck == nil else { return }
+        let timer = DispatchSource.makeTimerSource(queue: dispatchQueue)
+        timer.schedule(deadline: .now() + healthCheckInterval, repeating: healthCheckInterval)
+        timer.setEventHandler { [weak self] in self?.checkEngine() }
+        healthCheck = timer
+        timer.resume()
+    }
+
+    // must be called on dispatchQueue
+    private func stopCheckingEngine() {
+        healthCheck?.cancel()
+        healthCheck = nil
+    }
+
+    // must be called on dispatchQueue. An engine can stop without posting a
+    // configuration change, and then nothing else would move the queue on.
+    func checkEngine() {
+        guard audioFile != nil, !isPaused, !retryPending, !engine.isRunning else { return }
+        Log.w("the audio engine stopped without notice, restarting it")
+        configurationChanged()
+    }
+
+    // must be called on dispatchQueue
+    private func connectOutput() {
+        let outputFormat = engine.outputNode.outputFormat(forBus: 0)
+        // connecting with an empty format (no output device) raises
+        if outputFormat.channelCount > 0, outputFormat.sampleRate > 0 {
+            engine.connect(engine.mainMixerNode, to: engine.outputNode, format: outputFormat)
         }
     }
 
     // must be called on dispatchQueue
     private func configurationChanged() {
-        Log.d("audio output configuration changed")
+        Log.w("restarting after an audio output change")
+        // this replaces any retry of the old output
+        cancelRetry()
 
         // the tap and the connection to the output have the old output's format
         if didInstallMeterTap {
@@ -496,11 +599,7 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
         // no tap, no new levels: don't keep reporting the last ones if the player
         // is paused or the restart fails
         meterLevels.withLock { $0 = (left: 0, right: 0) }
-        let outputFormat = engine.outputNode.outputFormat(forBus: 0)
-        // connecting with an empty format (no output device) raises
-        if outputFormat.channelCount > 0, outputFormat.sampleRate > 0 {
-            engine.connect(engine.mainMixerNode, to: engine.outputNode, format: outputFormat)
-        }
+        connectOutput()
 
         guard audioFile != nil else {
             serviceQueue()
