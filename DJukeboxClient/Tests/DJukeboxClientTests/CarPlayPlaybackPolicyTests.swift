@@ -24,6 +24,19 @@ struct CarPlayPlaybackPolicyTests {
         #expect(fetcher.queueType == .local)
     }
 
+    @Test func attachingOnTheServersQueueLogsTheSwitch() async {
+        let log = makeLog()
+        defer { try? FileManager.default.removeItem(at: log.fileURL) }
+        let (fetcher, local, _) = makeBoth(.remote)
+        local.isPaused = true
+        await carPlayDidConnect(fetcher, playbackLog: log).value
+        await carPlayDidConnect(fetcher, playbackLog: log).value
+        #expect(loggedEvents(log) == [
+            "carplay client attached: was on the server queue, switched to the phone's paused=yes queued=0",
+            "carplay client attached: was on the phone queue, not switched paused=yes queued=0",
+        ])
+    }
+
     @Test func alreadyLocalIsUnchanged() {
         let (fetcher, _, _) = makeBoth(.local)
         carPlayDidConnect(fetcher)

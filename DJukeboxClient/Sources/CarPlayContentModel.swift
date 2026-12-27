@@ -73,6 +73,26 @@ public enum CarPlayAction: Equatable, Sendable {
     case requestClearQueue, confirmedClearQueue
     case play, pause
     case none
+
+    // What the playback log calls it; nil for what is not logged. Never print
+    // the value itself: it can hold artist and album names.
+    var logName: String? {
+        switch self {
+        case .open, .requestClearQueue, .none: return nil
+        case .playTrack(let sha1): return "play-track \(PlaybackLog.trackID(sha1))"
+        case .playAlbum: return "play-album"
+        case .queueAlbum: return "queue-album"
+        case .playRandom: return "play-random"
+        case .playNewRandom: return "play-new-random"
+        case .shuffle: return "shuffle"
+        case .playFor: return "play-for"
+        case .playUntil: return "play-until"
+        case .setPlayForever(let on): return "play-forever-\(on ? "on" : "off")"
+        case .confirmedClearQueue: return "clear-queue"
+        case .play: return "play"
+        case .pause: return "pause"
+        }
+    }
 }
 
 public struct CarPlayRow: Equatable, Sendable {
@@ -117,11 +137,14 @@ public final class CarPlayContentModel {
     // list is built: the car can change it with its limits.
     public var maxItems: Int { max(1, itemLimit()) }
     private let itemLimit: @MainActor () -> Int
+    private let playbackLog: PlaybackLog
 
     public init(trackFetcher: TrackFetcher?,
-                maxItems: @autoclosure @escaping @MainActor () -> Int = 100) {
+                maxItems: @autoclosure @escaping @MainActor () -> Int = 100,
+                playbackLog: PlaybackLog = .shared) {
         self.trackFetcher = trackFetcher
         self.itemLimit = maxItems
+        self.playbackLog = playbackLog
     }
 
     // MARK: - Screens
@@ -333,22 +356,30 @@ public final class CarPlayContentModel {
         }
         // the player is asked: what is on screen can lag behind it
         let player = trackFetcher?.audioPlayer.player
-        let wasPlaying = startsMusic ? await isPlaying(player) : false
+        let before = try? await player?.listPlayingQueue()
         let succeeded = await run(action, now: now)
+        let after = try? await player?.listPlayingQueue()
         var show = false
         if startsMusic && succeeded {
             if case .playAlbum = action {
                 show = true
-            } else if !wasPlaying {
-                show = await isPlaying(player)
+            } else if !isPlaying(before) {
+                show = isPlaying(after)
             }
+        }
+        if let name = action.logName {
+            playbackLog.record("carplay action \(name)"
+                + " paused=\(PlaybackLog.paused(before))->\(PlaybackLog.paused(after))"
+                + " queued=\(PlaybackLog.queued(after))"
+                + " \(succeeded ? "ok" : "failed")"
+                + (show ? ", opening Now Playing" : ""))
         }
         return CarPlayOutcome(succeeded: succeeded, showNowPlaying: show)
     }
 
     // playing, or loading what it is about to play
-    private func isPlaying(_ player: AsyncAudioPlayerType?) async -> Bool {
-        guard let queue = try? await player?.listPlayingQueue() else { return false }
+    private func isPlaying(_ queue: PlayingQueue?) -> Bool {
+        guard let queue else { return false }
         return !queue.isPaused && !queue.tracks.isEmpty
     }
 
@@ -374,7 +405,7 @@ public final class CarPlayContentModel {
                 guard canPickTracks(fetcher) else { return nothingToPlay(fetcher) }
                 return await fetcher.playNewRandomTrack(fromDownloads: true).value
             case .shuffle:
-                fetcher.shuffleQueue()
+                return await fetcher.shuffleQueue().value
             case .playFor(let duration):
                 guard canPickTracks(fetcher) else { return nothingToPlay(fetcher) }
                 return await fetcher.playUntil(date: now.addingTimeInterval(duration),
@@ -396,7 +427,7 @@ public final class CarPlayContentModel {
                     if !$0.isPaused { _ = try await $0.pausePlaying() }
                 }
             case .confirmedClearQueue:
-                fetcher.clearPlayingQueue()
+                return await fetcher.clearPlayingQueue().value
             case .requestClearQueue, .open, .none:
                 return false
             }
@@ -429,6 +460,7 @@ public final class CarPlayRefresher {
     private let delay: Duration
     private let apply: @MainActor (CarPlayList, CarPlayScreen) -> Void
     private let alert: @MainActor (String) -> Void
+    private let playbackLog: PlaybackLog
     // the problem last alerted, until it clears
     private var alerted: PlaybackProblem?
     private var shown: [CarPlayList: CarPlayScreen] = [:]
@@ -440,10 +472,12 @@ public final class CarPlayRefresher {
     private(set) var pending: Task<Void, Never>?
 
     public init(model: CarPlayContentModel, delay: Duration = .milliseconds(500),
+                playbackLog: PlaybackLog = .shared,
                 alert: @escaping @MainActor (String) -> Void = { _ in },
                 apply: @escaping @MainActor (CarPlayList, CarPlayScreen) -> Void) {
         self.model = model
         self.delay = delay
+        self.playbackLog = playbackLog
         self.apply = apply
         self.alert = alert
     }
@@ -491,7 +525,10 @@ public final class CarPlayRefresher {
         }
         if alerted != problem {
             alerted = problem
-            if let problem { alert(problem.message) }
+            if let problem {
+                playbackLog.record("carplay showed problem \(problem.logName)")
+                alert(problem.message)
+            }
         }
         if libraryStale {
             libraryStale = false
@@ -544,6 +581,7 @@ public final class CarPlayDriving {
     // shows Now Playing; false if it was on screen already
     private let openNowPlaying: @MainActor () -> Bool
     private let returnToTabs: @MainActor () -> Void
+    private let playbackLog: PlaybackLog
     private var trackFetcher: TrackFetcher?
     public private(set) var mode: CarPlayMode = .parked
     // Now Playing has had its turn since the lists were limited
@@ -556,7 +594,9 @@ public final class CarPlayDriving {
     private(set) var pending: Task<Void, Never>?
 
     public init(openNowPlaying: @escaping @MainActor () -> Bool,
-                returnToTabs: @escaping @MainActor () -> Void) {
+                returnToTabs: @escaping @MainActor () -> Void,
+                playbackLog: PlaybackLog = .shared) {
+        self.playbackLog = playbackLog
         self.openNowPlaying = openNowPlaying
         self.returnToTabs = returnToTabs
     }
@@ -564,6 +604,7 @@ public final class CarPlayDriving {
     public func setListsLimited(_ listsLimited: Bool) {
         guard let next = mode.transition(listsLimited: listsLimited) else { return }
         mode = next
+        playbackLog.record("carplay \(next == .driving ? "driving" : "parked")")
         if next == .parked {
             if opened { returnToTabs() }
             shown = false
@@ -596,6 +637,7 @@ public final class CarPlayDriving {
         guard playing else { return }
         shown = true
         opened = openNowPlaying()
+        if opened { playbackLog.record("carplay opened Now Playing") }
     }
 
     private var isPlaying: Bool {
