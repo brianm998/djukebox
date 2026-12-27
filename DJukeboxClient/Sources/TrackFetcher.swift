@@ -459,12 +459,27 @@ public class TrackFetcher {
 
     public var queueType: PlayingQueueType {
         get { source?.queueType ?? ownQueueType }
-        set {
-            if ownQueueType != newValue { resetOnNextQueue() }
-            ownQueueType = newValue
+        set { ownQueueType = newValue }
+    }
+    private var ownQueueType: PlayingQueueType = .local {
+        didSet {
+            if oldValue != ownQueueType {
+                queueSource = nil
+                awaitingFirstQueue = true
+            }
         }
     }
-    private var ownQueueType: PlayingQueueType = .local
+
+    // Only the queue list observes this. Wait for the first actual queue,
+    // including an empty or unchanged one, before establishing its identity.
+    private(set) var queueSource: UUID?
+
+    func streamConnected() {
+        if queueType == .remote {
+            queueSource = nil
+            awaitingFirstQueue = true
+        }
+    }
 
     public private(set) var loadState: CatalogLoadState {
         get { source?.loadState ?? ownLoadState }
@@ -853,15 +868,12 @@ public class TrackFetcher {
     private(set) var queueSession = UUID()
     @ObservationIgnored private var awaitingFirstQueue = false
 
-    func resetOnNextQueue() {
-        awaitingFirstQueue = true
-    }
-
     func update(playingQueue: PlayingQueue) {
         if awaitingFirstQueue {
             awaitingFirstQueue = false
             queueSession = UUID()
         }
+        if queueSource == nil { queueSource = UUID() }
         self.audioPlayer.player?.noteQueue(playingQueue)
         self.playingQueueUpdates.send(playingQueue)
         // only publish what changed: this runs every second, paused or not

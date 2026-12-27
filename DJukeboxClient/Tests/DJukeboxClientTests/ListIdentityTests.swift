@@ -10,6 +10,15 @@ struct ListIdentityTests {
         #expect(makeTrack("a").id != makeTrack("b").id)
     }
 
+    @Test func queueIdentitySurvivesRemovalAndReordering() {
+        let a = makeTrack("a"), b = makeTrack("b"), c = makeTrack("c")
+        let original = QueueRow.rows(for: [a, b, c])
+        let remaining = QueueRow.rows(for: [b, c])
+        #expect(remaining.map(\.id) == original.dropFirst().map(\.id))
+        #expect(remaining.map(\.position) == [0, 1])
+        #expect(QueueRow.rows(for: [b, c, a]).map(\.id) == [original[1].id, original[2].id, original[0].id])
+    }
+
     @Test func aSongQueuedTwiceHasTwoRows() {
         let rows = QueueRow.rows(for: [makeTrack("a"), makeTrack("a")])
 
