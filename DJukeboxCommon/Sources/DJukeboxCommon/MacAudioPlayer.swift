@@ -128,6 +128,17 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
     private let playerNode = AVAudioPlayerNode()
     private let eq = AVAudioUnitEQ(numberOfBands: 0)   // globalGain only
 
+    // Asked, on dispatchQueue, for a track to play when there is nothing left
+    // to play; nil from it (Play Forever is off) leaves the player idle. It must
+    // not call anything that does dispatchQueue.sync.
+    private let pickWhenRunOut: (@Sendable () -> String?)?
+    // The last pick, until it starts or is dropped.
+    private var pickedTrack: String?
+    // Picks in a row that could not be opened. At the limit nothing more is
+    // picked, or an unmounted music drive would run through the whole library.
+    private var failedPicks = 0
+    private let failedPickLimit = 3
+
     // The file of the playing track (nil when nothing plays).
     private var audioFile: AVAudioFile?
 
@@ -187,10 +198,12 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
 
     public init(trackFinder: TrackFinderType,
                 historyWriter: HistoryWriterType,
-                volumeSource: VolumeAdjustmentSource? = nil) {
+                volumeSource: VolumeAdjustmentSource? = nil,
+                pickWhenRunOut: (@Sendable () -> String?)? = nil) {
         self.trackFinder = trackFinder
         self.historyWriter = historyWriter
         self.volumeSource = volumeSource
+        self.pickWhenRunOut = pickWhenRunOut
         engine.attach(playerNode)
         engine.attach(eq)
         // The engine stops itself when the output hardware changes (headphones,
@@ -248,6 +261,42 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
         clearPlayingTrack()
         Log.d("calling serviceQueue from playingDone()")
         self.serviceQueue()
+        pickIfRunOut()
+    }
+
+    // must be called on dispatchQueue. Plays a pick when nothing plays and
+    // nothing is queued. Not part of serviceQueue(), which an audio output change
+    // also calls: that must not start an idle player.
+    private func pickIfRunOut() {
+        guard let pickWhenRunOut, failedPicks < failedPickLimit,
+              stateLock.withLock({ $0.playingTrack == nil && $0.trackQueue.isEmpty }),
+              let hash = pickWhenRunOut()
+        else { return }
+        // a track queued while the pick was being made goes first
+        let queued = stateLock.withLock { state in
+            guard state.trackQueue.isEmpty else { return false }
+            state.trackQueue.append(hash)
+            return true
+        }
+        if queued { pickedTrack = hash }
+        serviceQueue()
+    }
+
+    // must be called on dispatchQueue. A track that can't be opened is gone:
+    // go on to the next one, which would otherwise sit there until something
+    // else called play().
+    private func dropped(_ hash: String) {
+        if hash == pickedTrack {
+            pickedTrack = nil
+            failedPicks += 1
+            if failedPicks == failedPickLimit {
+                Log.e("\(failedPickLimit) picked tracks in a row could not be opened, not picking any more")
+            }
+        }
+        dispatchQueue.async { [weak self] in
+            self?.serviceQueue()
+            self?.pickIfRunOut()
+        }
     }
 
     // must be called on dispatchQueue
@@ -359,11 +408,13 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
             guard let self else { return }
             // set again: a pause() block queued ahead of this one sets it
             self.isPaused = false
+            self.failedPicks = 0
             // With no file loaded nothing is connected to the engine, and starting
             // it raises an Objective-C exception that Swift cannot catch. There
             // may be a queue left over from an engine that would not start.
             guard self.audioFile != nil else {
                 self.serviceQueue()
+                self.pickIfRunOut()
                 return
             }
             // the pending retry will start it
@@ -534,7 +585,7 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
         }) else { return }
         guard let (_, url) = trackFinder.track(forHash: nextTrackHash) else {
             Log.e("no file for queued track \(nextTrackHash), dropping it")
-            dispatchQueue.async { [weak self] in self?.serviceQueue() }
+            dropped(nextTrackHash)
             return
         }
         let track = trackFinder.audioTrack(forHash: nextTrackHash)
@@ -550,14 +601,14 @@ public final class MacAudioPlayer: AudioPlayerType, @unchecked Sendable {
             Log.e("error \(error)")
             // don't wedge the queue on a bad file — drop it and try the next one
             clearPlayingTrack()
-            // go on to the next queued track, or it would sit there until
-            // something else called play()
-            dispatchQueue.async { [weak self] in self?.serviceQueue() }
+            dropped(nextTrackHash)
             return
         }
 
         applyGain(forHash: nextTrackHash)
 
+        pickedTrack = nil
+        failedPicks = 0
         self.audioFile = file
         let duration = Double(file.length) / file.processingFormat.sampleRate
         stateLock.withLock {
