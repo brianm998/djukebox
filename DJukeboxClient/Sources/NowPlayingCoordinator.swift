@@ -7,15 +7,27 @@ import DJukeboxCommon
 
 // Connects playback to the iOS system: the lock screen / Control Center "Now
 // Playing" info, the remote (lock screen, headphone button, car) commands, and
-// the audio-session interruption and route-change notifications.
+// the audio-session interruption, route-change and media services reset
+// notifications.
 //
 // TrackFetcher calls refresh() whenever what it displays changes; what the
 // commands do is in RemoteCommandHandler. This is the only observer of
-// the interruption and route-change notifications; what they do to playback is
-// in PlaybackInterruptions.
+// those notifications; what they do to playback is in PlaybackInterruptions.
 //
 // This deliberately never calls AVAudioSession.setActive: doing so from the
-// playback path broke offline playback before. AppDelegate sets the category.
+// playback path broke offline playback before.
+// Lets the app play audio in the background. Set at launch, and again after the
+// system restarts its media server.
+public enum PlaybackAudioSession {
+    public static func setCategory() {
+        do {
+            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .default, options: [])
+        } catch {
+            Log.e("Failed to set the audio session category and mode: \(error.localizedDescription)")
+        }
+    }
+}
+
 @MainActor
 public final class NowPlayingCoordinator {
 
@@ -31,6 +43,7 @@ public final class NowPlayingCoordinator {
 
     private var interruptionTask: Task<Void, Never>?
     private var routeChangeTask: Task<Void, Never>?
+    private var mediaResetTask: Task<Void, Never>?
 
     private let commands: RemoteCommandHandler
 
@@ -43,12 +56,14 @@ public final class NowPlayingCoordinator {
         commands.register(on: .shared())
         observeInterruptions()
         observeRouteChanges()
+        observeMediaServicesReset()
         refresh()
     }
 
     deinit {
         interruptionTask?.cancel()
         routeChangeTask?.cancel()
+        mediaResetTask?.cancel()
     }
 
     // MARK: - Now Playing info
@@ -141,6 +156,7 @@ public final class NowPlayingCoordinator {
     func retire() {
         interruptionTask?.cancel()
         routeChangeTask?.cancel()
+        mediaResetTask?.cancel()
         commands.retire()
         guard Self.current === self else { return }
         Self.current = nil
@@ -174,6 +190,18 @@ public final class NowPlayingCoordinator {
                 default:
                     break
                 }
+            }
+        }
+    }
+
+    private func observeMediaServicesReset() {
+        let resets = NotificationCenter.default
+          .notifications(named: AVAudioSession.mediaServicesWereResetNotification)
+          .map { _ in PlaybackLog.shared.record("media services were reset") }
+        mediaResetTask = Task { [weak self] in
+            for await _ in resets {
+                PlaybackAudioSession.setCategory()
+                self?.interruptions.mediaServicesReset()
             }
         }
     }
