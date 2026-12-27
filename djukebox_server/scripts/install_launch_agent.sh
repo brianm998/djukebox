@@ -26,6 +26,8 @@ EXIT_START_TIMEOUT=5
 
 INSTALL_DIR="$HOME/Library/Application Support/DJukebox"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+# exists while a first install has failed without its database being created
+UNFINISHED="$INSTALL_DIR/first-install-without-database"
 # empty: not given, so taken from the installed agent or a default
 DB=""
 MUSIC_DIR=""
@@ -126,7 +128,9 @@ if [ -f "$PLIST" ]; then
     || die "cannot read the settings in $PLIST; fix or remove it first"
   if [ -z "$DB" ] && value="$(plist_value EnvironmentVariables.DJUKEBOX_DB_PATH)" && [ -n "$value" ]; then
     DB="$(from_agent "$value")"
-    DB_REMEMBERED=1
+    # a first install that never created it was allowed to, and still is;
+    # Server Setup does not pass --new-db once a plist is installed
+    if [ -f "$UNFINISHED" ]; then NEW_DB=1; else DB_REMEMBERED=1; fi
   fi
   if [ -z "$MUSIC_DIR" ] && value="$(plist_value EnvironmentVariables.DJUKEBOX_MUSIC_DIR)"; then
     MUSIC_DIR="$(from_agent "$value")"
@@ -288,6 +292,9 @@ cleanup() {
       if is_loaded; then unload_agent || echo "warning: the new agent did not unload" >&2; fi
       if [ -d "$OLD_BIN" ]; then rm -rf "$BIN_DIR" && mv "$OLD_BIN" "$BIN_DIR"; fi
       mv -f "$OLD_PLIST" "$PLIST"
+    elif [ "$SWAPPED" -eq 1 ] && [ -f "$PLIST" ] && [ ! -f "$DB" ]; then
+      # a first install stays, so launchd keeps trying; let a retry create it
+      : > "$UNFINISHED"
     fi
     # nothing was swapped, so the copy of the plist is not needed
     [ "$SWAPPED" -eq 1 ] || rm -f "$OLD_PLIST"
@@ -296,7 +303,7 @@ cleanup() {
       load_agent || echo "warning: could not reload previous agent" >&2
     fi
   else
-    rm -rf "$OLD_BIN" "$OLD_PLIST"
+    rm -rf "$OLD_BIN" "$OLD_PLIST" "$UNFINISHED"
   fi
   rm -rf "$NEW_BIN" "$NEW_PLIST"
   exit $status
