@@ -53,6 +53,17 @@ The agent sets `DJUKEBOX_REQUIRE_MUSIC_DIR=1`: if the music directory is
 missing or empty (for example the USB volume is not mounted yet at login) the
 server logs the path and exits non-zero, and launchd retries every 10 seconds.
 
+## Bonjour and legacy history
+
+A server bound to this Mac only (`serve -H 127.0.0.1`, or `::1`) does not
+advertise itself over Bonjour, since no other machine could reach it. The agent
+and `run_wifi_server.sh` bind `0.0.0.0` and are advertised.
+
+`DJUKEBOX_HISTORY_DIR` names the old `.txt` play history, imported once
+(default `/qp/mp3/playing_history`). For a server started by hand, set it to an
+empty string (`DJUKEBOX_HISTORY_DIR=`) if there is none. A folder named at a
+later start is still imported.
+
 ## Upgrade
 
 Pull/update the checkout and run the installer again. It is safe to repeat; it
