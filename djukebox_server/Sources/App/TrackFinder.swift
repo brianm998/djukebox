@@ -31,17 +31,27 @@ public final class TrackFinder: TrackFinderType, @unchecked Sendable {
     }
 
     /// Adds the files in one write: a new hash gets its track, a known one
-    /// gains the file if it didn't have it.
+    /// takes the newer track and gains the file if it didn't have it.
     public func merge(_ files: [(track: AudioTrackType, url: URL)]) {
         guard !files.isEmpty else { return }
         lock.lock(); defer { lock.unlock() }
         for (track, url) in files {
             if let urls = _tracks[track.SHA1]?.1 {
-                if !urls.contains(url) { _tracks[track.SHA1]?.1.append(url) }
+                _tracks[track.SHA1] = (track, urls.contains(url) ? urls : urls + [url])
             } else {
                 _tracks[track.SHA1] = (track, [url])
             }
         }
+        _generation += 1
+    }
+
+    /// Takes a file away from a hash, and the hash with it when that was its
+    /// last file.
+    public func remove(_ url: URL, fromHash sha1Hash: String) {
+        lock.lock(); defer { lock.unlock() }
+        guard let (track, urls) = _tracks[sha1Hash], urls.contains(url) else { return }
+        let rest = urls.filter { $0 != url }
+        _tracks[sha1Hash] = rest.isEmpty ? nil : (track, rest)
         _generation += 1
     }
 
