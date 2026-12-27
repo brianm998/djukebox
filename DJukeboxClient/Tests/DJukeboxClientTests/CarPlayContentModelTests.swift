@@ -41,6 +41,7 @@ private final class FakePlayer: AsyncAudioPlayerType {
     func pausePlaying() async throws -> Bool { true }
     func resumePlaying() async throws -> Bool { true }
     func shuffleQueue() {}
+    func setPlayForever(_ enabled: Bool) async throws {}
     func playUntil(date: Date) async throws -> PlayingQueue {
         PlayingQueue(isPaused: false, tracks: [], playingTrackDuration: nil, playingTrackPosition: nil)
     }

@@ -41,16 +41,22 @@ public struct OfflineScanButton: View {
     }
 }
 
-// hidden while nothing is queued
+// hidden while nothing is queued; ∞ while Play Forever is on
 public struct VerticalPlayingTimeRemainingView: View {
+    var trackFetcher: TrackFetcher
     var progress: PlaybackProgress
 
     public init(trackFetcher: TrackFetcher) {
+        self.trackFetcher = trackFetcher
         self.progress = trackFetcher.progress
     }
 
     public var body: some View {
-        if progress.totalDuration > 0 {
+        if trackFetcher.playForever == true {
+            Text("\u{221E}")
+                .font(.title)
+                .accessibilityLabel("Playing forever, no finish time")
+        } else if progress.totalDuration > 0 {
             VStack {
                 Text(format(duration: progress.totalDuration))
                 Text(string(forTime: progress.completionTime))
@@ -101,7 +107,7 @@ public struct BigButtonView: View {
 
                 SkipCurrentTrackButton(trackFetcher: self.trackFetcher)
 
-                if(self.trackFetcher.isPaused) {
+                if(self.trackFetcher.showsPlayButton) {
                     PlayButton(trackFetcher: self.trackFetcher)
                 } else {
                     PauseButton(trackFetcher: self.trackFetcher)
@@ -120,6 +126,7 @@ public struct BigButtonView: View {
                         Button("New Random") { self.trackFetcher.playNewRandomTrack() }
                         Button("Play Until…") { self.showingPlayUntil = true }
                         Button("Play For…") { self.showingPlayFor = true }
+                        PlayForeverToggle(trackFetcher: trackFetcher)
                     }
                     Section("Queue") {
                         Button("Shuffle Queue") { self.trackFetcher.shuffleQueue() }

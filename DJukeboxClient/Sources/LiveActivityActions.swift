@@ -83,6 +83,17 @@ public final class LiveActivityActions: LiveActivityActionHandling {
         guard let player = activePlayer(of: fetcher) else { return }
         let live = await freshQueue(fetcher, player)
         let playingHash = live != nil ? live?.tracks.first?.SHA1 : fetcher.currentTrack?.SHA1
+        // Left on, it would answer the skip with another song. Unless it is
+        // known to be off, pause afterwards too.
+        var mayPlayOn = live == nil
+        if fetcher.playForever == true {
+            do {
+                try await player.setPlayForever(false)
+            } catch {
+                mayPlayOn = true
+                fetcher.report("Couldn't switch off Play Forever", error)
+            }
+        }
         do {
             _ = try await player.clearPlayingQueue()
             if let playingHash {
@@ -91,6 +102,14 @@ public final class LiveActivityActions: LiveActivityActionHandling {
             }
         } catch {
             fetcher.report("Couldn't stop playing", error)
+        }
+        // the local player's pause toggles
+        if mayPlayOn, fetcher.queueType == .remote || !player.isPaused {
+            do {
+                _ = try await player.pausePlaying()
+            } catch {
+                fetcher.report("Couldn't pause", error)
+            }
         }
         await finish(fetcher, player)
     }

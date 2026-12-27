@@ -149,7 +149,8 @@ public class AsyncAudioPlayer: AsyncAudioPlayerType {
         return PlayingQueue(isPaused: player.isPaused,
                             tracks: trackQueue,
                             playingTrackDuration: player.playingTrackDuration,
-                            playingTrackPosition: player.playingTrackPosition)
+                            playingTrackPosition: player.playingTrackPosition,
+                            playForever: playForever)
     }
 
     public func movePlayingTrack(withHash hash: String,
@@ -281,6 +282,10 @@ public class AsyncAudioPlayer: AsyncAudioPlayerType {
     func stopLocalPlayback() {
         player.isPaused = true   // not pause(), which toggles
         player.clearQueue()
+    }
+
+    public func setPlayForever(_ enabled: Bool) async throws {
+        playForever = enabled
     }
 
     public func shuffleQueue() async throws {
