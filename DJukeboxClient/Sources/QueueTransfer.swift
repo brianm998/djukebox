@@ -36,6 +36,8 @@ public final class QueueTransfer {
     }
 
     public private(set) var state: State = .idle
+    // looking for a server to move to (and pairing with it)
+    public private(set) var isFindingServer = false
 
     // the hashes last moved here; empty once there is nothing left to look after
     private var movedHashes: Set<String> = []
@@ -133,6 +135,12 @@ public final class QueueTransfer {
         forgetMovedQueue()
     }
 
+    // a take whose reply was lost can still be asked for again
+    var canRecover: Bool {
+        guard let unanswered else { return false }
+        return unanswered.sent.duration(to: now()) < Self.recoveryWindow
+    }
+
     // Keep the notice on the client that will be on screen after connecting.
     public private(set) var droppedSongs: String?
 
@@ -182,6 +190,8 @@ public final class QueueTransfer {
             endpoint = confirmed.endpoint
             service = confirmed.server
         } else {
+            isFindingServer = true
+            defer { isFindingServer = false }
             var result = await browser.locateServer()
             try Task.checkCancellation()
             if case .needsPairing(let pairing) = result {
@@ -224,7 +234,10 @@ public final class QueueTransfer {
             state = .moving
             do {
                 let reply = try await replace(snapshot, at: target)
-                guard !isRetired else { return }
+                guard !isRetired else {
+                    state = .idle
+                    return
+                }
                 let notice = droppedMessage(reply.dropped, fetcher: fetcher)
                 unanswered = nil
                 fetcher.finishMoveToServer()
@@ -524,7 +537,7 @@ public final class QueueTransfer {
     private static func message(for error: Error) -> String {
         switch error {
         case QueueTransferError.serverTooOld:
-            return "The server is too old to move its queue. Update it."
+            return "The server is too old to move its queue. Update the server on its Mac."
         case QueueTransferError.queueChanged:
             return "The server's queue kept changing."
         case QueueTransferError.unreadableTrack:
