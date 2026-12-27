@@ -218,6 +218,10 @@ public class TrackFetcher {
             }
             guard newValue != ownUseLocalContentOnly else { return }
             ownUseLocalContentOnly = newValue
+            if !newValue {
+                localDoghouse?.serverIsBack()
+                madeQueueTransfer?.forgetMovedQueue()
+            }
             refreshTracks()
             onLocalContentOnlyChange?(newValue)
         }
@@ -655,6 +659,15 @@ public class TrackFetcher {
     }
     @ObservationIgnored private var madeQueueTransfer: QueueTransfer?
 
+    private var localDoghouse: AVDoghouseAudioPlayer? {
+        (queues[.local] as? AsyncAudioPlayer)?.player as? AVDoghouseAudioPlayer
+    }
+
+    private func cachedTracksDidChange() {
+        localDoghouse?.downloadsChanged()
+        madeQueueTransfer?.checkMovedQueue()
+    }
+
     // The server can queue tracks this catalog hasn't listed yet; without
     // them they couldn't be played here.
     func learn(_ tracks: [AudioTrack]) {
@@ -686,6 +699,7 @@ public class TrackFetcher {
             self.updatePlayingQueue(to: player)
             if self.queueType != queue { self.queueType = queue }
             self.refreshNowPlaying()
+            madeQueueTransfer?.checkMovedQueue()
         } else {
             throw TrackFetcherError.noPlayer(queue)
         }
@@ -1270,6 +1284,8 @@ public class TrackFetcher {
         artistCacheStatus = artistStatus
         albumCacheStatus = albumStatus
         cachedTrackSHA1s = cached
+        // once the catalog has the new tracks too
+        defer { cachedTracksDidChange() }
 
         guard !added.isEmpty else { return }
         catalog.insert(added)
@@ -1340,6 +1356,7 @@ public class TrackFetcher {
         self.artistCacheStatus = artists.mapValues { $0.status }
         self.albumCacheStatus = albums.mapValues { $0.status }
         self.cachedTrackSHA1s = cachedSHA1s
+        cachedTracksDidChange()
     }
 }
 
