@@ -77,6 +77,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
             Log.i(isPaused)
             // whoever sets this decides whether to play; a pending retry mustn't
             resumeWhenReachable = false
+            cancelStallWatch()
             if isPaused {
                 player.pause()
                 closeAdvanceHold()   // nothing is about to play
@@ -179,7 +180,17 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
     // so the same meter feeds the AudioLevelMonitor driving the tubes.
     public let levelMeter: AudioLevelMeter
 
-    let player = AVQueuePlayer(items: [])
+    let player: AVQueuePlayer
+
+    // Recovery from a pause the app didn't ask for. Main thread only.
+    private var stallTask: Task<Void, Never>?
+    private var rateChangeTask: Task<Void, Never>?
+    private let stallGrace: Duration
+    static let maxStallRetries = 3
+    private(set) var stallRetries = 0   // for tests
+    // while either is set, playback must not restart by itself
+    private var isInterrupted = false
+    private var isOutputRouteLost = false
 
     fileprivate func logPlayerStatus() {
         switch player.timeControlStatus {
@@ -200,8 +211,12 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
                 levelMeter: AudioLevelMeter = AudioLevelMeter(),
                 serverIsReachable: (@Sendable () async -> Bool)? = nil,
                 retryDelay: Duration = .seconds(1),
-                backgroundTasks: BackgroundTaskProviding = SystemBackgroundTasks())
+                backgroundTasks: BackgroundTaskProviding = SystemBackgroundTasks(),
+                stallGrace: Duration = .seconds(1),
+                player: AVQueuePlayer = AVQueuePlayer())
     {
+        self.player = player
+        self.stallGrace = stallGrace
         self.advanceHold = AdvanceHold(tasks: backgroundTasks)
         self.serverIsReachable = serverIsReachable
         self.retryDelay = retryDelay
@@ -214,10 +229,22 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
 
         player.automaticallyWaitsToMinimizeStalling = true
         playingObservation = player.observe(\.timeControlStatus, options: [.new]) { [weak self] player, _ in
-            guard player.timeControlStatus == .playing else { return }
+            let status = player.timeControlStatus
             Task { @MainActor in
-                self?.closeAdvanceHoldIfPlaying()
-                self?.applyPendingSeek()
+                if status == .playing {
+                    self?.closeAdvanceHoldIfPlaying()
+                    self?.applyPendingSeek()
+                } else if status == .paused {
+                    self?.watchForStall()
+                }
+            }
+        }
+        // says why the rate changed, and doesn't depend on the status changing
+        let rateChanges = NotificationCenter.default.notifications(named: AVPlayer.rateDidChangeNotification)
+        self.rateChangeTask = Task { [weak self] in
+            for await note in rateChanges {
+                guard let self else { return }
+                await self.playerRateDidChange(note: note)
             }
         }
         let notifications = NotificationCenter.default.notifications(named: .AVPlayerItemDidPlayToEndTime)
@@ -259,6 +286,90 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         endOfItemTask?.cancel()
         failedItemTask?.cancel()
         retryTask?.cancel()
+        rateChangeTask?.cancel()
+        stallTask?.cancel()
+    }
+
+    private func playerRateDidChange(note: Notification) async {
+        guard note.object as AnyObject? === player else { return }
+        let noteBox = UncheckedSendableBox(note)
+        await MainActor.run {
+            let reason = noteBox.value.userInfo?[AVPlayer.rateDidChangeReasonKey]
+                as? AVPlayer.RateDidChangeReason
+            if self.isStalled {
+                Log.w("player stopped without being asked to: \(reason?.rawValue ?? "unknown")")
+            }
+            self.watchForStall()
+        }
+    }
+
+    // Wanting to play, with an item, yet paused: something outside the app did
+    // that. Buffering is .waitingToPlayAtSpecifiedRate, not this. An item at its
+    // end is left to advance(after:), and a failed one to itemDidFail().
+    @MainActor
+    private var isStalled: Bool {
+        guard !isPaused, player.timeControlStatus == .paused,
+              let item = player.currentItem, item.status != .failed
+        else { return false }
+        let duration = item.duration
+        guard duration.isNumeric else { return true }
+        return CMTimeGetSeconds(duration) - CMTimeGetSeconds(item.currentTime()) > 0.25
+    }
+
+    // Give a stall a grace period to clear up, then call play() a few times.
+    // isPaused stays false meanwhile, so an interruption arriving late still sees
+    // a playing queue to resume. If nothing takes, say that we are paused.
+    @MainActor
+    private func watchForStall() {
+        guard stallTask == nil, isStalled else { return }
+        // the app may be suspended once it falls silent
+        advanceHold.openIfClosed()
+        let grace = stallGrace
+        stallTask = Task { @MainActor [weak self] in
+            for attempt in 0...Self.maxStallRetries {
+                try? await Task.sleep(for: grace)
+                guard !Task.isCancelled, let self else { return }
+                guard self.isStalled else { break }
+                if attempt == Self.maxStallRetries || self.isInterrupted || self.isOutputRouteLost {
+                    Log.w("playback stays stopped; showing it as paused")
+                    self.isPaused = true   // also ends this watch
+                    return
+                }
+                Log.w("restarting playback that stopped by itself")
+                self.stallRetries += 1
+                self.player.play()
+                self.applyPendingSeek()
+            }
+            self?.stallTask = nil
+            self?.closeAdvanceHoldIfPlaying()
+        }
+    }
+
+    private func cancelStallWatch() {
+        stallTask?.cancel()
+        stallTask = nil
+    }
+
+    // Audio-session interruptions and a lost output route, reported by
+    // PlaybackInterruptions. Main thread only.
+    func interruptionBegan() {
+        isInterrupted = true
+        cancelStallWatch()
+    }
+
+    func interruptionEnded() {
+        isInterrupted = false
+    }
+
+    func outputRouteLost() {
+        isOutputRouteLost = true
+        cancelStallWatch()
+    }
+
+    // The user asked to play, which overrides both.
+    private func allowPlayback() {
+        isInterrupted = false
+        isOutputRouteLost = false
     }
 
     public func clearQueue() {
@@ -525,6 +636,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
     
     public func pause() {
         if isPaused {
+            allowPlayback()
             forgetFailures()
             loadStrandedQueue()
             isPaused = false
@@ -536,14 +648,18 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         }
     }
     
-    // Resume playback if paused; a no-op if already playing. NOT a toggle (pause()
+    // Resume playback if paused or stopped from outside; harmless if playing. NOT a toggle (pause()
     // handles pausing) so it's safe to call after enqueuing a user-tapped track to
     // ensure playback actually starts even when the player was restored paused.
     public func resume() {
+        allowPlayback()
         forgetFailures()
         loadStrandedQueue()
         if isPaused {
             isPaused = false
+            self.startPlayer()
+        } else if player.timeControlStatus == .paused, !player.items().isEmpty {
+            cancelStallWatch()
             self.startPlayer()
         }
     }

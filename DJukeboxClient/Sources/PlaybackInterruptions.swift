@@ -30,12 +30,14 @@ final class PlaybackInterruptions {
         if doghouse?.suspendAutomaticResume() == true {
             wasPlayingBeforeInterruption = true
         }
+        doghouse?.interruptionBegan()
         if await pauseLocalIfPlaying() {
             wasPlayingBeforeInterruption = true
         }
     }
 
     func ended(shouldResume: Bool) async {
+        doghouse?.interruptionEnded()
         let resume = shouldResume && wasPlayingBeforeInterruption
         wasPlayingBeforeInterruption = false
         guard resume, let local = trackFetcher?.queues[.local] else { return }
@@ -52,6 +54,7 @@ final class PlaybackInterruptions {
     func outputDeviceRemoved() async {
         // an interruption ending after this must not start the speaker either
         cancelResume()
+        doghouse?.outputRouteLost()
         _ = await pauseLocalIfPlaying()
     }
 

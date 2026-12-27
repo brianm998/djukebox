@@ -10,6 +10,15 @@ private struct FakeHistoryWriter: HistoryWriterType {
     func writeSkip(of sha1: String, at date: Date) throws {}
 }
 
+// Stands in for whatever stops playback from outside: play() can be made to
+// do nothing.
+private final class StubbornPlayer: AVQueuePlayer {
+    nonisolated(unsafe) var refusesToPlay = false
+    override func play() {
+        if !refusesToPlay { super.play() }
+    }
+}
+
 // Queue edits on a real doghouse player. Setting trackQueue directly leaves its
 // AVQueuePlayer empty, as after a failed item.
 @MainActor
@@ -347,6 +356,149 @@ struct AVDoghouseAudioPlayerQueueTests {
         #expect(player.playbackProblem == .repeatedFailures)
         #expect(player.trackQueue == ["c", "d"])
         #expect(player.player.items().isEmpty)
+    }
+
+    // Two real (silent, 2s) tracks, "a" playing and "b" queued.
+    private func makePlaying(stallGrace: Duration = .milliseconds(200),
+                             player inner: AVQueuePlayer = AVQueuePlayer()) async throws
+        -> (AVDoghouseAudioPlayer, TrackFetcher, URL)
+    {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 8000, channels: 1))
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16_000))
+        buffer.frameLength = buffer.frameCapacity
+        try #require(buffer.floatChannelData)[0].update(repeating: 0, count: Int(buffer.frameLength))
+        var files: [String: URL] = [:]
+        for name in ["a", "b"] {
+            let url = dir.appendingPathComponent("\(name).wav")
+            try AVAudioFile(forWriting: url, settings: format.settings).write(from: buffer)
+            files[name] = url
+        }
+        let tracks = ["a", "b"].map { makeTrack($0) }
+        let fetcher = makeFetcher(tracks: tracks)
+        let catalog = TrackCatalog(serverURL: "", authHeaderValue: "local")
+        catalog.update(trackMap: fetcher.trackMap)
+        catalog.setLocalTracks(FakeLocalTracks(files))
+        let player = AVDoghouseAudioPlayer(trackFinder: catalog,
+                                           historyWriter: FakeHistoryWriter(),
+                                           stallGrace: stallGrace,
+                                           player: inner)
+        let history = HistoryFetcher(withServer: OfflineServer(), trackFetcher: fetcher)
+        fetcher.add(queueType: .local,
+                    withPlayer: AsyncAudioPlayer(player: player, fetcher: fetcher, history: history))
+        player.play(sha1Hash: "a")
+        player.play(sha1Hash: "b")
+        try await wait { player.player.timeControlStatus == .playing }
+        #expect(player.player.timeControlStatus == .playing)
+        return (player, fetcher, dir)
+    }
+
+    @Test func anOutsidePauseIsRecoveredFromAndTheQueueGoesOn() async throws {
+        let (player, _, dir) = try await makePlaying()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        defer { player.clearQueue() }
+
+        player.player.pause()
+        try await wait { player.playingTrack?.SHA1 == "b" && player.player.timeControlStatus == .playing }
+
+        #expect(player.playingTrack?.SHA1 == "b")
+        #expect(player.player.timeControlStatus == .playing)
+        #expect(!player.isPaused)
+        #expect(player.stallRetries == 1)
+    }
+
+    @Test func whenRetriesDoNotTakeItShowsPausedAndOneResumePlays() async throws {
+        let inner = StubbornPlayer()
+        let (player, _, dir) = try await makePlaying(player: inner)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        defer { player.clearQueue() }
+
+        inner.refusesToPlay = true
+        inner.pause()
+        #expect(!player.isPaused)
+        try await wait { player.isPaused }
+
+        #expect(player.isPaused)
+        #expect(player.stallRetries == AVDoghouseAudioPlayer.maxStallRetries)
+
+        inner.refusesToPlay = false
+        player.resume()
+        try await wait { inner.timeControlStatus == .playing }
+        #expect(inner.timeControlStatus == .playing)
+        #expect(!player.isPaused)
+    }
+
+    @Test func resumeStartsAPlayerStoppedFromOutside() async throws {
+        let (player, _, dir) = try await makePlaying(stallGrace: .seconds(60))
+        defer { try? FileManager.default.removeItem(at: dir) }
+        defer { player.clearQueue() }
+
+        player.player.pause()
+        #expect(!player.isPaused)
+        player.resume()
+        try await wait { player.player.timeControlStatus == .playing }
+
+        #expect(player.player.timeControlStatus == .playing)
+        #expect(!player.isPaused)
+        #expect(player.stallRetries == 0)
+    }
+
+    // the system stops the player itself, and the app hears why a moment later
+    @Test(arguments: ["user pause", "interruption", "unplugged"])
+    func theRetryDoesNotOverrideADeliberatePause(cause: String) async throws {
+        let (player, fetcher, dir) = try await makePlaying()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        defer { player.clearQueue() }
+        let interruptions = PlaybackInterruptions(trackFetcher: fetcher)
+
+        if cause != "user pause" { player.player.pause() }
+        switch cause {
+        case "interruption": await interruptions.began()
+        case "unplugged": await interruptions.outputDeviceRemoved()
+        default: player.pause()
+        }
+        try await Task.sleep(for: .seconds(1))
+
+        #expect(player.isPaused)
+        #expect(player.player.timeControlStatus == .paused)
+        #expect(player.stallRetries == 0)
+
+        if cause == "interruption" {
+            await interruptions.ended(shouldResume: true)
+            try await wait { player.player.timeControlStatus == .playing }
+            #expect(player.player.timeControlStatus == .playing)
+            #expect(!player.isPaused)
+        }
+    }
+
+    // the pause can follow the notification, or find nothing to pause
+    @Test(arguments: [true, false])
+    func noRestartWhileInterruptedOrWithoutAnOutput(interrupted: Bool) async throws {
+        let (player, _, dir) = try await makePlaying()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        defer { player.clearQueue() }
+
+        if interrupted { player.interruptionBegan() } else { player.outputRouteLost() }
+        player.player.pause()
+        try await wait { player.isPaused }
+
+        #expect(player.isPaused)
+        #expect(player.player.timeControlStatus == .paused)
+        #expect(player.stallRetries == 0)
+    }
+
+    @Test func aNaturalTrackEndIsNotRetried() async throws {
+        let (player, _, dir) = try await makePlaying(stallGrace: .milliseconds(20))
+        defer { try? FileManager.default.removeItem(at: dir) }
+        defer { player.clearQueue() }
+
+        try await wait { player.player.items().isEmpty && player.trackQueue.isEmpty }
+        try await Task.sleep(for: .milliseconds(200))
+
+        #expect(player.player.items().isEmpty)
+        #expect(player.stallRetries == 0)
     }
 
     @Test(arguments: [(NSURLErrorDomain, NSURLErrorCannotConnectToHost, false),
