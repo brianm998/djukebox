@@ -154,6 +154,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
                     PlayingTrackView(trackFetcher: client.trackFetcher)
                     PlayingQueueView(trackFetcher: client.trackFetcher)
                 }
+                .playbackProblemMotion(client.trackFetcher)
             )
         case .allSearch:
             return AnyView(SearchView(client))

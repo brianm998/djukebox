@@ -14,11 +14,27 @@ public struct DownloadStatusView: View {
         self.downloads = trackFetcher.downloads
     }
 
+    // the sections that are open and the failures listed; not how far they are
+    struct Shown: Equatable {
+        let songsOnPhone: Bool
+        let downloading: Bool
+        let failures: [String]
+
+        init(songs: QueueTransfer.SongCount?, progress: TrackDownloads.Progress,
+             failures: [TrackDownloads.Failure])
+        {
+            self.songsOnPhone = songs != nil
+            self.downloading = progress.isActive
+            self.failures = failures.map(\.id)
+        }
+    }
+
     public var body: some View {
         if let songs = trackFetcher.queueTransfer.songsOnPhone {
             Text("\(songs.here) of \(songs.total) songs on this phone")
               .foregroundStyle(DJTheme.textSecondary)
               .padding(.horizontal)
+              .transition(StatusFade())
         }
         if downloads.progress.isActive {
             VStack {
@@ -28,6 +44,7 @@ public struct DownloadStatusView: View {
                              total: Double(downloads.progress.total))
             }
               .padding(.horizontal)
+              .transition(StatusFade())
         }
         if !downloads.failures.isEmpty {
             VStack(alignment: .leading) {
@@ -50,6 +67,32 @@ public struct DownloadStatusView: View {
                 }
             }
               .padding(.horizontal)
+              .transition(StatusFade())
         }
+    }
+}
+
+public extension View {
+    // for the view holding the DownloadStatusView and the list below it
+    func downloadStatusMotion(_ trackFetcher: TrackFetcher) -> some View {
+        modifier(DownloadStatusMotion(trackFetcher: trackFetcher))
+    }
+}
+
+private struct DownloadStatusMotion: ViewModifier {
+    let trackFetcher: TrackFetcher
+    @ObservedObject private var downloads: TrackDownloads
+
+    init(trackFetcher: TrackFetcher) {
+        self.trackFetcher = trackFetcher
+        self.downloads = trackFetcher.downloads
+    }
+
+    func body(content: Content) -> some View {
+        let shown = DownloadStatusView.Shown(songs: trackFetcher.queueTransfer.songsOnPhone,
+                                             progress: downloads.progress,
+                                             failures: downloads.failures)
+        content.modifier(StatusAnimation(current: StatusMotion(shown: shown,
+                                                               source: trackFetcher.queueSource)))
     }
 }

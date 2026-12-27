@@ -13,6 +13,7 @@ public struct PlayingTrackView: View {
             if let problem = trackFetcher.playbackProblem {
                 Label(problem.message, systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(Color.orange)
+                    .transition(MoveTransition(edge: .top).combined(with: StatusFade()))
             }
             ZStack(alignment: .leading) {
                 if trackFetcher.currentTrack != nil {
@@ -23,6 +24,26 @@ public struct PlayingTrackView: View {
                     .id(trackFetcher.queueSession)
             }
         }
+    }
+}
+
+public extension View {
+    // for the view holding the PlayingTrackView and the queue below it
+    func playbackProblemMotion(_ trackFetcher: TrackFetcher) -> some View {
+        modifier(PlaybackProblemMotion(trackFetcher: trackFetcher))
+    }
+}
+
+struct PlaybackProblemMotion: ViewModifier {
+    let trackFetcher: TrackFetcher
+
+    @MainActor
+    static func key(_ trackFetcher: TrackFetcher) -> StatusMotion<Bool> {
+        StatusMotion(shown: trackFetcher.playbackProblem != nil, source: trackFetcher.queueSource)
+    }
+
+    func body(content: Content) -> some View {
+        content.modifier(StatusAnimation(current: Self.key(trackFetcher)))
     }
 }
 
@@ -55,18 +76,10 @@ private struct PlayingTrackText: View {
                 }
             }
             .id(key)
-            .transition(TrackTextFade())
+            .transition(StatusFade())
         }
         .animation(playback.hasShownSong ? motion.normal : nil, value: key)
         .onChange(of: key, initial: true) { _, song in playback.didShow(song) }
-    }
-}
-
-private struct TrackTextFade: Transition {
-    func body(content: Content, phase: TransitionPhase) -> some View {
-        content
-            .opacity(phase.isIdentity ? 1 : 0)
-            .allowsHitTesting(phase.isIdentity)
     }
 }
 

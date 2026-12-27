@@ -225,6 +225,7 @@ public struct PlayingTracksView: View {
               }
 */
         }
+        .playbackProblemMotion(trackFetcher)
     }
 }
 

@@ -41,7 +41,10 @@ public struct ArtistList: View {
                   }
                   .artistTearOut(artist: artist.Artist)
             }
+            // the rows of a first load appear at once, not with the status leaving
+            .animation(nil, value: trackFetcher.allTracks.isEmpty)
             .djListChrome()
         }
+        .catalogStatusMotion(trackFetcher)
     }
 }
