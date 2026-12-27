@@ -239,6 +239,7 @@ private final class HeldQueuePlayer: AsyncAudioPlayerType {
     func pausePlaying() async throws -> Bool { true }
     func resumePlaying() async throws -> Bool { true }
     func shuffleQueue() async throws {}
+    func setPlayForever(_ enabled: Bool) async throws {}
     func playUntil(date: Date) async throws -> PlayingQueue { try await listPlayingQueue() }
     func setLivePlaybackGain(decibels: Double) {}
     func setMasterGain(decibels: Double, reapply: Bool) {}

@@ -9,16 +9,20 @@ public final class PlayingQueue: Decodable, Identifiable, Sendable {
     public let tracks: [AudioTrack]
     public let playingTrackDuration: TimeInterval?
     public let playingTrackPosition: TimeInterval?
+    // nil from a server too old to have Play Forever
+    public let playForever: Bool?
 
     init(isPaused: Bool,
          tracks: [AudioTrack],
          playingTrackDuration: TimeInterval?,
-         playingTrackPosition: TimeInterval?)
+         playingTrackPosition: TimeInterval?,
+         playForever: Bool? = nil)
     {
         self.isPaused = isPaused
         self.tracks = tracks
         self.playingTrackDuration = playingTrackDuration
         self.playingTrackPosition = playingTrackPosition
+        self.playForever = playForever
     }
 }
 
