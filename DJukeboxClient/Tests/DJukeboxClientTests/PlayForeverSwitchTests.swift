@@ -12,6 +12,7 @@ private final class QueueServerStub: URLProtocol {
         var isPaused = false
         var playForever = false
         var refusesSwitch = false
+        var refusesFill = false
         var commands: [String] = []   // everything but the queue reads
     }
 
@@ -37,6 +38,9 @@ private final class QueueServerStub: URLProtocol {
                 let values = try? JSONDecoder().decode([String: Bool].self, from: sent)
                 guard let enabled = values?["enabled"] else { return (400, Data()) }
                 server.playForever = enabled
+            case "playuntil":
+                if server.refusesFill { return (500, Data()) }
+                return (200, Self.queueJSON(server))
             case "stop" where path.count == 1:
                 server.tracks = Array(server.tracks.prefix(1))
             case "stop":
@@ -238,5 +242,106 @@ struct PlayForeverSwitchTests {
         await waitFor { rig.fetcher.currentTrack?.SHA1 == "a" }
         #expect(rig.player.playingTrack?.SHA1 == "a")
         #expect(!rig.fetcher.showsPlayButton)
+    }
+
+    @Test func playUntilSwitchesTheViewedQueueOffBeforeFillingIt() async throws {
+        let rig = try PlayForeverLocalTests().makeRig(downloaded: ["a"])
+        defer { rig.tearDown() }
+        let host = addServer(to: rig.fetcher, .init(playForever: true))
+        rig.queue.playForever = true
+        try rig.fetcher.watch(queue: .local)
+        await waitFor { rig.fetcher.playForever == true }
+
+        rig.fetcher.playUntil(date: Date().addingTimeInterval(3600))
+
+        await waitFor { !rig.queue.playForever && rig.fetcher.playForever == false }
+        #expect(!rig.queue.playForever)
+        #expect(rig.playing == "a")
+        #expect(server(host).playForever)
+        #expect(server(host).commands.isEmpty)
+
+        rig.queue.playForever = true
+        try rig.fetcher.watch(queue: .remote)
+        await waitFor { rig.fetcher.playForever == true }
+
+        rig.fetcher.playUntil(date: Date().addingTimeInterval(3600))
+
+        await waitFor { server(host).commands.count == 2 }
+        #expect(server(host).commands.first == "playforever")
+        #expect(server(host).commands.last?.hasPrefix("playuntil/") == true)
+        #expect(!server(host).playForever)
+        #expect(rig.queue.playForever)
+        #expect(rig.fetcher.userError == nil)
+    }
+
+    @Test(arguments: [(false, 3600.0), (true, -60.0)])
+    func playUntilSendsNoSwitchWhenOffOrPast(isOn: Bool, offset: TimeInterval) async throws {
+        let fetcher = makeFetcher()
+        let host = addServer(to: fetcher, .init(playForever: isOn))
+        try fetcher.watch(queue: .remote)
+        await waitFor { fetcher.playForever == isOn }
+
+        fetcher.playUntil(date: Date().addingTimeInterval(offset))
+
+        await waitFor { !server(host).commands.isEmpty }
+        #expect(server(host).commands.count == 1)
+        #expect(server(host).commands.first?.hasPrefix("playuntil/") == true)
+        #expect(server(host).playForever == isOn)
+    }
+
+    @Test func playUntilDoesNotFillWhenTheSwitchFails() async throws {
+        let fetcher = makeFetcher()
+        let host = addServer(to: fetcher, .init(playForever: true, refusesSwitch: true))
+        try fetcher.watch(queue: .remote)
+        await waitFor { fetcher.playForever == true }
+
+        fetcher.playUntil(date: Date().addingTimeInterval(3600))
+
+        await waitFor { fetcher.userError != nil }
+        #expect(fetcher.userError?.message.hasPrefix("Couldn't switch Play Forever off") == true)
+        // the fill would follow at once
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(server(host).commands == ["playforever"])
+    }
+
+    @Test func playUntilLeavesItOffWhenTheFillFails() async throws {
+        let fetcher = makeFetcher()
+        let host = addServer(to: fetcher, .init(playForever: true, refusesFill: true))
+        try fetcher.watch(queue: .remote)
+        await waitFor { fetcher.playForever == true }
+
+        fetcher.playUntil(date: Date().addingTimeInterval(3600))
+
+        await waitFor { fetcher.userError != nil }
+        #expect(fetcher.userError?.message.hasPrefix("Couldn't fill the queue") == true)
+        #expect(!server(host).playForever)
+        #expect(server(host).commands.count == 2)
+    }
+
+    @Test func lockScreenPlayWithAnEmptyDeviceQueueLeavesItOn() async throws {
+        let rig = try PlayForeverLocalTests().makeRig(downloaded: ["a"])
+        defer { rig.tearDown() }
+        rig.queue.playForever = true
+        try rig.fetcher.watch(queue: .local)
+        await rig.fetcher.perform("clear") { _ = try await $0.clearPlayingQueue() }
+        await waitFor { rig.fetcher.currentTrack == nil && rig.fetcher.playForever == true }
+
+        await actions(for: rig.fetcher).playPause()
+
+        #expect(rig.playing == "a")
+        #expect(rig.queue.playForever)
+    }
+
+    @Test func lockScreenPlayWithAnEmptyServerQueueLeavesItOn() async throws {
+        let fetcher = makeFetcher()
+        let host = addServer(to: fetcher, .init(playForever: true))
+        try fetcher.watch(queue: .remote)
+        await waitFor { fetcher.playForever == true }
+
+        await actions(for: fetcher).playPause()
+
+        #expect(server(host).commands.count == 1)
+        #expect(server(host).commands.first?.hasPrefix("playuntil/") == true)
+        #expect(server(host).playForever)
     }
 }

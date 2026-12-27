@@ -2,6 +2,7 @@ import SwiftUI
 
 public struct HistoryView: View {
 
+    @Environment(\.motion) private var motion
     @ObservedObject var historyFetcher: HistoryFetcher
     var trackFetcher: TrackFetcher
     @State private var isScrolledToTop = true
@@ -14,12 +15,13 @@ public struct HistoryView: View {
     }
 
     public var body: some View {
+        let animation = historyFetcher.change.animation(motion)
         VStack {
             HStack {
                 Stepper(self.stepperText(), onIncrement: {
-                    self.historyFetcher.incrementHistoryAge()
+                    motion.run(motion.normal) { historyFetcher.incrementHistoryAge() }
                 }, onDecrement: {
-                    self.historyFetcher.decrementHistoryAge()
+                    motion.run(motion.normal) { historyFetcher.decrementHistoryAge() }
                 })
             }
             ScrollViewReader { proxy in
@@ -31,19 +33,30 @@ public struct HistoryView: View {
                         .onAppear { self.isScrolledToTop = true }
                         .onDisappear { self.isScrolledToTop = false }
                         .id(Self.topAnchorID)
-                    ForEach(historyFetcher.recent, id: \.self) { historyEntry in
+                    ForEach(historyFetcher.recent) { historyEntry in
                         TrackDetail(track: historyEntry.track,
                                     trackFetcher: self.trackFetcher)
+                            .transition(rowTransition)
                     }
                 }
                 .djListChrome()
-                .onChange(of: historyFetcher.recent.count) {
+                .animation(animation, value: historyFetcher.recent)
+                .onChange(of: historyFetcher.recent) {
                     if self.isScrolledToTop {
-                        proxy.scrollTo(Self.topAnchorID, anchor: .top)
+                        motion.run(animation) {
+                            proxy.scrollTo(Self.topAnchorID, anchor: .top)
+                        }
                     }
                 }
             }
         }
+    }
+
+    private var rowTransition: AnyTransition {
+        if case .plays = historyFetcher.change {
+            return .asymmetric(insertion: .move(edge: .top), removal: .opacity)
+        }
+        return .opacity
     }
 
     func stepperText() -> String {

@@ -218,6 +218,10 @@ public class TrackFetcher {
             }
             guard newValue != ownUseLocalContentOnly else { return }
             ownUseLocalContentOnly = newValue
+            if !newValue {
+                localDoghouse?.serverIsBack()
+                madeQueueTransfer?.forgetMovedQueue()
+            }
             refreshTracks()
             onLocalContentOnlyChange?(newValue)
         }
@@ -457,7 +461,19 @@ public class TrackFetcher {
         get { source?.queueType ?? ownQueueType }
         set { ownQueueType = newValue }
     }
-    private var ownQueueType: PlayingQueueType = .local
+    private var ownQueueType: PlayingQueueType = .local {
+        didSet {
+            if oldValue != ownQueueType { queueSource = nil }
+        }
+    }
+
+    // Only the queue list observes this. Wait for the first actual queue,
+    // including an empty or unchanged one, before establishing its identity.
+    private(set) var queueSource: UUID?
+
+    func streamConnected() {
+        if queueType == .remote { queueSource = nil }
+    }
 
     public private(set) var loadState: CatalogLoadState {
         get { source?.loadState ?? ownLoadState }
@@ -633,7 +649,20 @@ public class TrackFetcher {
         (queues[.local] as? AsyncAudioPlayer)?.stopLocalPlayback()
     }
 
-    // Moves the server's queue here; the same one for every window.
+    // A queue switch can happen while the replace is in flight. Save the
+    // empty local queue even if the remote queue is already on screen.
+    func finishMoveToServer() {
+        madeQueueTransfer?.forgetMovedQueue()
+        (queues[.local] as? AsyncAudioPlayer)?.stopLocalPlayback()
+        if queueType == .local {
+            persistRuntimeState()
+        } else if let stateFileURL {
+            RuntimeState(isPaused: true, isOffline: useLocalContentOnly,
+                         playingQueue: .local).save(to: stateFileURL)
+        }
+    }
+
+    // One transfer in either direction for every window.
     public var queueTransfer: QueueTransfer {
         if let source { return source.queueTransfer }
         if let madeQueueTransfer { return madeQueueTransfer }
@@ -642,6 +671,15 @@ public class TrackFetcher {
         return transfer
     }
     @ObservationIgnored private var madeQueueTransfer: QueueTransfer?
+
+    private var localDoghouse: AVDoghouseAudioPlayer? {
+        (queues[.local] as? AsyncAudioPlayer)?.player as? AVDoghouseAudioPlayer
+    }
+
+    private func cachedTracksDidChange() {
+        localDoghouse?.downloadsChanged()
+        madeQueueTransfer?.checkMovedQueue()
+    }
 
     // The server can queue tracks this catalog hasn't listed yet; without
     // them they couldn't be played here.
@@ -674,6 +712,7 @@ public class TrackFetcher {
             self.updatePlayingQueue(to: player)
             if self.queueType != queue { self.queueType = queue }
             self.refreshNowPlaying()
+            madeQueueTransfer?.checkMovedQueue()
         } else {
             throw TrackFetcherError.noPlayer(queue)
         }
@@ -832,6 +871,7 @@ public class TrackFetcher {
     }
 
     func update(playingQueue: PlayingQueue) {
+        if queueSource == nil { queueSource = UUID() }
         self.audioPlayer.player?.noteQueue(playingQueue)
         self.playingQueueUpdates.send(playingQueue)
         // only publish what changed: this runs every second, paused or not
@@ -1001,9 +1041,19 @@ public class TrackFetcher {
         }
     }
 
+    // Fill the queue up to `date`. A stopping time was asked for, so Play Forever
+    // is switched off first. The players' own playUntil leaves it alone: the
+    // lock screen's Play fills an empty queue through that.
     public func playUntil(date: Date) {
         Task {
-            await self.perform("Couldn't fill the queue") { _ = try await $0.playUntil(date: date) }
+            // one player for both, even if the other queue is shown meanwhile
+            let player = self.audioPlayer.player
+            if date > Date(), self.playForever == true,
+               await !self.setPlayForever(false)
+            {
+                return
+            }
+            await self.perform("Couldn't fill the queue") { _ = try await (player ?? $0).playUntil(date: date) }
         }
     }
 
@@ -1257,6 +1307,8 @@ public class TrackFetcher {
         artistCacheStatus = artistStatus
         albumCacheStatus = albumStatus
         cachedTrackSHA1s = cached
+        // once the catalog has the new tracks too
+        defer { cachedTracksDidChange() }
 
         guard !added.isEmpty else { return }
         catalog.insert(added)
@@ -1327,6 +1379,7 @@ public class TrackFetcher {
         self.artistCacheStatus = artists.mapValues { $0.status }
         self.albumCacheStatus = albums.mapValues { $0.status }
         self.cachedTrackSHA1s = cachedSHA1s
+        cachedTracksDidChange()
     }
 }
 

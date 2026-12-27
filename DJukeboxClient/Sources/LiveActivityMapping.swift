@@ -5,6 +5,12 @@ import DJukeboxLiveActivityShared
 // Platform neutral (and free of ActivityKit) so it is unit-testable.
 public enum LiveActivityMapping {
 
+    // The lock screen is in local mode whenever the queue shown is this
+    // device's, online or not: the server then has nothing to say about it.
+    static func mode(browser: PlaybackMode, shownQueue: PlayingQueueType?) -> PlaybackMode {
+        shownQueue == .local ? .local : browser
+    }
+
     public static func contentState(
         title: String?, artist: String?, album: String?,
         isPaused: Bool,

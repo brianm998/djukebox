@@ -232,6 +232,25 @@ struct CarPlayContentModelTests {
         #expect(!rig.player.isPaused)
     }
 
+    @Test func aPlayForPresetSwitchesPlayForeverOff() async throws {
+        let rig = try PlayForeverLocalTests().makeRig(downloaded: ["a"])
+        defer { rig.tearDown() }
+        rig.fetcher.cachedTrackSHA1s = ["a"]
+        rig.queue.playForever = true
+        try rig.fetcher.watch(queue: .local)
+        rig.fetcher.update(playingQueue: queue(playForever: true))
+        let model = CarPlayContentModel(trackFetcher: rig.fetcher)
+
+        let preset = try #require(model.screen(for: .playFor).sections.first?.rows.first)
+        #expect(await model.perform(preset.action))
+
+        for _ in 0..<250 where rig.queue.playForever || rig.playing == nil {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(!rig.queue.playForever)
+        #expect(rig.playing == "a")
+    }
+
     @Test func emptyCacheShowsNoDownloads() {
         let (model, _, _) = rig(cached: [])
         #expect(model.screen(for: .letters).emptyMessage == "No downloaded tracks")

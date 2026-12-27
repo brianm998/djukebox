@@ -95,6 +95,7 @@ public class Client {
                       historyWriter: ServerHistoryWriter?)
     {
         if frame.type == StreamFrame.connectedType {
+            fetcher?.streamConnected()
             // the server is back: upload what it missed
             historyWriter?.drainPending()
             // the push only carries the last hour; get anything older

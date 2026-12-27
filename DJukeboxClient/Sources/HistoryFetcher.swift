@@ -17,17 +17,37 @@ public class HistoryEntry: Comparable, Identifiable, Hashable {
         self.playedFully = playedFully
     }
     
+    public var id: HistoryEntry { self }
+
     public func hash(into hasher: inout Hasher) {
-        hasher.combine(track)
+        hasher.combine(track.SHA1)
+        hasher.combine(playedFully)
         hasher.combine(when)
     }
 
     public static func < (lhs: HistoryEntry, rhs: HistoryEntry) -> Bool {
-        return lhs.when < rhs.when
+        if lhs.when != rhs.when { return lhs.when < rhs.when }
+        // Dictionary iteration can change between merges with tied timestamps.
+        if lhs.track.SHA1 != rhs.track.SHA1 { return lhs.track.SHA1 < rhs.track.SHA1 }
+        return !lhs.playedFully && rhs.playedFully
     }
     
     public static func == (lhs: HistoryEntry, rhs: HistoryEntry) -> Bool {
         return lhs.track.SHA1 == rhs.track.SHA1 && lhs.when == rhs.when && lhs.playedFully == rhs.playedFully
+    }
+}
+
+enum HistoryChange: Equatable {
+    case immediate
+    case plays(Int)
+    case range(Int)
+
+    func animation(_ motion: Motion) -> Animation? {
+        switch self {
+        case .immediate: nil
+        case .plays(let count): motion.move(count: count)
+        case .range(let count): count <= Motion.moveLimit ? motion.normal : nil
+        }
     }
 }
 
@@ -37,14 +57,18 @@ public class HistoryEntry: Comparable, Identifiable, Hashable {
 // main-actor-isolated. See the client concurrency note in AsyncAudioPlayer.
 @MainActor
 public class HistoryFetcher: ObservableObject {
-    @Published var all = PlayingHistory()
+    // Only the visible rows and range drive the view. A merge can repeat old events.
+    var all = PlayingHistory()
     @Published var recent: [HistoryEntry] = []
 
-    var recentHistoryDurationSeconds: Double = 30*60*12 { // 60 minutes
+    private(set) var change = HistoryChange.immediate
+    private var previousQueue: PlayingQueueType?
+
+    @Published var recentHistoryDurationSeconds: Double = 30*60*12 {
         didSet(oldValue) {
-            self.updateRecent()   // show what we already have right away
+            self.updateRecent(rangeChanged: true)   // show what we already have right away
             self.lastUpdateTime = nil
-            self.refresh()
+            self.refresh(rangeChanged: true)
         }
     }
 
@@ -106,7 +130,7 @@ public class HistoryFetcher: ObservableObject {
         return latest
     }
 
-    func updateRecent() {
+    func updateRecent(rangeChanged: Bool = false, initial: Bool = false) {
         let previousHistoryDate = Date(timeIntervalSinceNow: -self.recentHistoryDurationSeconds)
         let recent = self.all.recentHistory(startingAt: previousHistoryDate)
 
@@ -131,6 +155,19 @@ public class HistoryFetcher: ObservableObject {
             }
         }
         history.sort(by: >) // most recent first
+        let queue = trackFetcher?.queueType
+        let reset = initial || previousQueue == nil || previousQueue != queue
+        // The catalog and history can arrive in either order at startup.
+        if !history.isEmpty || previousQueue != nil || (initial && recent.plays.isEmpty && recent.skips.isEmpty) {
+            previousQueue = queue
+        }
+        guard history != self.recent else { return }
+        if reset {
+            change = .immediate
+        } else {
+            let count = Set(history).symmetricDifference(self.recent).count
+            change = rangeChanged ? .range(count) : .plays(count)
+        }
         self.recent = history
     }
 
@@ -156,6 +193,12 @@ public class HistoryFetcher: ObservableObject {
     }
 
     public func refresh() {
+        // Startup or reconnect. A socket push may beat the fetch response.
+        previousQueue = nil
+        refresh(rangeChanged: false)
+    }
+
+    private func refresh(rangeChanged: Bool) {
         // Offline / local-only: there is no server history to fetch, so don't
         // fire a request that can only fail and log noise at startup.
         guard server.hasServer else { return }
@@ -176,7 +219,7 @@ public class HistoryFetcher: ObservableObject {
                 // merge (not replace): a socket delta may have already landed
                 self.all = self.all.merge(with: history)
                 self.lastUpdateTime = started
-                self.updateRecent()
+                self.updateRecent(rangeChanged: rangeChanged, initial: !rangeChanged)
             } catch {
                 Log.w("could not refresh history: \(error)")
             }

@@ -196,20 +196,24 @@ public class AsyncAudioPlayer: AsyncAudioPlayerType {
     }
 
     public func playRandomTrack() async throws -> AudioTrack {
-        let allTracks = fetcher?.allTracks ?? []
-        guard let track = allTracks.shuffled().first(where: { isPlayable($0) }) else {
-            throw AudioPlayerError.noTrackAvailable
-        }
-        player.play(sha1Hash: track.SHA1)
-        return track
+        try playRandom(from: fetcher?.allTracks ?? [])
     }
 
     public func playRandomTrack(forArtist artist: String) async throws -> AudioTrack {
-        let tracks = fetcher?.tracks(forArtist: artist) ?? []
+        try playRandom(from: fetcher?.tracks(forArtist: artist) ?? [])
+    }
+
+    private func playRandom(from tracks: [AudioTrack]) throws -> AudioTrack {
         guard let track = tracks.shuffled().first(where: { isPlayable($0) }) else {
             throw AudioPlayerError.noTrackAvailable
         }
+        return queueAndStart(track)
+    }
+
+    // an explicit play request: start even if restored paused
+    private func queueAndStart(_ track: AudioTrack) -> AudioTrack {
         player.play(sha1Hash: track.SHA1)
+        player.resume()
         return track
     }
 
@@ -226,8 +230,7 @@ public class AsyncAudioPlayer: AsyncAudioPlayerType {
         else {
             throw AudioPlayerError.noTrackAvailable
         }
-        player.play(sha1Hash: track.SHA1)
-        return track
+        return queueAndStart(track)
     }
 
     // The URL the catalog can resolve this track to, if it can be played. Offline,
@@ -324,7 +327,16 @@ public class AsyncAudioPlayer: AsyncAudioPlayerType {
             return self.playingQueue
         }
 
-        let secondsUntilTarget = date.timeIntervalSince(now)
+        fillQueue(seconds: date.timeIntervalSince(now))
+        // an explicit play request, even if there was nothing to add
+        if player.playingTrack != nil || !player.trackQueue.isEmpty {
+            player.resume()
+        }
+        return self.playingQueue
+    }
+
+    // Queues random tracks that fit in what the queue leaves of `seconds`.
+    private func fillQueue(seconds: TimeInterval) {
 
         var queuedDuration: TimeInterval = 0
         if let playingTrack = player.playingTrack {
@@ -338,10 +350,8 @@ public class AsyncAudioPlayer: AsyncAudioPlayerType {
             }
         }
 
-        var timeToFill = secondsUntilTarget - queuedDuration
-        guard timeToFill > 0 else {
-            return self.playingQueue
-        }
+        var timeToFill = seconds - queuedDuration
+        guard timeToFill > 0 else { return }
 
         let candidates = (fetcher?.allTracks ?? []).shuffled()
         for track in candidates {
@@ -356,7 +366,5 @@ public class AsyncAudioPlayer: AsyncAudioPlayerType {
                 timeToFill -= duration
             }
         }
-
-        return self.playingQueue
     }
 }
