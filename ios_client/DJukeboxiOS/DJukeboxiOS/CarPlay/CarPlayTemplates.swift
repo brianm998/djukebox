@@ -76,8 +76,7 @@ final class CarPlayTemplates {
     init(interfaceController: CPInterfaceController) {
         self.interfaceController = interfaceController
         self.model = CarPlayContentModel(trackFetcher: nil,
-                                         maxItems: CPListTemplate.maximumItemCount,
-                                         maxSections: CPListTemplate.maximumSectionCount)
+                                         maxItems: CPListTemplate.maximumItemCount)
         queueTemplate = CPListTemplate(title: "Queue", sections: [])
         queueTemplate.tabTitle = "Queue"
         queueTemplate.tabImage = UIImage(systemName: "list.bullet") ?? UIImage()
@@ -114,6 +113,10 @@ final class CarPlayTemplates {
     func detach() {
         refresher.detach()
         errorSubscription = nil
+    }
+
+    func limitsChanged() {
+        refresher.limitsChanged()
     }
 
     func pushQueue() {

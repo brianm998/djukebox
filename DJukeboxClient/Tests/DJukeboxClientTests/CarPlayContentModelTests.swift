@@ -73,7 +73,7 @@ private func track(_ sha: String, artist: String, album: String?, number: String
 }
 
 @MainActor
-private func rig(cached: Set<String>, maxItems: Int = 100, maxSections: Int = 20)
+private func rig(cached: Set<String>, maxItems: Int = 100)
     -> (CarPlayContentModel, TrackFetcher, FakePlayer)
 {
     let tracks = [
@@ -93,7 +93,7 @@ private func rig(cached: Set<String>, maxItems: Int = 100, maxSections: Int = 20
     fetcher.queues[.local] = player
     fetcher.queueType = .local
     fetcher.audioPlayer.player = player
-    return (CarPlayContentModel(trackFetcher: fetcher, maxItems: maxItems, maxSections: maxSections),
+    return (CarPlayContentModel(trackFetcher: fetcher, maxItems: maxItems),
             fetcher, player)
 }
 
@@ -289,16 +289,27 @@ struct CarPlayContentModelTests {
         #expect(titles(tracks) == ["Play album", "Queue album", "Ta1"])
     }
 
-    @Test func limitsTrimRowsAndSections() {
-        let (model, _, _) = rig(cached: ["a1", "a2", "a3", "b1", "c1"], maxItems: 1, maxSections: 2)
-        // 3 letters, 1 item per section cap, 2 sections max -> first letter only fits per section
-        let s = model.screen(for: .artists(letter: "A"))
-        #expect(s.sections.count <= 2)
-        #expect(s.sections.allSatisfy { $0.rows.count <= 1 })
-        let t = model.screen(for: .tracks(artist: "Abba", album: "Arrival"))
-        #expect(t.sections.count == 2)
-        #expect(titles(t) == ["Play album", "Queue album"])
-        #expect(model.screen(for: .letters).sections.flatMap(\.rows).count == 1)
+    @Test func listsStayWithinTheItemLimit() {
+        let (model, _, _) = rig(cached: ["a1", "a2", "a3", "b1", "c1"], maxItems: 1)
+        #expect(titles(model.screen(for: .tracks(artist: "Abba", album: "Arrival"))) == ["Play album"])
+        #expect(titles(model.screen(for: .albums(artist: "Abba"))) == ["Arrival"])
+        #expect(titles(model.screen(for: .letters)) == ["A"])
+    }
+
+    @Test func aChangedItemLimitRebuildsTheLists() {
+        let car = CarLimit()
+        let (_, fetcher, _) = rig(cached: ["a1", "b1", "c1"])
+        let model = CarPlayContentModel(trackFetcher: fetcher, maxItems: car.items)
+        var shown: [CarPlayList: CarPlayScreen] = [:]
+        let refresher = CarPlayRefresher(model: model, delay: .zero) { list, screen in shown[list] = screen }
+        refresher.attach(trackFetcher: fetcher)
+        #expect(shown[.library].map(titles) == ["A", "B", "C"])
+
+        car.items = 2
+        refresher.limitsChanged()
+        #expect(shown[.library].map(titles) == ["A", "B"])
+        #expect(shown[.actions].map { titles($0).count } == 2)
+        refresher.detach()
     }
 
     @Test func playAlbumClearsThenQueues() async {
@@ -540,6 +551,131 @@ struct CarPlayContentModelTests {
         refresher.detach()
         #expect(refresher.pending == nil)
         #expect(updates.isEmpty)
+    }
+}
+
+@MainActor
+private final class CarLimit { var items = 100 }
+
+@MainActor
+private final class Screens {
+    var changes: [String] = []
+    var nowPlayingIsUp = false
+    lazy var driving = CarPlayDriving(openNowPlaying: { [unowned self] in
+        if nowPlayingIsUp { return false }
+        nowPlayingIsUp = true
+        changes.append("nowPlaying")
+        return true
+    }, returnToTabs: { [unowned self] in
+        nowPlayingIsUp = false
+        changes.append("tabs")
+    })
+
+    func play(_ fetcher: TrackFetcher, paused: Bool = false, _ shas: [String] = ["a1"]) async {
+        fetcher.update(playingQueue: PlayingQueue(isPaused: paused, tracks: shas.map { makeTrack($0) },
+                                                  playingTrackDuration: nil, playingTrackPosition: nil))
+        await driving.pending?.value
+    }
+}
+
+@MainActor
+struct CarPlayDrivingTests {
+    @Test func limitedWithNothingPlayingKeepsTheTabsUntilPlaybackStarts() async {
+        let screens = Screens()
+        let fetcher = makeFetcher()
+        screens.driving.attach(trackFetcher: fetcher)
+        screens.driving.setListsLimited(true)
+        await screens.play(fetcher, paused: true)
+        await screens.play(fetcher, [])
+        #expect(screens.changes.isEmpty)
+
+        await screens.play(fetcher)
+        #expect(screens.changes == ["nowPlaying"])
+    }
+
+    @Test func limitedWhilePlayingShowsNowPlayingAtOnce() async {
+        let screens = Screens()
+        let fetcher = makeFetcher()
+        screens.driving.attach(trackFetcher: fetcher)
+        await screens.play(fetcher)
+        #expect(screens.changes.isEmpty)
+        screens.driving.setListsLimited(true)
+        #expect(screens.changes == ["nowPlaying"])
+    }
+
+    @Test func pausesAndRepeatedUpdatesChangeNothing() async {
+        let screens = Screens()
+        let fetcher = makeFetcher()
+        screens.driving.attach(trackFetcher: fetcher)
+        await screens.play(fetcher)
+        screens.driving.setListsLimited(true)
+        // the user goes back to the tabs
+        screens.nowPlayingIsUp = false
+        screens.driving.setListsLimited(true)
+        await screens.play(fetcher)
+        await screens.play(fetcher, paused: true)
+        await screens.play(fetcher)
+        await screens.play(fetcher, [])
+        await screens.play(fetcher, ["b1"])
+        #expect(screens.changes == ["nowPlaying"])
+    }
+
+    @Test func liftingTheLimitLeavesOnlyWhatDrivingOpened() async {
+        let screens = Screens()
+        let fetcher = makeFetcher()
+        screens.driving.attach(trackFetcher: fetcher)
+        screens.driving.setListsLimited(true)
+        screens.driving.setListsLimited(false)
+        #expect(screens.changes.isEmpty)
+        // playback after the limit is lifted opens nothing
+        await screens.play(fetcher)
+        #expect(screens.changes.isEmpty)
+
+        screens.driving.setListsLimited(true)
+        screens.driving.setListsLimited(false)
+        #expect(screens.changes == ["nowPlaying", "tabs"])
+
+        // the user had opened it
+        screens.changes = []
+        screens.nowPlayingIsUp = true
+        screens.driving.setListsLimited(true)
+        screens.driving.setListsLimited(false)
+        #expect(screens.changes.isEmpty)
+    }
+
+    @Test func aReplacementClientIsFollowedAndDisconnectStops() async {
+        let screens = Screens()
+        let first = makeFetcher()
+        let second = makeFetcher()
+        screens.driving.attach(trackFetcher: first)
+        screens.driving.setListsLimited(true)
+        screens.driving.attach(trackFetcher: second)
+        await screens.play(first)
+        #expect(screens.changes.isEmpty)
+        await screens.play(second)
+        #expect(screens.changes == ["nowPlaying"])
+
+        let gone = Screens()
+        let third = makeFetcher()
+        gone.driving.attach(trackFetcher: third)
+        gone.driving.setListsLimited(true)
+        gone.driving.detach()
+        await gone.play(third)
+        #expect(gone.changes.isEmpty)
+    }
+
+    // before the phone's queue is read, the fetcher still holds the server's
+    @Test func theServersQueueIsNotThePhonesPlayback() async throws {
+        let screens = Screens()
+        let fetcher = makeFetcher()
+        fetcher.queues[.local] = FakePlayer()
+        fetcher.queueType = .remote
+        await screens.play(fetcher)
+        screens.driving.attach(trackFetcher: fetcher)
+        screens.driving.setListsLimited(true)
+        try fetcher.watch(queue: .local)
+        await screens.driving.pending?.value
+        #expect(screens.changes.isEmpty)
     }
 }
 
