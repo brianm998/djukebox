@@ -28,9 +28,11 @@ public class AsyncAudioPlayer: AsyncAudioPlayerType {
         self.player = player
         self.fetcher = fetcher
         self.history = history
-        (player as? AVDoghouseAudioPlayer)?.pickSong = { [weak self] bad in
-            self?.pickPlayForever(excluding: bad)
+        let doghouse = player as? AVDoghouseAudioPlayer
+        doghouse?.pickSong = { [weak self] bad, downloadsOnly in
+            self?.pickPlayForever(excluding: bad, downloadsOnly: downloadsOnly)
         }
+        doghouse?.isPlayForeverOn = { [weak self] in self?.playForever == true }
     }
 
     // Play Forever: when the on-device queue runs out, play another song.
@@ -41,8 +43,8 @@ public class AsyncAudioPlayer: AsyncAudioPlayerType {
             let wasOn = isPlayForever
             isPlayForever = newValue
             playForeverStore?.save(newValue)
-            if newValue, !wasOn, (player as? AVDoghouseAudioPlayer)?.hasNothingLoaded == true {
-                player.resume()
+            if newValue != wasOn {
+                (player as? AVDoghouseAudioPlayer)?.playForeverChanged(isOn: newValue)
             }
         }
     }
@@ -54,8 +56,9 @@ public class AsyncAudioPlayer: AsyncAudioPlayerType {
         }
     }
 
-    // A downloaded track if there is one to pick; else, unless offline, a stream.
-    private func pickPlayForever(excluding bad: Set<String>) -> String? {
+    // A downloaded track if there is one to pick; else, unless offline or only a
+    // download will do, a stream.
+    private func pickPlayForever(excluding bad: Set<String>, downloadsOnly: Bool) -> String? {
         guard playForever, let fetcher else { return nil }
         let lastHeard = history.lastHeard()
         func pick(_ isUsableURL: (URL) -> Bool) -> String? {
@@ -67,7 +70,7 @@ public class AsyncAudioPlayer: AsyncAudioPlayerType {
                                })?.SHA1
         }
         if let downloaded = pick({ $0.isFileURL }) { return downloaded }
-        return fetcher.useLocalContentOnly ? nil : pick({ _ in true })
+        return downloadsOnly || fetcher.useLocalContentOnly ? nil : pick({ _ in true })
     }
 
     public var isPaused: Bool { return player.isPaused }

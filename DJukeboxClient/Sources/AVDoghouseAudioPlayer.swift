@@ -23,10 +23,20 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
 
     // Play Forever: the hash of a song to play now that the queue has nothing to
     // load, or nil (always, while it is off). It is given the tracks that failed
-    // as bad, which must not be picked again. A pick is loaded straight into the
-    // player, never into trackQueue. Called on the main thread.
-    var pickSong: (@MainActor (_ bad: Set<String>) -> String?)?
+    // as bad, which must not be picked again, and told when only a download will
+    // do. A pick is loaded straight into the player, never into trackQueue.
+    // Called on the main thread.
+    var pickSong: (@MainActor (_ bad: Set<String>, _ downloadsOnly: Bool) -> String?)?
+    var isPlayForeverOn: (@MainActor () -> Bool)?
     private var badTracks: Set<String> = []
+
+    // Play Forever: set while playback goes on without a server that couldn't be
+    // streamed from. Queued streams are passed over (and stay queued) and only
+    // downloads are picked. Main thread only, like the two below.
+    private(set) var isServerUnreachable = false
+    private var serverPollTask: Task<Void, Never>?
+    // times the server answered since a stream last played to its end
+    private var streamRetries = 0
 
     var hasNothingLoaded: Bool { player.items().isEmpty }
 
@@ -358,7 +368,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
             // starts it unless paused; a stream may have no URL right now
             if !enqueue(sha1Hash: current, alwaysAdd: true) {
                 seekTime = nil
-                hold(current, problem: .serverUnreachable, at: position ?? 0)
+                holdOrPlayWithoutServer(current, at: position ?? 0)
             }
         }
         if player.items().isEmpty { closeAdvanceHold() }
@@ -378,6 +388,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         endOfItemTask?.cancel()
         failedItemTask?.cancel()
         retryTask?.cancel()
+        serverPollTask?.cancel()
         rateChangeTask?.cancel()
         stallTask?.cancel()
     }
@@ -475,6 +486,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         forgetAllGains()
         levelMeter.reset()
         releaseHold()
+        forgetUnreachableServer()
         failuresInARow = 0
         automaticRetries = 0
         closeAdvanceHold()
@@ -753,6 +765,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         if isPaused {
             allowPlayback()
             forgetFailures()
+            forgetUnreachableServer()
             loadStrandedQueue()
             isPaused = false
             self.startPlayer()
@@ -770,6 +783,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         playbackLog.record("resume requested")
         allowPlayback()
         forgetFailures()
+        forgetUnreachableServer()
         loadStrandedQueue()
         if isPaused {
             isPaused = false
@@ -814,13 +828,14 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
     }
 
     // Hand the player the next queued track that resolves to a URL. Those that
-    // don't (streams while offline) are passed over and stay queued.
-    // False if nothing was loaded.
+    // don't (streams while offline), and streams while the server is unreachable,
+    // are passed over and stay queued. False if nothing was loaded.
     @discardableResult
     fileprivate func serviceQueue() -> Bool {
         releaseHold()
         for index in trackQueue.indices {
             let nextTrack = trackQueue[index]
+            if isServerUnreachable, isStream(nextTrack) { continue }
             if enqueue(sha1Hash: nextTrack, alwaysAdd: true) {
                 // enqueue(alwaysAdd:) never touches trackQueue, so index holds
                 trackQueue.remove(at: index)
@@ -835,7 +850,13 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
     @discardableResult
     private func serviceQueueOrPick() -> Bool {
         if serviceQueue() { return false }
-        return loadPick()
+        if loadPick() { return true }
+        // nothing left that plays without the server: wait for it after all
+        if isServerUnreachable, !trackQueue.isEmpty {
+            stopWaitingForServer()
+            hold(trackQueue.removeFirst(), problem: .serverUnreachable, at: 0)
+        }
+        return false
     }
 
     // Load a Play Forever pick, if there is one. It may go in behind a finished or
@@ -844,7 +865,9 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
     private func loadPick() -> Bool {
         guard let pickSong else { return false }
         let bad = badTracks
-        guard let hash = MainActor.assumeIsolated({ pickSong(bad) }) else { return false }
+        let downloadsOnly = isServerUnreachable
+        guard let hash = MainActor.assumeIsolated({ pickSong(bad, downloadsOnly) })
+        else { return false }
         playbackLog.record("play forever picked \(PlaybackLog.trackID(hash))")
         seekTime = nil   // a pick starts at the beginning
         return enqueue(sha1Hash: hash, alwaysAdd: true)
@@ -876,6 +899,8 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         playbackLog.record("track end \(PlaybackLog.trackID(hash))")
         advanceHold.open()
         self.forgetFailures()
+        // the server can stream after all
+        if (finished.asset as? AVURLAsset)?.url.isFileURL == false { streamRetries = 0 }
         do {
             try self.historyWriter.writePlay(of: hash, at: Date())
         } catch {
@@ -965,7 +990,7 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
         seekTime = nil   // any pending seek was meant for the failed track
 
         if keep {
-            hold(hash, problem: .serverUnreachable, at: position)
+            holdOrPlayWithoutServer(hash, at: position)
             return
         }
         badTracks.insert(hash)
@@ -979,6 +1004,93 @@ public class AVDoghouseAudioPlayer: NSObject, AudioPlayerType, @unchecked Sendab
             closeAdvanceHold()
         } else if !isPaused {
             startPlayer()
+        }
+    }
+
+    @MainActor
+    private func holdOrPlayWithoutServer(_ hash: String, at position: TimeInterval) {
+        trackQueue.insert(hash, at: 0)
+        if playWithoutServer() { return }
+        trackQueue.removeFirst()
+        hold(hash, problem: .serverUnreachable, at: position)
+    }
+
+    // Play Forever: load what needs no server, a queued download first and else a
+    // picked one, leaving play/pause alone. False, with nothing changed, if Play
+    // Forever is off or there is no such thing.
+    @MainActor
+    private func playWithoutServer() -> Bool {
+        guard isPlayForeverOn?() == true else { return false }
+        let wasUnreachable = isServerUnreachable
+        isServerUnreachable = true
+        if trackQueue.contains(where: isDownload) {
+            seekTime = nil
+            serviceQueue()
+        } else if !loadPick() {
+            isServerUnreachable = wasUnreachable
+            return false
+        }
+        waitForServer()
+        if player.items().isEmpty { closeAdvanceHold() }
+        return true
+    }
+
+    // Poll with a growing delay until the server answers, then only forget that
+    // it was unreachable: the streams are tried when their turn comes. Stops
+    // asking, staying on downloads, once it has answered a few times and still
+    // no stream played.
+    private func waitForServer() {
+        serverPollTask?.cancel()
+        guard let serverIsReachable, streamRetries < Self.maxAutomaticRetries else { return }
+        let firstDelay = retryDelay * (1 << streamRetries)
+        let maxDelay = retryDelay * 30
+        serverPollTask = Task { @MainActor [weak self] in
+            var delay = firstDelay
+            while !Task.isCancelled {
+                try? await Task.sleep(for: delay)
+                delay = min(delay * 2, maxDelay)
+                guard !Task.isCancelled, await serverIsReachable() else { continue }
+                guard !Task.isCancelled, let self else { return }
+                self.streamRetries += 1
+                self.playbackLog.record("server answers again: queued streams can play")
+                self.isServerUnreachable = false
+                return
+            }
+        }
+    }
+
+    private func stopWaitingForServer() {
+        serverPollTask?.cancel()
+        serverPollTask = nil
+        isServerUnreachable = false
+    }
+
+    // A clean slate: on Play, Clear Queue and switching Play Forever off.
+    private func forgetUnreachableServer() {
+        stopWaitingForServer()
+        streamRetries = 0
+    }
+
+    private func isStream(_ hash: String) -> Bool {
+        trackFinder.track(forHash: hash)?.1.isFileURL == false
+    }
+
+    private func isDownload(_ hash: String) -> Bool {
+        trackFinder.track(forHash: hash)?.1.isFileURL == true
+    }
+
+    // Switching on with a track held for the server goes on without it, paused
+    // only if something other than the hold paused it. Otherwise it starts a
+    // song if nothing is loaded.
+    @MainActor
+    func playForeverChanged(isOn: Bool) {
+        if !isOn {
+            forgetUnreachableServer()
+        } else if playbackProblem == .serverUnreachable {
+            let shouldPlay = resumeWhenReachable
+            if playWithoutServer(), shouldPlay { isPaused = false }
+        } else if hasNothingLoaded {
+            resume()
         }
     }
 
