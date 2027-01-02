@@ -4,6 +4,14 @@ schema = 1
 start = "explore"
 explored_entry = "develop"
 
+# A develop agent may run a script committed on its own branch on the coordinator (the Mac that runs masond) with
+# MASON's `run_script`, instead of asking the owner to run it and report the result. Limits are MASON's defaults:
+# 120 minutes a run, 3 runs a task. The script gets the same access as this project's suites on that machine. MASON
+# refuses tasks from outside, and a branch that changes `.mason/**` or `.github/workflows/**` until the owner approves
+# those files. Such a run is a diagnostic, never a green for the test step or landing.
+[agent_scripts]
+machines = ["coordinator"]
+
 [step.explore]
 type = "agent"
 category = "exploring"
